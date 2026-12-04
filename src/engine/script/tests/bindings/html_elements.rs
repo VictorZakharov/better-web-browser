@@ -191,3 +191,34 @@ fn exposes_dataset_and_core_html_form_interfaces() {
         "yes"
     );
 }
+
+#[test]
+fn grouping_and_text_elements_have_their_own_interfaces() {
+    // MDN's live-example code checks `instanceof HTMLPreElement`; a missing global threw
+    // a ReferenceError and left every example blank.
+    let (dom, outcome) = execute_html(
+        r#"<body><div id="status">no</div><pre id="code" width="80">x</pre><script>
+            const pre = document.getElementById('code');
+            const kinds = [
+                [document.createElement('listing'), HTMLPreElement],
+                [document.createElement('xmp'), HTMLPreElement],
+                [document.createElement('h3'), HTMLHeadingElement],
+                [document.createElement('span'), HTMLSpanElement],
+                [document.createElement('ul'), HTMLUListElement],
+                [document.createElement('br'), HTMLBRElement],
+                [document.createElement('hr'), HTMLHRElement],
+            ];
+            pre.width = 120;
+            if (
+                pre instanceof HTMLPreElement && pre instanceof HTMLElement &&
+                pre.width === 120 && pre.getAttribute('width') === '120' &&
+                kinds.every(([element, kind]) => element instanceof kind)
+            ) document.getElementById('status').textContent = 'yes';
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("div").next().unwrap().text_content(),
+        "yes"
+    );
+}

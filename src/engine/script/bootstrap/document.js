@@ -17,6 +17,12 @@
         if (localName === 'div') return HTMLDivElement;
         if (localName === 'html') return HTMLHtmlElement;
         if (localName === 'p') return HTMLParagraphElement;
+        if (localName === 'pre' || localName === 'listing' || localName === 'xmp') return HTMLPreElement;
+        if (/^h[1-6]$/.test(localName)) return HTMLHeadingElement;
+        if (localName === 'span') return HTMLSpanElement;
+        if (localName === 'ul') return HTMLUListElement;
+        if (localName === 'br') return HTMLBRElement;
+        if (localName === 'hr') return HTMLHRElement;
         if (localName === 'title') return HTMLTitleElement;
         if (localName === 'meta') return HTMLMetaElement;
         if (localName === 'style') return HTMLStyleElement;

@@ -7,13 +7,7 @@ impl Page {
         if !matches!(resource, PageResource::Font { .. }) {
             return true;
         }
-        let styles = StyleSet::from_sources_for_media_environment(
-            &self.dom,
-            &self.base_url,
-            &self.stylesheet_sources,
-            self.media_environment,
-        );
-        matches_face(resource, &styles.document_font_faces())
+        self.with_document_font_faces(|faces| matches_face(resource, faces))
     }
 
     /// Called only after an admitted candidate failed. Never retry a removed or
