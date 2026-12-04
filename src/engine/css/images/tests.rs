@@ -152,3 +152,33 @@ fn radial_stop_extent_and_negative_prefix_do_not_clamp_to_the_original_radius() 
     };
     assert_eq!((start_radius, end_radius), (0.5, 1.5));
 }
+
+#[test]
+fn transparent_stops_fade_their_neighbours_hue() {
+    // MDN's sidebar header: `linear-gradient(to bottom, white 0 calc(100% - 2rem), #0000)`.
+    let gradient = resolved("linear-gradient(white 0 50%, #0000 100%)");
+    let white_clear = Color {
+        red: 255,
+        green: 255,
+        blue: 255,
+        alpha: 0,
+    };
+    assert_eq!(gradient.stops.last(), Some(&(1.0, white_clear)));
+    let gradient = resolved("linear-gradient(red, transparent, blue)");
+    let colors: Vec<_> = gradient.stops.iter().map(|stop| stop.1).collect();
+    assert_eq!(
+        colors[1],
+        Color {
+            alpha: 0,
+            ..colors[0]
+        }
+    );
+    assert_eq!(
+        colors[2],
+        Color {
+            alpha: 0,
+            ..colors[3]
+        }
+    );
+    assert_eq!(gradient.stops[1].0, gradient.stops[2].0);
+}

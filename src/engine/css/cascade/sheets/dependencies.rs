@@ -158,6 +158,7 @@ impl NonlocalDependencies {
                         && (compound.requires_empty
                             || !compound.directions.is_empty()
                             || compound.requires_valid
+                            || compound.requires_placeholder_shown
                             || compound.requires_invalid
                             || compound.requires_in_range
                             || compound.requires_out_of_range);

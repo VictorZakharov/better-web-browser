@@ -73,3 +73,40 @@ mod tests {
         }
     }
 }
+
+/// `:placeholder-shown`: a text control showing its non-empty `placeholder` because its
+/// value is empty (HTML §4.16.3). Only input types that use `placeholder` qualify;
+/// unknown types are text inputs.
+pub(super) fn matches_placeholder_shown(node: &NodeRef) -> bool {
+    if node
+        .attr_ref("placeholder")
+        .is_none_or(|text| text.is_empty())
+    {
+        return false;
+    }
+    match node.tag_name() {
+        Some("textarea") => node.textarea_api_value().is_empty(),
+        Some("input") => {
+            let input_type = node.attr("type").unwrap_or_default().to_ascii_lowercase();
+            !matches!(
+                input_type.as_str(),
+                "hidden"
+                    | "checkbox"
+                    | "radio"
+                    | "file"
+                    | "submit"
+                    | "image"
+                    | "reset"
+                    | "button"
+                    | "color"
+                    | "range"
+                    | "date"
+                    | "month"
+                    | "week"
+                    | "time"
+                    | "datetime-local"
+            ) && node.input_value().is_empty()
+        }
+        _ => false,
+    }
+}

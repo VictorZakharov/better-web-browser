@@ -347,10 +347,21 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
             value.as_str(),
             "auto" | "normal" | "stretch" | "start" | "flex-start" | "end" | "flex-end" | "center"
         ),
-        "justify-self" => matches!(
-            value.as_str(),
-            "stretch" | "start" | "flex-start" | "left" | "end" | "flex-end" | "right" | "center"
-        ),
+        "justify-self" => {
+            value == "auto" || super::properties::alignment::inline_alignment(&value).is_some()
+        }
+        "justify-items" => super::properties::alignment::inline_alignment(&value).is_some(),
+        "place-items" | "place-self" => {
+            let (align, justify) = if property == "place-items" {
+                ("align-items", "justify-items")
+            } else {
+                ("align-self", "justify-self")
+            };
+            let parts: Vec<_> = value.split_ascii_whitespace().collect();
+            matches!(parts.len(), 1 | 2)
+                && declaration(align, parts[0], preserve_unclassified)
+                && declaration(justify, parts[parts.len() - 1], preserve_unclassified)
+        }
         "flex-direction" | "-webkit-flex-direction" | "-moz-flex-direction" => {
             matches!(
                 value.as_str(),

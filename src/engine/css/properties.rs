@@ -3,6 +3,7 @@
 use super::values::LineHeight;
 use super::values::{BoxOrient, LineClamp, TextOverflow};
 use super::*;
+pub(super) mod alignment;
 mod flex;
 mod helpers;
 pub(super) mod logical;
@@ -72,6 +73,7 @@ pub(super) fn apply_declaration(
     }
     if scalars::apply(style, name, value)
         || flex::apply(style, name, value)
+        || alignment::apply(style, name, value)
         || shorthands::background::apply_longhand(style, name, value)
         || paint::apply(style, name, value)
         || super::transform::properties::apply(style, name, value)
@@ -298,23 +300,6 @@ pub(super) fn apply_declaration(
                 "space-around" => JustifyContent::SpaceAround,
                 "space-evenly" => JustifyContent::SpaceEvenly,
                 _ => JustifyContent::Start,
-            };
-        }
-        "align-items" | "-webkit-align-items" | "-webkit-box-align" => {
-            style.align_items_center = value == "center";
-            style.align_items = match value {
-                "center" => AlignItems::Center,
-                "end" | "flex-end" => AlignItems::End,
-                "start" | "flex-start" => AlignItems::Start,
-                _ => AlignItems::Stretch,
-            };
-        }
-        "justify-self" => {
-            style.justify_self = match value {
-                "center" => AlignItems::Center,
-                "end" | "flex-end" | "right" => AlignItems::End,
-                "start" | "flex-start" | "left" => AlignItems::Start,
-                _ => AlignItems::Stretch,
             };
         }
         "box-sizing" | "-webkit-box-sizing" => {

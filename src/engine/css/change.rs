@@ -131,6 +131,7 @@ impl ComputedStyle {
             && self.align_self == other.align_self
             && self.align_content == other.align_content
             && self.justify_self == other.justify_self
+            && self.justify_items == other.justify_items
             && self.flex_wrap == other.flex_wrap
             && self.flex_grow == other.flex_grow
             && self.flex_shrink == other.flex_shrink

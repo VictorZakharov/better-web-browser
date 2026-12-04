@@ -8,6 +8,12 @@ fn feature_queries_are_conservative_about_unimplemented_values() {
         "@supports (grid-template-columns: subgrid)"
     ));
     assert!(supports_matches("@supports (justify-self: center)"));
+    assert!(supports_matches("@supports (justify-items: center)"));
+    assert!(supports_matches("@supports (place-items: center start)"));
+    assert!(supports_matches("@supports (place-self: auto)"));
+    assert!(!supports_matches(
+        "@supports (place-items: center start end)"
+    ));
     assert!(supports_matches("@supports (opacity: 25%)"));
     assert!(supports_matches("@supports (z-index: -12)"));
     assert!(supports_matches("@supports (z-index: auto)"));

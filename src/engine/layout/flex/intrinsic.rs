@@ -92,10 +92,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 && !matches!(child_style.position, Position::Absolute | Position::Fixed)
             {
                 if !inline_atoms.is_empty() {
-                    widest = widest.max(self.inline_intrinsic_width(
-                        &std::mem::take(&mut inline_atoms),
-                        available_width,
-                    ));
+                    widest = widest.max(
+                        self.float_inline_widths(
+                            &std::mem::take(&mut inline_atoms),
+                            percentage_basis,
+                        )
+                        .1,
+                    );
                     pending_space = None;
                 }
                 // This is an intrinsic contribution, not flex main-size resolution.
@@ -119,7 +122,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
         }
         if !inline_atoms.is_empty() {
-            widest = widest.max(self.inline_intrinsic_width(&inline_atoms, available_width));
+            // Atomic inlines contribute their own max-content width, not their shrink-to-fit
+            // width at the zero measurement width used while this ancestor is indefinite.
+            widest = widest.max(self.float_inline_widths(&inline_atoms, percentage_basis).1);
         }
         let reads = self.end_reads();
         self.intrinsic_widths

@@ -290,6 +290,7 @@ fn parse_compound_selector_with_depth(
                         "checked" => compound.requires_checked = true,
                         "indeterminate" => compound.requires_indeterminate = true,
                         "valid" => compound.requires_valid = true,
+                        "placeholder-shown" => compound.requires_placeholder_shown = true,
                         "invalid" => compound.requires_invalid = true,
                         "required" => compound.requires_required = true,
                         "optional" => compound.requires_optional = true,

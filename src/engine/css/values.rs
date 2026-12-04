@@ -321,7 +321,9 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     pub align_self: Option<AlignItems>,
     pub align_content: ContentAlignment,
-    pub justify_self: AlignItems,
+    /// `None` is `auto`: the grid container's `justify-items` applies.
+    pub justify_self: Option<AlignItems>,
+    pub justify_items: AlignItems,
     pub flex_wrap: bool,
     pub flex_grow: f32,
     pub flex_shrink: f32,

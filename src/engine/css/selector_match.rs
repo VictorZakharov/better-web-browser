@@ -15,7 +15,7 @@ use super::selector_validity::{
 };
 use super::*;
 use attributes::attribute_matches;
-use selector_editing::matches_read_write;
+use selector_editing::{matches_placeholder_shown, matches_read_write};
 use shadow_pseudo::matches_has_slotted;
 
 pub(crate) struct CompiledSelectorList {
@@ -230,6 +230,9 @@ pub(super) fn compound_matches(
         return false;
     }
     if selector.requires_valid && !matches_valid(node) {
+        return false;
+    }
+    if selector.requires_placeholder_shown && !matches_placeholder_shown(node) {
         return false;
     }
     if selector.requires_invalid && !matches_invalid(node) {

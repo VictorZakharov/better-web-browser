@@ -147,3 +147,22 @@ fn mdn_two_sidebar_template_keeps_both_sidebars() {
     assert_eq!((body.x, body.width), (368.0, 768.0), "body {body:?}");
     assert_eq!((right.x, right.width), (1168.0, 272.0), "right {right:?}");
 }
+
+#[test]
+fn justify_items_centres_auto_items_and_justify_self_overrides_it() {
+    // MDN's header: `justify-items:center` centres the menu in its `1fr` column.
+    let (menu, end) = bounds(
+        "<style>body{margin:0}main{display:grid;width:400px;grid-template-columns:1fr 100px;justify-items:center}article{display:flex}aside{justify-self:end}</style><main><article>Menu</article><aside>x</aside></main>",
+    );
+    assert_eq!((menu.x, menu.width), (134.0, 32.0), "{menu:?}");
+    assert_eq!((end.x, end.width), (392.0, 8.0), "{end:?}");
+    let (menu, stretched) = bounds(
+        "<style>body{margin:0}main{display:grid;width:400px;grid-template-columns:1fr 100px;place-items:start center}aside{justify-self:stretch}</style><main><article>Menu</article><aside>x</aside></main>",
+    );
+    assert_eq!((menu.x, menu.width), (134.0, 32.0), "{menu:?}");
+    assert_eq!(
+        (stretched.x, stretched.width),
+        (300.0, 100.0),
+        "{stretched:?}"
+    );
+}
