@@ -275,7 +275,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             (metrics.border_box_height - metrics.border.vertical() - metrics.padding.vertical())
                 .max(0.0);
         let mut child_x = match style.text_align.physical(style.direction) {
-            TextAlign::Start | TextAlign::Left => content_x,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => content_x,
             TextAlign::Center => content_x + ((content_width - kept_children_width) / 2.0).max(0.0),
             TextAlign::End | TextAlign::Right => {
                 content_x + (content_width - kept_children_width).max(0.0)

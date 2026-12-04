@@ -150,6 +150,9 @@ pub enum TextAlign {
     End,
     Left,
     Right,
+    /// Soft-wrapped lines fill the line box; the last line and lines before a forced break
+    /// align to start (`text-align-last: auto`).
+    Justify,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +223,9 @@ pub struct ComputedStyle {
     pub accent_color: AccentColor,
     pub cursor: Cursor,
     pub background_color: Color,
+    /// `background-color: currentcolor` computes as the keyword; `background_color` then
+    /// holds the element's final `color` once its cascade completes.
+    pub background_current_color: bool,
     pub background_image: super::images::BackgroundImages,
     pub mask_image: BackgroundImages,
     pub mask_layers: BackgroundLayers,

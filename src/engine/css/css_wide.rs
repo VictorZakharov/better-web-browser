@@ -94,6 +94,9 @@ fn is_inherited_property(property: &str) -> bool {
 }
 
 fn is_supported_property(property: &str) -> bool {
+    if let Some(mapping) = super::properties::logical::mapping(property, Direction::Ltr) {
+        return is_supported_property(mapping.sides[0]);
+    }
     let mut probe = ComputedStyle::initial();
     let source = probe.clone();
     copy_property(&mut probe, &source, property)

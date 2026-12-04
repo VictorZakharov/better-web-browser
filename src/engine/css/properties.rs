@@ -5,6 +5,7 @@ use super::values::{BoxOrient, LineClamp, TextOverflow};
 use super::*;
 mod flex;
 mod helpers;
+pub(super) mod logical;
 mod paint;
 mod scalars;
 pub(super) mod table_spacing;
@@ -27,6 +28,15 @@ pub(super) fn apply_declaration(
     } = context;
     let (name, value) = declaration;
     let value = value.trim();
+    if let Some(mapping) = logical::mapping(name, style.direction) {
+        if let Some(values) = logical::values(value, mapping.pair) {
+            let count = if mapping.pair { 2 } else { 1 };
+            for (side, value) in mapping.sides.into_iter().zip(values).take(count) {
+                apply_declaration(style, (side, value), context);
+            }
+        }
+        return;
+    }
     let inherited_font_size = parent
         .map(|style| style.font_size)
         .unwrap_or_else(|| ComputedStyle::initial().font_size);
@@ -141,7 +151,11 @@ pub(super) fn apply_declaration(
             }
         }
         "background-color" => {
-            if let Some(color) = parse_color(value) {
+            if value.eq_ignore_ascii_case("currentcolor") {
+                style.background_current_color = true;
+                style.background_color = style.color;
+            } else if let Some(color) = parse_color(value) {
+                style.background_current_color = false;
                 style.background_color = color;
             }
         }

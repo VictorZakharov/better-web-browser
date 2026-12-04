@@ -20,6 +20,7 @@ impl ComputedStyle {
             accent_color: AccentColor::Auto,
             cursor: Cursor::default(),
             background_color: Color::TRANSPARENT,
+            background_current_color: false,
             background_image: super::super::images::BackgroundImages::default(),
             mask_image: BackgroundImages::default(),
             mask_layers: BackgroundLayers::default(),

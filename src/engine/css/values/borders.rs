@@ -103,6 +103,14 @@ impl ComputedStyle {
         };
     }
 
+    /// Resolves the `currentcolor` keyword of non-inherited colors after the cascade has
+    /// settled this element's `color`, independent of declaration order.
+    pub(in crate::engine::css) fn resolve_current_colors(&mut self) {
+        if self.background_current_color {
+            self.background_color = self.color;
+        }
+    }
+
     pub fn resolved_border_colors(&self) -> [Color; 4] {
         // CSS Color 4: currentcolor computes (and inherits) as the keyword, resolving
         // against this element's color only when its used value is needed.

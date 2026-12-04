@@ -121,6 +121,7 @@ pub(in crate::engine::css) fn shorthand(style: &mut ComputedStyle, value: &str, 
     style.background_position_x = first.position.0.clone();
     style.background_position_y = first.position.1.clone();
     (style.background_repeat_x, style.background_repeat_y) = first.repeat;
+    style.background_current_color = false;
     style.background_color = layers
         .last()
         .and_then(|v| v.color)

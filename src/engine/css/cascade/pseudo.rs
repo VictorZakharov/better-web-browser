@@ -26,6 +26,23 @@ impl StyleSet {
         self.generated_nodes.get(&(origin.id(), pseudo)).cloned()
     }
 
+    /// The styles of `origin`'s generated `::before` and `::after` boxes. Their images
+    /// (`background-image`, `mask-image`) are fetched like the origin's own.
+    pub(crate) fn generated_box_styles(
+        &self,
+        origin: NodeId,
+    ) -> impl Iterator<Item = &ComputedStyle> {
+        [PseudoElement::Before, PseudoElement::After]
+            .into_iter()
+            .filter_map(move |pseudo| self.generated_nodes.get(&(origin, pseudo)))
+            .filter_map(|node| self.generated_styles.get(&node.id()).map(Arc::as_ref))
+    }
+
+    /// Every generated box's style, alongside `styles` for the document's own nodes.
+    pub(crate) fn generated_style_values(&self) -> impl Iterator<Item = &ComputedStyle> {
+        self.generated_styles.values().map(Arc::as_ref)
+    }
+
     pub(crate) fn computed_style_for_pseudo(
         &mut self,
         origin: &NodeRef,
@@ -227,6 +244,7 @@ impl StyleSet {
         style.resolve_line_height(self.viewport_width, self.viewport_height);
         style.effective_zoom = zoom::combine(origin_style.effective_zoom, style.zoom);
         style.snap_border_widths(self.resolution_dppx * style.effective_zoom);
+        style.resolve_current_colors();
         style
     }
 

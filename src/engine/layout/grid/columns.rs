@@ -44,7 +44,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             {
                 continue;
             }
-            let (lo, hi) = self.float_intrinsic_widths(&item.node, available);
+            // The grid area is what these contributions size, so percentages inside the
+            // item are cyclic here and behave as auto (css-sizing-3 §5.2.1, css-grid-2 §11.5).
+            let (lo, hi) = self.float_intrinsic_widths(&item.node, None);
             let minimum =
                 minimum::contribution(&item.node, self.styles.get(&item.node), available, lo);
             let spacing = gap * range.len().saturating_sub(1) as f32;

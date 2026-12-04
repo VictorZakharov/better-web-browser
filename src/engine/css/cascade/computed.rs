@@ -114,6 +114,7 @@ impl StyleSet {
             style.zoom,
         );
         style.snap_border_widths(self.resolution_dppx * style.effective_zoom);
+        style.resolve_current_colors();
         // Preserve inherited-map identity across incremental recalculation. Otherwise an
         // unchanged ancestor's rebuilt variable map makes every descendant compare a large
         // equivalent map again. Equality is exact; changed values never reuse stale storage.

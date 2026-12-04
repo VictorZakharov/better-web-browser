@@ -53,3 +53,31 @@ fn two_none_layers_mask_but_single_none_does_not() {
         );
     }
 }
+
+#[test]
+fn empty_generated_icons_keep_their_mask_and_current_color_fill() {
+    // developer.mozilla.org draws its chevrons and breadcrumb separators as `content:""`
+    // pseudo-elements filled with `currentcolor` and shaped by `mask-image`.
+    for (content, display) in [("''", "flex"), ("''", "block"), ("'x'", "flex")] {
+        let page = Page::parse(
+            &format!(
+                "<style>body{{margin:0;color:rgb(0,0,255)}}main{{display:{display}}}main::before{{content:{content};display:block;width:20px;height:20px;background-color:currentcolor;mask-image:linear-gradient(black,transparent)}}</style><main>Menu</main>"
+            ),
+            "https://example.test/",
+        );
+        let layout = layout_page(&page, 300.0, 200.0, &mut FixedMeasurer);
+        let begin = layout
+            .items
+            .iter()
+            .position(|i| matches!(i, DisplayItem::BeginCssMask { .. }));
+        let begin =
+            begin.unwrap_or_else(|| panic!("{content} {display}: no mask in {:?}", layout.items));
+        assert!(
+            layout.items[begin..].iter().any(
+                |i| matches!(i, DisplayItem::SolidRect { color, .. } if *color == Color::rgb(0, 0, 255))
+            ),
+            "{content} {display}: {:?}",
+            layout.items
+        );
+    }
+}

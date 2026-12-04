@@ -16,7 +16,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut pending_space = None;
         for child in self.box_children(node) {
             if child.element().is_none() {
-                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if !text.borrow().trim().is_empty())
+                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if super::has_rendered_text(&text.borrow()))
                 {
                     self.collect_inline_root(
                         &child,
@@ -147,7 +147,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut pending_space = None;
         for child in self.box_children(node) {
             if child.element().is_none() {
-                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if !text.borrow().trim().is_empty())
+                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if super::has_rendered_text(&text.borrow()))
                 {
                     self.collect_inline_root(
                         &child,

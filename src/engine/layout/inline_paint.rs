@@ -34,12 +34,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             && !line.is_empty()
             && line.iter().all(|measured| is_phantom(measured.atom));
         let mut cursor_x = match format.align {
-            TextAlign::Start | TextAlign::Left => x,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => x,
             TextAlign::Center => x + ((width - line_width) / 2.0).max(0.0),
             TextAlign::End | TextAlign::Right => x + (width - line_width).max(0.0),
         };
+        let justified = if format.justify && !forced_end {
+            justification(line, width - line_width)
+        } else {
+            None
+        };
+        let gap = |index: usize| match justified {
+            Some(extra) if index > 0 && is_justification_opportunity(line[index].atom) => extra,
+            _ => 0.0,
+        };
         if let Some(placed) = self.baseline_line(line, format.strut) {
-            for measured in line {
+            for (index, measured) in line.iter().enumerate() {
+                cursor_x += gap(index);
                 let top = self.baseline_top(measured, format.strut, placed);
                 let height = measured.height;
                 self.paint_atom(measured, cursor_x, y + top, height, width, line_id);
@@ -47,7 +57,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
             return if phantom { y } else { y + placed.height };
         }
-        for measured in line {
+        for (index, measured) in line.iter().enumerate() {
+            cursor_x += gap(index);
             self.paint_atom(measured, cursor_x, y, line_height, width, line_id);
             cursor_x += measured.width;
         }
@@ -317,4 +328,23 @@ fn is_phantom(atom: &InlineAtom) -> bool {
         }
         _ => false,
     }
+}
+
+/// The space added at each word separator of a soft-wrapped justified line. Collapsible
+/// spaces between words are the justification opportunities: each text atom after the
+/// first that begins with one. https://drafts.csswg.org/css-text-3/#justify-algos
+fn justification(line: &[MeasuredAtom<'_>], free_space: f32) -> Option<f32> {
+    if free_space <= 0.0 {
+        return None;
+    }
+    let opportunities = line
+        .iter()
+        .skip(1)
+        .filter(|measured| is_justification_opportunity(measured.atom))
+        .count();
+    (opportunities > 0).then(|| free_space / opportunities as f32)
+}
+
+fn is_justification_opportunity(atom: &InlineAtom) -> bool {
+    matches!(atom, InlineAtom::Text { text, preserve_space: false, .. } if text.starts_with(' '))
 }

@@ -39,9 +39,16 @@ impl Page {
         }
         // Read only already-computed styles: tracking loading must not hydrate hidden trees.
         if let Some((_, _, styles)) = &self.cached_styles {
-            for style in styles.styles.values().filter(|style| {
-                style.display != super::super::css::Display::None && style.visibility
-            }) {
+            let generated = styles.generated_style_values();
+            for style in styles
+                .styles
+                .values()
+                .map(Arc::as_ref)
+                .chain(generated)
+                .filter(|style| {
+                    style.display != super::super::css::Display::None && style.visibility
+                })
+            {
                 for url in style.background_image.urls().chain(style.mask_image.urls()) {
                     blockers.insert(PageResource::Image { url: url.clone() });
                 }

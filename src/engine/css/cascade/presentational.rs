@@ -19,6 +19,7 @@ pub(super) fn apply_presentational_hints(node: &NodeRef, style: &mut ComputedSty
         style.text_align = match align.to_ascii_lowercase().as_str() {
             "center" | "middle" => TextAlign::Center,
             "right" => TextAlign::Right,
+            "justify" => TextAlign::Justify,
             _ => TextAlign::Left,
         };
     }
