@@ -3,7 +3,7 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `61a7b1a940a043e55122e967336316bb497bdbe07a2e1008e9a003c83d43bfd1`
+- Cargo.lock SHA-256: `119d347f0e2dbaf8e2ceeb9da13b5b3774ba5247c34decfa889175c4573239f0`
 - Third-party packages: 311
 
 | Package | Version | License expression | Source |
@@ -78,7 +78,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `font-types` | 0.12.3 | MIT OR Apache-2.0 | [upstream](https://github.com/googlefonts/fontations) |
 | `fontdb` | 0.24.0 | MIT | [upstream](https://github.com/RazrFalcon/fontdb) |
 | `fontique` | 0.11.1 | Apache-2.0 OR MIT | [upstream](https://github.com/linebender/parley) |
-| `form_urlencoded` | 1.2.2 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-url) |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-url) |
 | `fslock` | 0.2.1 | MIT | [upstream](https://github.com/brunoczim/fslock) |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/futures-rs) |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/futures-rs) |
@@ -146,7 +146,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `libloading` | 0.8.9 | ISC | [upstream](https://github.com/nagisa/rust_libloading/) |
 | `libm` | 0.2.16 | MIT | [upstream](https://github.com/rust-lang/compiler-builtins) |
 | `libmimalloc-sys` | 0.1.49 | MIT | [upstream](https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys) |
-| `libz-sys` | 1.1.31 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/libz-sys) |
+| `libz-sys` | 1.1.33 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/libz-sys) |
 | `linebender_resource_handle` | 0.1.1 | Apache-2.0 OR MIT | [upstream](https://github.com/linebender/raw_resource_handle) |
 | `litemap` | 0.8.2 | Unicode-3.0 | [upstream](https://github.com/unicode-org/icu4x) |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | [upstream](https://github.com/Amanieu/parking_lot) |
@@ -181,7 +181,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `phf_macros` | 0.13.1 | MIT | [upstream](https://github.com/rust-phf/rust-phf) |
 | `phf_shared` | 0.13.1 | MIT | [upstream](https://github.com/rust-phf/rust-phf) |
 | `pico-args` | 0.5.0 | MIT | [upstream](https://github.com/RazrFalcon/pico-args) |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | [upstream](https://github.com/taiki-e/pin-project-lite) |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | [upstream](https://github.com/taiki-e/pin-project-lite) |
 | `pkg-config` | 0.3.34 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/pkg-config-rs) |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | [upstream](https://github.com/image-rs/image-png) |
 | `polycool` | 0.4.0 | MIT OR Apache-2.0 | [upstream](https://github.com/linebender/kurbo) |
@@ -270,7 +270,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `unicode-script` | 0.5.8 | MIT OR Apache-2.0 | [upstream](https://github.com/unicode-rs/unicode-script) |
 | `unicode-segmentation` | 1.13.3 | MIT OR Apache-2.0 | [upstream](https://github.com/unicode-rs/unicode-segmentation) |
 | `unicode-vo` | 0.1.0 | MIT/Apache-2.0 | [upstream](https://github.com/RazrFalcon/unicode-vo) |
-| `url` | 2.5.8 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-url) |
+| `url` | 2.5.9 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-url) |
 | `usvg` | 0.48.1 | Apache-2.0 OR MIT | [upstream](https://github.com/linebender/resvg) |
 | `utf8_iter` | 1.0.4 | Apache-2.0 OR MIT | [upstream](https://github.com/hsivonen/utf8_iter) |
 | `uuid` | 1.25.0 | Apache-2.0 OR MIT | [upstream](https://github.com/uuid-rs/uuid) |
