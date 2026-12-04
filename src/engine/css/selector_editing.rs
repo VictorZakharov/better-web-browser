@@ -42,38 +42,6 @@ pub(super) fn matches_read_write(node: &NodeRef) -> bool {
     false
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn editing_hosts_and_text_controls_match_mutability_selectors() {
-        let dom = dom::parse(
-            "<div contenteditable><span id=editable>text</span><i contenteditable=false id=locked></i></div>\
-             <input id=input><input id=readonly readonly><textarea id=textarea></textarea>\
-             <button id=button></button><p id=plain></p>",
-        );
-        for (name, expected) in [
-            ("editable", true),
-            ("locked", false),
-            ("input", true),
-            ("readonly", false),
-            ("textarea", true),
-            ("button", false),
-            ("plain", false),
-        ] {
-            let node = dom::Node::descendants(&dom.document)
-                .find(|node| node.attr("id").as_deref() == Some(name))
-                .unwrap();
-            assert_eq!(matches_read_write(&node), expected, "{name}");
-            let writable = parse_selector(":read-write").unwrap();
-            let readonly = parse_selector(":read-only").unwrap();
-            assert_eq!(selector_matches(&writable, &node), expected);
-            assert_eq!(selector_matches(&readonly, &node), !expected);
-        }
-    }
-}
-
 /// `:placeholder-shown`: a text control showing its non-empty `placeholder` because its
 /// value is empty (HTML §4.16.3). Only input types that use `placeholder` qualify;
 /// unknown types are text inputs.
@@ -108,5 +76,37 @@ pub(super) fn matches_placeholder_shown(node: &NodeRef) -> bool {
             ) && node.input_value().is_empty()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_hosts_and_text_controls_match_mutability_selectors() {
+        let dom = dom::parse(
+            "<div contenteditable><span id=editable>text</span><i contenteditable=false id=locked></i></div>\
+             <input id=input><input id=readonly readonly><textarea id=textarea></textarea>\
+             <button id=button></button><p id=plain></p>",
+        );
+        for (name, expected) in [
+            ("editable", true),
+            ("locked", false),
+            ("input", true),
+            ("readonly", false),
+            ("textarea", true),
+            ("button", false),
+            ("plain", false),
+        ] {
+            let node = dom::Node::descendants(&dom.document)
+                .find(|node| node.attr("id").as_deref() == Some(name))
+                .unwrap();
+            assert_eq!(matches_read_write(&node), expected, "{name}");
+            let writable = parse_selector(":read-write").unwrap();
+            let readonly = parse_selector(":read-only").unwrap();
+            assert_eq!(selector_matches(&writable, &node), expected);
+            assert_eq!(selector_matches(&readonly, &node), !expected);
+        }
     }
 }
