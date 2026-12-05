@@ -94,6 +94,9 @@ fn reconstruct(
             request.response_body_limit = better_web_browser::limits::MAX_HTML_INPUT_BYTES;
             // An object's navigation keeps its own destination for CSP and Sec-Fetch-Dest.
             request.destination = destination(head.destination);
+            // The child browsing context makes this an `iframe` navigation for Fetch metadata.
+            // Servers such as MDN's live-example runner only serve embedded content to it.
+            request.resulting_client = head.resulting_client;
             request
         }
         FetchInitiator::Subresource

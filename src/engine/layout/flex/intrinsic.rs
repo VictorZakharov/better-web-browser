@@ -150,6 +150,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut contributions = Vec::new();
         let mut anonymous_atoms = Vec::new();
         let mut pending_space = None;
+        // Items resolve percentages against this container, whose width is the result being
+        // computed unless it has a definite width of its own (css-sizing-3 §5.2.1).
+        let item_basis = own_content_width(style, percentage_basis);
         for child in self.box_children(node) {
             if child.element().is_none() {
                 if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if super::has_rendered_text(&text.borrow()))
@@ -184,7 +187,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             contributions.push(self.flex_item_max_content_contribution(
                 &child,
                 &child_style,
-                percentage_basis,
+                item_basis,
             ));
         }
         if !anonymous_atoms.is_empty() {
@@ -307,4 +310,28 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         widest.max(current)
     }
+}
+
+/// The container's content-box width when it is definite without its contents: a fixed width,
+/// or a percentage of a definite basis. `auto` and other content-based widths are `None`.
+fn own_content_width(style: &ComputedStyle, percentage_basis: Option<f32>) -> Option<f32> {
+    let percentage = matches!(style.width, Length::Percent(_))
+        || matches!(style.width, Length::Calc { percent, .. } if percent != 0.0);
+    if percentage && percentage_basis.is_none() {
+        return None;
+    }
+    let basis = percentage_basis.unwrap_or(0.0);
+    let insets = style
+        .border_width
+        .resolve(basis, style.font_size)
+        .horizontal()
+        + style.padding.resolve(basis, style.font_size).horizontal();
+    resolve_outer_size(
+        style.width.clone(),
+        basis,
+        style.font_size,
+        insets,
+        style.box_sizing,
+    )
+    .map(|outer| (outer - insets).max(0.0))
 }

@@ -222,3 +222,28 @@ fn grouping_and_text_elements_have_their_own_interfaces() {
         "yes"
     );
 }
+
+#[test]
+fn aria_properties_reflect_their_attributes() {
+    // MDN's table of contents marks the visible section with `link.ariaCurrent = 'true'`.
+    let (dom, outcome) = execute_html(
+        r#"<body><div id="status">no</div><a id="link" aria-label="Docs">x</a><script>
+            const link = document.getElementById('link');
+            const before = [link.ariaCurrent, link.ariaLabel, link.role].join(',');
+            link.ariaCurrent = 'true';
+            link.role = 'tab';
+            const set = link.getAttribute('aria-current') + ',' + link.getAttribute('role');
+            link.ariaCurrent = null;
+            if (
+                before === ',Docs,' && set === 'true,tab' &&
+                !link.hasAttribute('aria-current') && link.ariaCurrent === null &&
+                'ariaExpanded' in Element.prototype
+            ) document.getElementById('status').textContent = 'yes';
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("div").next().unwrap().text_content(),
+        "yes"
+    );
+}
