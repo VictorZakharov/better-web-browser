@@ -15,6 +15,8 @@ pub(in crate::engine::layout) struct LineFormat {
     pub(in crate::engine::layout) strut: Strut,
     /// The line ends at a forced break (`<br>`), so it is never treated as empty.
     pub(in crate::engine::layout) broken: bool,
+    /// `text-align: justify`; `align` then holds the start side for unexpanded lines.
+    pub(in crate::engine::layout) justify: bool,
 }
 
 /// The block container's zero-width strut: its first font with the container's line
@@ -70,6 +72,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             align: style.text_align.physical(style.direction),
             strut: Strut::new(style.font_size, line_height),
             broken: false,
+            justify: style.text_align == TextAlign::Justify,
         }
     }
 

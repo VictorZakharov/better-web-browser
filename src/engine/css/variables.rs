@@ -71,6 +71,7 @@ pub(super) fn apply_custom_properties(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct DeclarationContext<'a> {
     pub(super) parent: Option<&'a ComputedStyle>,
     pub(super) lower_origin: &'a ComputedStyle,

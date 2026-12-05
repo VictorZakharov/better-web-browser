@@ -93,6 +93,16 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
         return false;
     }
     let property = property.to_ascii_lowercase();
+    if let Some(mapping) = properties::logical::mapping(&property, Direction::Ltr) {
+        // A flow-relative property accepts what its physical longhands accept.
+        return properties::logical::values(value, mapping.pair).is_some_and(|values| {
+            mapping
+                .sides
+                .iter()
+                .zip(values)
+                .all(|(side, value)| declaration(side, value, preserve_unclassified))
+        });
+    }
     if !preserve_unclassified
         && matches!(
             property.as_str(),
@@ -191,7 +201,7 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
                 matches!(value.as_str(), "visible" | "hidden" | "clip")
             }
         }
-        "color" | "background-color" => parse_color(&value).is_some(),
+        "color" | "background-color" => value == "currentcolor" || parse_color(&value).is_some(),
         "fill" | "stroke" => values::svg_paint::SvgPaint::parse(&value).is_some(),
         "background" => shorthands::background::valid(&value),
         "box-shadow" => values::box_shadow::parse(&value).is_some(),
@@ -257,7 +267,10 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
         "grid-template-columns" | "grid-template-rows" | "-ms-grid-columns" | "-ms-grid-rows" => {
             // Named-line placement and fit-content clamping remain unsupported.
             // Admission does not claim those unfinished layout contracts.
-            !value.contains('[') && parse_grid_track_list(&value).is_some()
+            // Line names are valid declarations, and layout already ignores them; only
+            // the feature query declines them while named-line placement is unsupported.
+            (preserve_unclassified || !value.contains('['))
+                && parse_grid_track_list(&value).is_some()
         }
         "grid-auto-columns" | "grid-auto-rows" => values::grid_auto::tracks_valid(&value),
         "grid-auto-flow" => values::grid_auto::GridAutoFlow::parse(&value).is_some(),
@@ -334,10 +347,21 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
             value.as_str(),
             "auto" | "normal" | "stretch" | "start" | "flex-start" | "end" | "flex-end" | "center"
         ),
-        "justify-self" => matches!(
-            value.as_str(),
-            "stretch" | "start" | "flex-start" | "left" | "end" | "flex-end" | "right" | "center"
-        ),
+        "justify-self" => {
+            value == "auto" || super::properties::alignment::inline_alignment(&value).is_some()
+        }
+        "justify-items" => super::properties::alignment::inline_alignment(&value).is_some(),
+        "place-items" | "place-self" => {
+            let (align, justify) = if property == "place-items" {
+                ("align-items", "justify-items")
+            } else {
+                ("align-self", "justify-self")
+            };
+            let parts: Vec<_> = value.split_ascii_whitespace().collect();
+            matches!(parts.len(), 1 | 2)
+                && declaration(align, parts[0], preserve_unclassified)
+                && declaration(justify, parts[parts.len() - 1], preserve_unclassified)
+        }
         "flex-direction" | "-webkit-flex-direction" | "-moz-flex-direction" => {
             matches!(
                 value.as_str(),

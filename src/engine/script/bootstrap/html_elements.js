@@ -87,6 +87,19 @@
     class HTMLDivElement extends HTMLElement {}
     class HTMLHtmlElement extends HTMLElement {}
     class HTMLParagraphElement extends HTMLElement {}
+    // https://html.spec.whatwg.org/multipage/grouping-content.html#htmlpreelement
+    class HTMLPreElement extends HTMLElement {
+        get width() {
+            const value = Number.parseInt(this.getAttribute('width') ?? '', 10);
+            return Number.isFinite(value) && value >= -2147483648 && value <= 2147483647 ? value : 0;
+        }
+        set width(value) { this.setAttribute('width', String(value | 0)); }
+    }
+    class HTMLHeadingElement extends HTMLElement {}
+    class HTMLSpanElement extends HTMLElement {}
+    class HTMLUListElement extends HTMLElement {}
+    class HTMLBRElement extends HTMLElement {}
+    class HTMLHRElement extends HTMLElement {}
     class HTMLStyleElement extends HTMLElement {
         get media() { return this.getAttribute('media') || ''; }
         set media(value) { this.setAttribute('media', value); }

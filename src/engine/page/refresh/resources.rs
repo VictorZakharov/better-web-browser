@@ -38,12 +38,18 @@ impl Page {
                     if let Some(style) = styles.styles.get(&id) {
                         discover(style, &mut self.resources);
                     }
+                    for style in styles.generated_box_styles(id) {
+                        discover(style, &mut self.resources);
+                    }
                 }
             }
             _ => {
                 for node in Node::shadow_including_descendants(&self.dom.document) {
                     // Hydrate newly connected chains through the same computed-style API.
                     if let Some(style) = styles.computed_style_for_node(&node) {
+                        discover(style, &mut self.resources);
+                    }
+                    for style in styles.generated_box_styles(node.id()) {
                         discover(style, &mut self.resources);
                     }
                 }

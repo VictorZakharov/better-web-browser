@@ -7,6 +7,8 @@ mod boundaries;
 mod floats;
 mod fragment_collection;
 pub(super) mod geometry;
+#[cfg(test)]
+mod justify_tests;
 pub(super) mod text_transform;
 #[cfg(test)]
 mod whitespace_tests;

@@ -202,12 +202,44 @@ impl Gradient {
         }
         Some(ResolvedGradient {
             geometry,
-            stops,
+            stops: transparent_stops_take_neighbour_rgb(stops),
             repeating: self.repeating,
         })
     }
 }
 
+/// Gradients interpolate in premultiplied space (css-images-3 §3.5.2), so a fully
+/// transparent stop has no hue of its own. Painters blend straight colors, so give such a
+/// stop its neighbours' RGB: `white → #0000` then fades white instead of through grey.
+fn transparent_stops_take_neighbour_rgb(stops: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
+    let opaque = |index: Option<usize>| {
+        index
+            .and_then(|index| stops.get(index))
+            .map(|stop| stop.1)
+            .filter(|color| color.alpha != 0)
+    };
+    let clear = |color: Color| Color { alpha: 0, ..color };
+    let mut adjusted = Vec::with_capacity(stops.len() + 2);
+    for (index, &(offset, color)) in stops.iter().enumerate() {
+        if color.alpha != 0 {
+            adjusted.push((offset, color));
+            continue;
+        }
+        match (opaque(index.checked_sub(1)), opaque(Some(index + 1))) {
+            (Some(before), Some(after)) => {
+                adjusted.push((offset, clear(before)));
+                if clear(before) != clear(after) {
+                    adjusted.push((offset, clear(after)));
+                }
+            }
+            (Some(neighbour), None) | (None, Some(neighbour)) => {
+                adjusted.push((offset, clear(neighbour)))
+            }
+            (None, None) => adjusted.push((offset, color)),
+        }
+    }
+    adjusted
+}
 fn color_at(stops: &[(f32, Color)], offset: f32) -> Color {
     let Some(index) = stops.iter().position(|(position, _)| *position > offset) else {
         return stops.last().unwrap().1;

@@ -37,7 +37,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut pending_space = None;
         for child in composed_children {
             if child.element().is_none() {
-                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if !text.borrow().trim().is_empty())
+                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if has_rendered_text(&text.borrow()))
                 {
                     self.collect_inline_root(
                         &child,
@@ -160,4 +160,11 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         basis
     }
+}
+
+/// Only document white space (not U+00A0) collapses away between flex items; a run of
+/// `&nbsp;` forms an anonymous flex item. https://drafts.csswg.org/css-flexbox-1/#flex-items
+fn has_rendered_text(text: &str) -> bool {
+    text.chars()
+        .any(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
 }

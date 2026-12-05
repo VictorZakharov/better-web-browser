@@ -11,12 +11,19 @@
         'center content dir font frame frameset image keygen marquee menuitem nobr noembed noframes ' +
         'param plaintext rb rtc shadow spacer strike tt xmp'
     ).split(/\s+/));
+    const headingElements = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
     const htmlElementConstructor = localName => {
         if (localName === 'body') return HTMLBodyElement;
         if (localName === 'frameset') return HTMLFrameSetElement;
         if (localName === 'div') return HTMLDivElement;
         if (localName === 'html') return HTMLHtmlElement;
         if (localName === 'p') return HTMLParagraphElement;
+        if (localName === 'pre' || localName === 'listing' || localName === 'xmp') return HTMLPreElement;
+        if (headingElements.has(localName)) return HTMLHeadingElement;
+        if (localName === 'span') return HTMLSpanElement;
+        if (localName === 'ul') return HTMLUListElement;
+        if (localName === 'br') return HTMLBRElement;
+        if (localName === 'hr') return HTMLHRElement;
         if (localName === 'title') return HTMLTitleElement;
         if (localName === 'meta') return HTMLMetaElement;
         if (localName === 'style') return HTMLStyleElement;

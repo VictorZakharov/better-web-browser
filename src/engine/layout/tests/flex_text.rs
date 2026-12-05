@@ -65,3 +65,27 @@ fn case_expansion_also_sizes_shrink_to_fit_floats_and_buttons() {
         assert_eq!(output.node_bounds[&node.id()].width, 70.0);
     }
 }
+
+#[test]
+fn no_break_space_text_is_an_anonymous_flex_item() {
+    // neolisk.blog indents its navbar title with `&nbsp;&nbsp;` inside a flex container.
+    // U+00A0 is not document white space, so the run is a flex item, not dropped.
+    for (between, indented) in [("&nbsp;&nbsp;", true), (" \n\t ", false)] {
+        let page = Page::parse(
+            &format!(
+                "<style>body{{margin:0}}main{{display:flex;font-size:16px}}main.inline{{display:inline-flex}}</style><main>{between}<a>T</a></main><main class=inline>{between}<b>T</b></main>"
+            ),
+            "https://example.test/",
+        );
+        let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+        for tag in ["a", "b"] {
+            let element = page.dom.elements_named(tag).next().unwrap();
+            let bounds = output.node_bounds[&element.id()];
+            assert_eq!(
+                bounds.x > 0.0,
+                indented,
+                "<{tag}> after {between:?}: {bounds:?}"
+            );
+        }
+    }
+}

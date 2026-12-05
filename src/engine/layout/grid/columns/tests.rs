@@ -108,3 +108,61 @@ fn cyclic_percentage_minimum_uses_grid_area_not_whole_container() {
     assert_eq!(aside.x, 200.0);
     assert_eq!(aside.width, 200.0);
 }
+
+#[test]
+fn percentage_width_input_does_not_widen_an_fr_sidebar() {
+    // neolisk.blog: `320px 1fr 1fr`, the sidebar's search box is a flex row whose
+    // input is `width:100%` under `max-width:928px`. A percentage-sized form control
+    // contributes zero to min-content (css-sizing-3 §5.2.2 compressible replaced
+    // elements), so both fr tracks stay 320px.
+    let (article, aside) = bounds(
+        "<style>body{margin:0}main{display:grid;width:960px;grid-template-columns:320px 1fr 1fr}article{grid-area:1/1/2/3}aside{grid-area:1/3/2/4}.search{display:flex;max-width:928px}.search input{width:100%}</style><main><article>Content</article><aside><div class=search><input></div></aside></main>",
+    );
+    assert_eq!(article.width, 640.0);
+    assert_eq!(aside.x, 640.0);
+    assert_eq!(aside.width, 320.0);
+}
+
+#[test]
+fn mdn_two_sidebar_template_keeps_both_sidebars() {
+    // developer.mozilla.org's reference layout: line-named tracks supplied through a
+    // custom property, a `display:contents` wrapper whose children take the header and
+    // body areas, and side padding.
+    let markup = "<style>body{margin:0}:root{--cols:[full-start left-sidebar-start] minmax(15rem,1fr) [left-sidebar-end] 2rem [content-start] minmax(0,48rem) [content-end] 2rem [right-sidebar-start] minmax(15rem,1fr) [full-end right-sidebar-end]}main{display:grid;width:1504px;grid-template-columns:var(--cols);justify-content:space-between;padding-inline:64px;box-sizing:border-box;grid-template-areas:'left-sidebar . header . right-sidebar' 'left-sidebar . body   . right-sidebar';grid-template-rows:min-content 1fr}article{grid-area:left-sidebar}aside{grid-area:right-sidebar}.c{display:contents}header{grid-area:header}section{grid-area:body}</style><main><article>Left</article><div class=c><header>Title</header><section>Body</section></div><aside>Right</aside></main>";
+    let page = Page::parse(markup, "https://example.test/");
+    let output = layout_page(&page, 1504.0, 800.0, &mut FixedMeasurer);
+    let rect = |tag| output.node_bounds[&page.dom.elements_named(tag).next().unwrap().id()];
+    let (left, header, body, right) = (
+        rect("article"),
+        rect("header"),
+        rect("section"),
+        rect("aside"),
+    );
+    assert_eq!((left.x, left.width), (64.0, 272.0), "left {left:?}");
+    assert_eq!(
+        (header.x, header.width),
+        (368.0, 768.0),
+        "header {header:?}"
+    );
+    assert_eq!((body.x, body.width), (368.0, 768.0), "body {body:?}");
+    assert_eq!((right.x, right.width), (1168.0, 272.0), "right {right:?}");
+}
+
+#[test]
+fn justify_items_centres_auto_items_and_justify_self_overrides_it() {
+    // MDN's header: `justify-items:center` centres the menu in its `1fr` column.
+    let (menu, end) = bounds(
+        "<style>body{margin:0}main{display:grid;width:400px;grid-template-columns:1fr 100px;justify-items:center}article{display:flex}aside{justify-self:end}</style><main><article>Menu</article><aside>x</aside></main>",
+    );
+    assert_eq!((menu.x, menu.width), (134.0, 32.0), "{menu:?}");
+    assert_eq!((end.x, end.width), (392.0, 8.0), "{end:?}");
+    let (menu, stretched) = bounds(
+        "<style>body{margin:0}main{display:grid;width:400px;grid-template-columns:1fr 100px;place-items:start center}aside{justify-self:stretch}</style><main><article>Menu</article><aside>x</aside></main>",
+    );
+    assert_eq!((menu.x, menu.width), (134.0, 32.0), "{menu:?}");
+    assert_eq!(
+        (stretched.x, stretched.width),
+        (300.0, 100.0),
+        "{stretched:?}"
+    );
+}

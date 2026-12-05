@@ -94,6 +94,9 @@ fn is_inherited_property(property: &str) -> bool {
 }
 
 fn is_supported_property(property: &str) -> bool {
+    if let Some(mapping) = super::properties::logical::mapping(property, Direction::Ltr) {
+        return is_supported_property(mapping.sides[0]);
+    }
     let mut probe = ComputedStyle::initial();
     let source = probe.clone();
     copy_property(&mut probe, &source, property)
@@ -297,6 +300,7 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, property: &s
         }
         "align-content" => style.align_content = source.align_content,
         "justify-self" => style.justify_self = source.justify_self,
+        "justify-items" => style.justify_items = source.justify_items,
         "align-self" => style.align_self = source.align_self,
         "flex-direction" | "-webkit-flex-direction" | "-moz-flex-direction" => {
             style.flex_direction = source.flex_direction

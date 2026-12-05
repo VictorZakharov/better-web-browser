@@ -3,6 +3,7 @@ pub(super) fn copy(style: &mut ComputedStyle, source: &ComputedStyle, property: 
     match property {
         "background" => {
             style.background_color = source.background_color;
+            style.background_current_color = source.background_current_color;
             style.background_image.clone_from(&source.background_image);
             style.background_repeat_x = source.background_repeat_x;
             style.background_repeat_y = source.background_repeat_y;
@@ -13,7 +14,10 @@ pub(super) fn copy(style: &mut ComputedStyle, source: &ComputedStyle, property: 
                 .background_layers
                 .clone_from(&source.background_layers);
         }
-        "background-color" => style.background_color = source.background_color,
+        "background-color" => {
+            style.background_color = source.background_color;
+            style.background_current_color = source.background_current_color;
+        }
         "background-image" => style.background_image.clone_from(&source.background_image),
         "mask" | "-webkit-mask" => {
             style.mask_image.clone_from(&source.mask_image);

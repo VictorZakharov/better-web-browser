@@ -37,6 +37,7 @@ impl TextAlign {
             "left" => Some(Self::Left),
             "right" => Some(Self::Right),
             "center" => Some(Self::Center),
+            "justify" => Some(Self::Justify),
             _ => None,
         }
     }
@@ -48,6 +49,7 @@ impl TextAlign {
             Self::Left => "left",
             Self::Right => "right",
             Self::Center => "center",
+            Self::Justify => "justify",
         }
     }
 
@@ -55,8 +57,13 @@ impl TextAlign {
     /// https://drafts.csswg.org/css-text-3/#text-align-property
     pub(crate) fn physical(self, direction: Direction) -> Self {
         match (self, direction) {
-            (Self::Start, Direction::Ltr) | (Self::End, Direction::Rtl) => Self::Left,
-            (Self::Start, Direction::Rtl) | (Self::End, Direction::Ltr) => Self::Right,
+            // A justified line that is not expanded aligns to start.
+            (Self::Start | Self::Justify, Direction::Ltr) | (Self::End, Direction::Rtl) => {
+                Self::Left
+            }
+            (Self::Start | Self::Justify, Direction::Rtl) | (Self::End, Direction::Ltr) => {
+                Self::Right
+            }
             _ => self,
         }
     }

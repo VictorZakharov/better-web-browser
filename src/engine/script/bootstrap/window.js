@@ -57,6 +57,12 @@
     windowObject.HTMLDivElement = HTMLDivElement;
     windowObject.HTMLHtmlElement = HTMLHtmlElement;
     windowObject.HTMLParagraphElement = HTMLParagraphElement;
+    windowObject.HTMLPreElement = HTMLPreElement;
+    windowObject.HTMLHeadingElement = HTMLHeadingElement;
+    windowObject.HTMLSpanElement = HTMLSpanElement;
+    windowObject.HTMLUListElement = HTMLUListElement;
+    windowObject.HTMLBRElement = HTMLBRElement;
+    windowObject.HTMLHRElement = HTMLHRElement;
     windowObject.HTMLTitleElement = HTMLTitleElement;
     windowObject.HTMLStyleElement = HTMLStyleElement;
     windowObject.HTMLLinkElement = HTMLLinkElement;

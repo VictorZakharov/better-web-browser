@@ -390,3 +390,25 @@ fn ignores_delayed_meta_refresh_for_immediate_navigation() {
     assert_eq!(page.immediate_refresh_url(), None);
 }
 use std::io::Cursor;
+
+#[test]
+fn generated_box_images_are_fetched() {
+    // developer.mozilla.org's chevrons are `content:""` pseudo-elements masked by an SVG.
+    let mut page = Page::parse(
+        r#"<style>a::after{content:"";display:inline-block;width:8px;height:8px;mask-image:url(chevron.svg)}
+               a::before{content:"";background-image:url(dot.png)}</style><a>Menu</a>"#,
+        "https://example.com/docs/",
+    );
+    page.refresh_resources(800.0);
+    for url in [
+        "https://example.com/docs/chevron.svg",
+        "https://example.com/docs/dot.png",
+    ] {
+        assert!(
+            page.resources
+                .contains(&PageResource::Image { url: url.into() }),
+            "{url} in {:?}",
+            page.resources
+        );
+    }
+}

@@ -100,9 +100,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         item: &NodeRef,
         cell_x: f32,
         cell_width: f32,
+        justify_items: AlignItems,
     ) -> (f32, f32, Option<UsedInlineSize>) {
         let child_style = self.styles.get(item);
-        match child_style.justify_self {
+        match child_style.justify_self.unwrap_or(justify_items) {
             AlignItems::Stretch => (cell_x, cell_width, None),
             alignment => {
                 // A non-stretch grid item with an automatic inline size is fit-content.
@@ -214,8 +215,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             {
                 let (offset, cell_width) = grid_cell(&column_widths, column_gap, placement);
                 let child_style = self.styles.get(&placement.node);
-                let (item_x, item_width, used_inline_size) =
-                    self.grid_item_inline_size(&placement.node, x + offset, cell_width);
+                let (item_x, item_width, used_inline_size) = self.grid_item_inline_size(
+                    &placement.node,
+                    x + offset,
+                    cell_width,
+                    style.justify_items,
+                );
                 let height = self
                     .intrinsic_block_height(
                         &placement.node,

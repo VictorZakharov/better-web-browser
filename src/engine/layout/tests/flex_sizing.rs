@@ -194,3 +194,34 @@ fn a_fractional_grow_sum_takes_only_that_share_of_the_free_space() {
     let item = page.dom.elements_named("i").next().unwrap();
     assert_eq!(output.node_bounds[&item.id()].width, 200.0);
 }
+
+#[test]
+fn nested_inline_blocks_contribute_their_max_content_to_a_flex_item() {
+    // MDN's "In this article" list: a flex item holding a grid list of inline-block
+    // links. The item's max-content width is its longest link on one line.
+    let page = Page::parse(
+        "<style>body{margin:0}main{display:flex;width:400px}ul{display:grid;list-style:none;margin:0;padding:0}a{display:inline-block;padding:4px 8px;margin-left:2px}</style><main><nav><ul><li><a>Grid layout in action</a></li><li><a>Spec</a></li></ul></nav></main>",
+        "https://example.com/",
+    );
+    let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+    let nav = output.node_bounds[&page.dom.elements_named("nav").next().unwrap().id()];
+    let link = output.node_bounds[&page.dom.elements_named("a").next().unwrap().id()];
+    assert_eq!(nav.width, 186.0, "{nav:?}");
+    assert_eq!((link.width, link.height), (184.0, 27.2), "{link:?}");
+}
+
+#[test]
+fn percentage_width_inside_an_inline_flex_item_does_not_widen_its_content_contribution() {
+    // MDN's live-example "Play" button: an inline-flex host in a `justify-content: end` header
+    // whose inner link is `width: 100%`. While the host's max-content width is computed, that
+    // percentage is cyclic and behaves as `auto` (css-sizing-3 §5.2.1); it then fills the host.
+    let page = Page::parse(
+        "<style>body{margin:0}header{display:flex;justify-content:end;width:400px}span{display:inline-flex}a{box-sizing:border-box;width:100%;padding:0 8px}</style><header><span><a>Play</a></span></header>",
+        "https://example.com/",
+    );
+    let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+    let host = output.node_bounds[&page.dom.elements_named("span").next().unwrap().id()];
+    let link = output.node_bounds[&page.dom.elements_named("a").next().unwrap().id()];
+    assert_eq!((host.x, host.width), (352.0, 48.0), "{host:?}");
+    assert_eq!((link.x, link.width), (352.0, 48.0), "{link:?}");
+}

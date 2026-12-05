@@ -154,3 +154,30 @@ fn radio_group_check_updates_every_peer_selector() {
         "true|false|true|true|true"
     );
 }
+
+#[test]
+fn placeholder_shown_follows_the_value_and_restyles_later_siblings() {
+    // MDN's sidebar filter hides its clear button with `:placeholder-shown ~ .button`.
+    let (dom, _) = check(
+        r#"<head><style>:placeholder-shown ~ b { display: none; }</style></head><body>
+            <div><input placeholder=Filter><b>x</b></div>
+            <textarea placeholder=Notes></textarea><input placeholder="">
+            <input type=checkbox placeholder=No><output></output><script>
+                const [input, empty, box] = document.querySelectorAll('input');
+                const button = document.querySelector('b');
+                const seen = [
+                    input.matches(':placeholder-shown'),
+                    document.querySelector('textarea').matches(':placeholder-shown'),
+                    empty.matches(':placeholder-shown'), box.matches(':placeholder-shown'),
+                    getComputedStyle(button).display
+                ];
+                input.value = 'grid';
+                seen.push(input.matches(':placeholder-shown'), getComputedStyle(button).display);
+                document.querySelector('output').textContent = seen.join('|');
+            </script></body>"#,
+    );
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "true|true|false|false|none|false|inline"
+    );
+}

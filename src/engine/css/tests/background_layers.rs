@@ -107,3 +107,32 @@ fn supports_rejects_malformed_lists_instead_of_accepting_only_the_first_layer() 
         "right bottom, calc(20px + 10%) center"
     ));
 }
+
+#[test]
+fn current_color_backgrounds_use_the_final_color_in_any_declaration_order() {
+    let page = crate::engine::Page::parse(
+        "<style>p{background-color:currentcolor;color:rgb(0,0,255)}#early{color:rgb(255,0,0)}#child{background-color:inherit;color:rgb(0,128,0)}#shorthand{background:currentColor;background:red}</style><p></p><p id=early></p><div style='color:rgb(1,2,3);background-color:currentColor'><span id=child></span></div><p id=shorthand></p>",
+        "https://example.test/",
+    );
+    let styles = page.style(500.0);
+    let by_id = |id: &str| {
+        crate::engine::dom::Node::descendants(&page.dom.document)
+            .find(|node| node.attr("id").as_deref() == Some(id))
+            .unwrap()
+    };
+    let first = page.dom.elements_named("p").next().unwrap();
+    assert_eq!(styles.get(&first).background_color, Color::rgb(0, 0, 255));
+    assert_eq!(
+        styles.get(&by_id("early")).background_color,
+        Color::rgb(255, 0, 0)
+    );
+    // `inherit` copies the keyword, which then resolves against the child's own color.
+    assert_eq!(
+        styles.get(&by_id("child")).background_color,
+        Color::rgb(0, 128, 0)
+    );
+    assert_eq!(
+        styles.get(&by_id("shorthand")).background_color,
+        Color::rgb(255, 0, 0)
+    );
+}

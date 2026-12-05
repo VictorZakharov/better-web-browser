@@ -151,3 +151,17 @@ fn media_potential_cors_settings_are_reconstructed_without_opaque_cookie_leakage
         FetchErrorKind::InvalidRequest
     );
 }
+
+#[test]
+fn child_navigation_keeps_its_resulting_client_for_iframe_fetch_metadata() {
+    // Without the client, `Sec-Fetch-Dest` said `document`, and MDN's live-example runner
+    // served its "this is a demo page" interstitial instead of the embedded example.
+    let document = DocumentId::new(1).unwrap();
+    let mut request = intent(document, "https://runner.example.test/runner.html");
+    request.head.initiator = FetchInitiator::ChildNavigation;
+    request.head.destination = ResourceDestination::Document;
+    request.head.resulting_client.id = 3;
+    let request = reconstruct("https://example.test/page", request).unwrap();
+    assert_eq!(request.destination, RequestDestination::Document);
+    assert_eq!(request.resulting_client.id, 3);
+}

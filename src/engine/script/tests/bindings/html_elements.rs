@@ -191,3 +191,59 @@ fn exposes_dataset_and_core_html_form_interfaces() {
         "yes"
     );
 }
+
+#[test]
+fn grouping_and_text_elements_have_their_own_interfaces() {
+    // MDN's live-example code checks `instanceof HTMLPreElement`; a missing global threw
+    // a ReferenceError and left every example blank.
+    let (dom, outcome) = execute_html(
+        r#"<body><div id="status">no</div><pre id="code" width="80">x</pre><script>
+            const pre = document.getElementById('code');
+            const kinds = [
+                [document.createElement('listing'), HTMLPreElement],
+                [document.createElement('xmp'), HTMLPreElement],
+                [document.createElement('h3'), HTMLHeadingElement],
+                [document.createElement('span'), HTMLSpanElement],
+                [document.createElement('ul'), HTMLUListElement],
+                [document.createElement('br'), HTMLBRElement],
+                [document.createElement('hr'), HTMLHRElement],
+            ];
+            pre.width = 120;
+            if (
+                pre instanceof HTMLPreElement && pre instanceof HTMLElement &&
+                pre.width === 120 && pre.getAttribute('width') === '120' &&
+                kinds.every(([element, kind]) => element instanceof kind)
+            ) document.getElementById('status').textContent = 'yes';
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("div").next().unwrap().text_content(),
+        "yes"
+    );
+}
+
+#[test]
+fn aria_properties_reflect_their_attributes() {
+    // MDN's table of contents marks the visible section with `link.ariaCurrent = 'true'`.
+    let (dom, outcome) = execute_html(
+        r#"<body><div id="status">no</div><a id="link" aria-label="Docs">x</a><script>
+            const link = document.getElementById('link');
+            const before = [link.ariaCurrent, link.ariaLabel, link.role].join(',');
+            link.ariaCurrent = 'true';
+            link.role = 'tab';
+            const set = link.getAttribute('aria-current') + ',' + link.getAttribute('role');
+            link.ariaCurrent = null;
+            if (
+                before === ',Docs,' && set === 'true,tab' &&
+                !link.hasAttribute('aria-current') && link.ariaCurrent === null &&
+                'ariaExpanded' in Element.prototype
+            ) document.getElementById('status').textContent = 'yes';
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("div").next().unwrap().text_content(),
+        "yes"
+    );
+}

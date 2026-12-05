@@ -67,7 +67,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut contributions = Vec::with_capacity(structure.placements.len());
         for item in &structure.placements {
             let (_, cell_width) = grid_cell(&columns, structure.column_gap, item);
-            let (_, item_width, used) = self.grid_item_inline_size(&item.node, 0.0, cell_width);
+            let (_, item_width, used) =
+                self.grid_item_inline_size(&item.node, 0.0, cell_width, style.justify_items);
             let height = self
                 .intrinsic_block_height(&item.node, item_width, None, used)
                 .max(0.0);

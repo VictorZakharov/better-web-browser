@@ -270,3 +270,22 @@ fn media_environment_changes_update_query_results() {
     assert!(media_query_matches("(prefers-color-scheme: light)", small));
     assert!(media_query_matches("(prefers-color-scheme: dark)", large));
 }
+
+#[test]
+fn calc_range_queries_with_nested_products_match_like_chromium() {
+    // MDN's two-sidebar breakpoint: 2rem + (17rem * 2) + 31rem = 67rem = 1072px.
+    let wide = environment(1536.0, 864.0, 1.25, false);
+    let narrow = environment(1000.0, 864.0, 1.25, false);
+    let at_least = "(width >= calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))";
+    let below = "(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))";
+    assert!(media_query_matches(at_least, wide));
+    assert!(!media_query_matches(below, wide));
+    assert!(!media_query_matches(at_least, narrow));
+    assert!(media_query_matches(below, narrow));
+    let banner = "(width <= 769px) or (width < calc(1rem * 2 + 15rem + 2rem + 31rem))";
+    assert!(!media_query_matches(banner, wide));
+    assert!(media_query_matches(
+        banner,
+        environment(700.0, 864.0, 1.0, false)
+    ));
+}
