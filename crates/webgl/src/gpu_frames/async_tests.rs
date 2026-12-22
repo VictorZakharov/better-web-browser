@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn resized_gpu_pool_preserves_completed_pixels_and_author_state() {
     super::super::session::run_native_test(|| {
-        let initial = RESIDENT_BYTES.load(Ordering::Relaxed);
+        let initial = breeze_platform::gpu_frame::resident_slot_bytes();
         let mut context = WebGl::new_with_backend(
             4,
             2,
@@ -37,14 +37,14 @@ fn resized_gpu_pool_preserves_completed_pixels_and_author_state() {
             assert_eq!(viewport, [1, 2, 3, 4]);
             assert_eq!(unsafe { gl::GetError() }, gl::NO_ERROR);
             assert_eq!(
-                RESIDENT_BYTES.load(Ordering::Relaxed),
+                breeze_platform::gpu_frame::resident_slot_bytes(),
                 initial + width as usize * height as usize * 4 * SLOTS
             );
         }
         let bitmap = context.last_gpu_bitmap().unwrap().unwrap();
         assert_eq!(bitmap.2, [0, 255, 0, 255].repeat(16 * 8));
         drop(context);
-        assert_eq!(RESIDENT_BYTES.load(Ordering::Relaxed), initial);
+        assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), initial);
     });
 }
 
@@ -104,7 +104,7 @@ fn pending_gpu_frame_is_completed_without_another_author_draw() {
 #[test]
 fn synchronous_repair_and_retirement_complete_pending_copies() {
     super::super::session::run_native_test(|| {
-        let initial = RESIDENT_BYTES.load(Ordering::Relaxed);
+        let initial = breeze_platform::gpu_frame::resident_slot_bytes();
         let mut context = WebGl::new_with_backend(
             4,
             2,
@@ -125,11 +125,11 @@ fn synchronous_repair_and_retirement_complete_pending_copies() {
         context.presented();
         let bitmap = context.last_gpu_bitmap().unwrap().unwrap();
         assert_eq!(bitmap.2, [255, 0, 0, 255].repeat(8));
-        assert_eq!(RESIDENT_BYTES.load(Ordering::Relaxed), initial);
+        assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), initial);
         context.surface.presentation_dirty = true;
         assert!(context.poll_gpu_frame().unwrap().submitted);
         assert_eq!(context.gpu_frames.as_ref().unwrap().slots.len(), SLOTS);
         drop(context);
-        assert_eq!(RESIDENT_BYTES.load(Ordering::Relaxed), initial);
+        assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), initial);
     });
 }

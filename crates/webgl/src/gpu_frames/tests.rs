@@ -177,7 +177,7 @@ fn gpu_frames_do_not_wait_for_a_consumer_or_reuse_an_old_generation() {
             Backend::Software,
         )
         .unwrap();
-        let baseline = RESIDENT_BYTES.load(Ordering::Relaxed);
+        let baseline = breeze_platform::gpu_frame::resident_slot_bytes();
         let mut held = Vec::new();
         let mut first = None;
         let device = context.native.d3d_device().unwrap();
@@ -228,6 +228,6 @@ fn gpu_frames_do_not_wait_for_a_consumer_or_reuse_an_old_generation() {
             }
         }
         drop(context);
-        assert_eq!(RESIDENT_BYTES.load(Ordering::Relaxed), baseline);
+        assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), baseline);
     });
 }

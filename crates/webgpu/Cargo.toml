@@ -1,0 +1,23 @@
+[package]
+name = "breeze-webgpu"
+version = "0.1.0"
+edition = "2024"
+description = "Realm-owned WebGPU devices on wgpu-core and Direct3D 12"
+license = "MIT"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+breeze-platform = { version = "0.1.0", path = "../platform" }
+# Already locked through naga (MIT/Apache-2.0); IEEE binary16 image conversion.
+half = "=2.7.1"
+serde.workspace = true
+serde_json.workspace = true
+# MIT/Apache-2.0 WebGPU validation and Naga WGSL translation, also used by Firefox
+# and Deno. Only the native Direct3D 12 backend and the WGSL front end are built.
+wgpu-core = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12"] }
+wgpu-hal = { version = "=31.0.1", default-features = false, features = ["dx12"] }
+wgpu-types = { version = "=31.0.1", default-features = false, features = ["std", "serde"] }
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D12", "Win32_Security"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

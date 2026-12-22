@@ -1,0 +1,229 @@
+//! The realm-side handle of one owner thread.
+use crate::events::{Event, Events};
+use crate::owner::{Owner, Work};
+use crate::presentation::{Frames, Snapshot, SnapshotRequest};
+use crate::protocol::Message;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+/// Posted bytes the owner has not consumed. A page that uploads faster than the
+/// driver accepts data waits here instead of growing the renderer.
+const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// Owner threads are native resources; a page can create any number of realms.
+const MAX_OWNERS: usize = 24;
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+
+static OWNERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct OwnerPermit;
+impl OwnerPermit {
+    fn acquire() -> Option<Self> {
+        OWNERS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_OWNERS).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+impl Drop for OwnerPermit {
+    fn drop(&mut self) {
+        OWNERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Backlog {
+    bytes: Mutex<usize>,
+    drained: Condvar,
+}
+
+impl Backlog {
+    fn add(&self, bytes: usize) {
+        let guard = self.bytes.lock().unwrap_or_else(|error| error.into_inner());
+        // One oversized upload is admitted alone rather than refused.
+        let mut pending = self
+            .drained
+            .wait_while(guard, |pending| {
+                *pending != 0 && pending.saturating_add(bytes) > MAX_PENDING_BYTES
+            })
+            .unwrap_or_else(|error| error.into_inner());
+        *pending += bytes;
+    }
+
+    pub(crate) fn consume(&self, bytes: usize) {
+        let mut pending = self.bytes.lock().unwrap_or_else(|error| error.into_inner());
+        *pending = pending.saturating_sub(bytes);
+        self.drained.notify_all();
+    }
+
+    /// The owner is gone; never leave a sender waiting for it.
+    pub(crate) fn close(&self) {
+        *self.bytes.lock().unwrap_or_else(|error| error.into_inner()) = 0;
+        self.drained.notify_all();
+    }
+}
+
+struct Link {
+    sender: Sender<Work>,
+    backlog: Arc<Backlog>,
+}
+
+/// One realm's WebGPU state. The owner thread starts with the first adapter
+/// request, so pages that never use WebGPU create no device or thread.
+#[derive(Default)]
+pub struct WebGpu {
+    link: Option<Link>,
+    events: Events,
+    frames: Frames,
+}
+
+impl WebGpu {
+    /// Queue one operation. `bytes` belongs to operations that document it.
+    pub fn post(&mut self, json: &str, bytes: Vec<u8>) {
+        let message: Message = match serde_json::from_str(json) {
+            Ok(message) => message,
+            Err(error) => {
+                self.events.protocol(&format!("rejected WebGPU message: {error}"));
+                return;
+            }
+        };
+        if self.link.is_none() {
+            if let Message::RequestAdapter { request, .. } = &message {
+                let request = *request;
+                match self.start() {
+                    Ok(link) => self.link = Some(link),
+                    Err(_) => {
+                        // Web content observes the same result as missing hardware.
+                        self.events.resolve(request, serde_json::Value::Null);
+                        return;
+                    }
+                }
+            } else {
+                self.events.protocol("WebGPU message preceded its adapter request");
+                return;
+            }
+        }
+        if let Message::PresentCanvas { canvas } = &message {
+            self.frames.queue(*canvas);
+        }
+        let link = self.link.as_ref().unwrap();
+        link.backlog.add(bytes.len());
+        if link.sender.send(Work::Message(message, bytes)).is_err() {
+            link.backlog.close();
+        }
+    }
+
+    fn start(&self) -> Result<Link, String> {
+        let permit = OwnerPermit::acquire().ok_or("too many WebGPU realms")?;
+        let (sender, receiver): (_, Receiver<Work>) = channel();
+        let backlog = Arc::new(Backlog::default());
+        let (events, frames) = (self.events.clone(), self.frames.clone());
+        let (own_sender, own_backlog) = (sender.clone(), backlog.clone());
+        std::thread::Builder::new()
+            .name("breeze-webgpu".into())
+            .stack_size(STACK_BYTES)
+            .spawn(move || {
+                // Native objects are single-threaded, so they are born here.
+                let mut owner = Owner::new(events, frames, own_sender, own_backlog);
+                owner.run(receiver);
+                drop(owner);
+                drop(permit);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Link { sender, backlog })
+    }
+
+    /// Completed promises, errors and lifecycle events, in owner order.
+    pub fn drain(&self) -> Vec<Event> {
+        self.events.drain()
+    }
+
+    pub fn has_events(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    pub fn active(&self) -> bool {
+        self.link.is_some()
+    }
+
+    /// Copy the newest canvas pixels as straight-alpha RGBA8. This waits for the
+    /// GPU, so only explicit reads and software presentation use it.
+    pub fn snapshot(&self, canvas: u64) -> Option<Snapshot> {
+        let link = self.link.as_ref()?;
+        let (reply, result) = channel();
+        link.sender
+            .send(Work::Snapshot(SnapshotRequest { canvas, reply }))
+            .ok()?;
+        result.recv_timeout(SNAPSHOT_TIMEOUT).ok().flatten()
+    }
+
+    /// The newest completed GPU frame of a canvas, without waiting for the GPU.
+    pub fn frame(&self, canvas: u64) -> crate::presentation::Export {
+        let export = self.frames.export(canvas);
+        // The compositor frees slots without telling the producer. A realm that
+        // still polls this canvas is the signal to try the waiting copy again.
+        if export.pending
+            && let Some(link) = &self.link
+        {
+            let _ = link.sender.send(Work::RetryFrame(canvas));
+        }
+        export
+    }
+
+    /// Bound the frames queued ahead of the GPU before the next one starts.
+    pub fn pace(&self, canvas: u64) {
+        self.frames.pace(canvas);
+    }
+
+    /// End every device of this realm. Pending promises stay unresolved, as for
+    /// any destroyed document or terminated worker.
+    pub fn clear(&mut self) {
+        if let Some(link) = self.link.take() {
+            let _ = link.sender.send(Work::Stop);
+        }
+        self.events = Events::default();
+        self.frames = Frames::default();
+    }
+
+    /// Total admitted native storage of this renderer process.
+    pub fn process_storage_bytes() -> u64 {
+        crate::ledger::charged_bytes()
+    }
+}
+
+impl Drop for WebGpu {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_backlog_blocks_until_the_owner_consumes_it() {
+        let backlog = Arc::new(Backlog::default());
+        backlog.add(MAX_PENDING_BYTES * 2);
+        let waiting = backlog.clone();
+        let sender = std::thread::spawn(move || waiting.add(1));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!sender.is_finished());
+        backlog.consume(MAX_PENDING_BYTES * 2);
+        sender.join().unwrap();
+        assert_eq!(*backlog.bytes.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn messages_before_an_adapter_request_start_no_thread() {
+        let mut gpu = WebGpu::default();
+        gpu.post(r#"{"op":"destroy","id":1}"#, Vec::new());
+        gpu.post("not json", Vec::new());
+        assert!(!gpu.active());
+        assert_eq!(gpu.drain().len(), 2);
+    }
+}

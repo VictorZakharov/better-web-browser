@@ -8,8 +8,8 @@ license = "MIT"
 [workspace]
 # Engine areas that rarely depend upward live in their own crates so an edit
 # there rebuilds and tests only that crate. See docs/crate-layout.md.
-members = [".", "crates/platform", "crates/webgl"]
-default-members = [".", "crates/platform", "crates/webgl"]
+members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
+default-members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
 
 [workspace.dependencies]
 # BSD-3-Clause ANGLE/GLES2 + WebGL shader validation, built from locked source.
@@ -136,6 +136,7 @@ webm-iterable = "=0.7.1"
 
 [target.'cfg(windows)'.dependencies]
 breeze-webgl = { version = "0.1.0", path = "crates/webgl" }
+breeze-webgpu = { version = "0.1.0", path = "crates/webgpu" }
 accesskit = "0.24.1"
 accesskit_windows = "0.34.0"
 fontique = { version = "0.11.1", default-features = false, features = ["system"] }

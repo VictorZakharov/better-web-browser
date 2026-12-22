@@ -1,12 +1,8 @@
 //! GPU-only copies into bounded, immutable-until-handoff presentation slots.
 use super::{WebGl, context::SharedSurface, gl};
-use breeze_platform::gpu_frame::{GpuFrame, try_acquire};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use breeze_platform::gpu_frame::{GpuFrame, SlotCharge, next_surface_id, try_acquire};
 use windows::{Win32::Graphics::Dxgi::IDXGIDevice, core::Interface};
 
-static NEXT_SURFACE: AtomicU64 = AtomicU64::new(1);
-static RESIDENT_BYTES: AtomicUsize = AtomicUsize::new(0);
-const MAX_BYTES: usize = 64 * 1024 * 1024;
 const SLOTS: usize = 3;
 #[cfg(test)]
 mod command_samples;
@@ -19,24 +15,6 @@ mod async_tests;
 #[cfg(test)]
 mod tests;
 
-struct Charge(usize);
-impl Charge {
-    fn reserve(bytes: usize) -> Option<Self> {
-        RESIDENT_BYTES
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                current
-                    .checked_add(bytes)
-                    .filter(|total| *total <= MAX_BYTES)
-            })
-            .ok()
-            .map(|_| Self(bytes))
-    }
-}
-impl Drop for Charge {
-    fn drop(&mut self) {
-        RESIDENT_BYTES.fetch_sub(self.0, Ordering::Relaxed);
-    }
-}
 struct Slot {
     surface: SharedSurface,
     id: u64,
@@ -52,7 +30,7 @@ pub(super) struct Pool {
     adapter_high: i32,
     latest: Option<usize>,
     sequence: u64,
-    _charge: Charge,
+    charge: SlotCharge,
     copy: copy::Renderer,
 }
 
@@ -74,7 +52,7 @@ impl Pool {
             adapter_high: desc.AdapterLuid.HighPart,
             latest: None,
             sequence: 0,
-            _charge: charge,
+            charge,
             copy,
         })
     }
@@ -86,12 +64,12 @@ impl Pool {
         // before allocating replacement slots within the same finite budget.
         self.copy.detach_sources()?;
         self.slots.clear();
-        self._charge = Charge(0);
+        self.charge.release();
         self.latest = None;
         let (width, height) = (context.surface.width, context.surface.height);
         let (slots, charge) = Self::allocate_slots(context, width, height)?;
         self.slots = slots;
-        self._charge = charge;
+        self.charge = charge;
         self.width = width;
         self.height = height;
         self.sequence = 0;
@@ -102,17 +80,14 @@ impl Pool {
         context: &WebGl,
         width: u32,
         height: u32,
-    ) -> Result<(Vec<Slot>, Charge), String> {
+    ) -> Result<(Vec<Slot>, SlotCharge), String> {
         let bytes = width as usize * height as usize * 4 * SLOTS;
-        let charge = Charge::reserve(bytes).ok_or("GPU frame slots exceed the renderer budget")?;
+        let charge = SlotCharge::reserve(bytes).ok_or("GPU frame slots exceed the renderer budget")?;
         let mut slots = Vec::with_capacity(SLOTS);
         for _ in 0..SLOTS {
-            let id = NEXT_SURFACE
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .map_err(|_| "GPU surface identity exhausted")?;
             slots.push(Slot {
                 surface: context.native.shared_surface(width, height)?,
-                id,
+                id: next_surface_id()?,
                 key: 0,
                 completion: None,
                 sequence: 0,
