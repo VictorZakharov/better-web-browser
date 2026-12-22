@@ -72,7 +72,11 @@ fn presented_frames_become_distinct_compositor_surfaces() {
         surfaces.push((frame.surface, frame.key));
     }
     surfaces.dedup();
-    assert_eq!(surfaces.len(), 3, "a displayed slot must never be rewritten");
+    assert_eq!(
+        surfaces.len(),
+        3,
+        "a displayed slot must never be rewritten"
+    );
     assert_eq!(gpu.host.snapshot(CANVAS), solid([255, 0, 255, 255]));
     gpu.assert_clean();
 }
@@ -106,20 +110,28 @@ fn srgb_views_float_formats_and_display_p3_convert_for_presentation() {
     configure(&mut gpu, json!({"viewFormats": ["bgra8unorm-srgb"]}));
     let texture = current(&mut gpu);
     let view = gpu.id();
-    gpu.send(json!({"op": "createView", "texture": texture, "id": view, "aspect": "all",
-        "format": "bgra8unorm-srgb"}));
+    gpu.send(
+        json!({"op": "createView", "texture": texture, "id": view, "aspect": "all",
+        "format": "bgra8unorm-srgb"}),
+    );
     clear(&mut gpu, view, [0.215_860_5, 0.0, 0.0, 1.0]);
     present(&mut gpu);
     assert_eq!(gpu.host.snapshot(CANVAS), solid([128, 0, 0, 255]));
 
-    configure(&mut gpu, json!({"format": "rgba16float", "displayP3": true}));
+    configure(
+        &mut gpu,
+        json!({"format": "rgba16float", "displayP3": true}),
+    );
     let texture = current(&mut gpu);
     // sRGB red expressed in Display P3.
     clear(&mut gpu, texture, [0.917_488, 0.200_287, 0.138_561, 1.0]);
     present(&mut gpu);
     let snapshot = gpu.host.snapshot(CANVAS).unwrap();
-    assert!(snapshot.pixels[0] >= 254 && snapshot.pixels[1] <= 4 && snapshot.pixels[2] <= 4,
-        "{:?}", &snapshot.pixels[..4]);
+    assert!(
+        snapshot.pixels[0] >= 254 && snapshot.pixels[1] <= 4 && snapshot.pixels[2] <= 4,
+        "{:?}",
+        &snapshot.pixels[..4]
+    );
     assert!(frame(&gpu, |export| !export.pending).frame.is_some());
     gpu.assert_clean();
 }

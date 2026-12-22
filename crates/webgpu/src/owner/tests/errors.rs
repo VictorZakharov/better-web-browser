@@ -13,7 +13,12 @@ fn scopes_capture_only_errors_raised_inside_them() {
     assert_eq!(event["name"], "OperationError");
     gpu.send(json!({"op": "reportError", "device": DEVICE, "message": "from bindings"}));
     let (event, _) = gpu.wait("uncaptured error", |event| event["event"] == "error");
-    assert!(event["error"]["message"].as_str().unwrap().contains("from bindings"));
+    assert!(
+        event["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("from bindings")
+    );
 }
 
 #[test]

@@ -182,6 +182,8 @@
     gpuLabel(gpuInterface('GPURenderBundle'), 'GPURenderBundle');
     const gpuBundlePrototype = gpuInterface('GPURenderBundleEncoder');
     gpuLabel(gpuBundlePrototype, 'GPURenderBundleEncoder');
+    const gpuDepthFormats = {__proto__:null, stencil8:true, depth16unorm:true, depth24plus:true,
+        'depth24plus-stencil8':true, depth32float:true, 'depth32float-stencil8':true};
     const gpuBundleDescriptor = gpuDictionary('GPURenderBundleEncoderDescriptor', [
         ['depthReadOnly', gpuBoolean, false], ['stencilReadOnly', gpuBoolean, false]],
         gpuDictionary('GPURenderPassLayout', [['colorFormats', gpuSequence(gpuNullable(gpuTextureFormat)), gpuRequired],
@@ -190,6 +192,11 @@
         const layout = gpuBundleDescriptor(descriptor);
         gpuCheckFormats(device, layout.colorFormats);
         gpuCheckFormat(device, layout.depthStencilFormat);
+        const depth = layout.depthStencilFormat;
+        let targets = depth === undefined ? 0 : 1;
+        for (let index = 0; index < layout.colorFormats.length; index++) if (layout.colorFormats[index] !== null) targets++;
+        if (targets === 0) gpuReport(device, 'A render bundle needs at least one attachment');
+        else if (depth !== undefined && !gpuDepthFormats[depth]) gpuReport(device, `"${depth}" is not a depth or stencil format`);
         return gpuWrap('GPURenderBundleEncoder', {device, label:layout.label, layout, packet:gpuPacket(), pass:0, ended:false});
     });
     gpuMethod(gpuBundlePrototype, 'GPURenderBundleEncoder', 'finish', 0, (encoder, descriptor) =>

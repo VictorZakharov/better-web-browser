@@ -95,7 +95,9 @@ fn small_float(value: f32, mantissa: u32) -> u32 {
     // Binary16 shares the exponent layout and has more mantissa bits.
     let bits = u32::from(f16::from_f32(value.max(0.0)).to_bits());
     let shift = 10 - mantissa;
-    (bits + (1 << (shift - 1)) - u32::from(bits >> shift & 1 == 0 && bits & ((1 << shift) - 1) == 1 << (shift - 1))) >> shift
+    (bits + (1 << (shift - 1))
+        - u32::from(bits >> shift & 1 == 0 && bits & ((1 << shift) - 1) == 1 << (shift - 1)))
+        >> shift
 }
 
 pub(crate) fn premultiply(pixels: &mut [u8]) {
@@ -159,13 +161,14 @@ pub(crate) fn convert(
     // Decoded photos usually go to rgba8 unchanged; copy those rows whole.
     let verbatim = format == Format::Unorm8(4) && !desc.display_p3;
     for row in 0..(height * layers) as usize {
-        let row = y as usize + row;
-        // The origin and extent address the already flipped image.
-        let row = if desc.flip_y {
-            desc.source_height as usize - 1 - row
-        } else {
-            row
-        };
+        // Flipping reverses the copied rows; the origin still counts from the
+        // top of the source.
+        let row = y as usize
+            + if desc.flip_y {
+                height as usize - 1 - row
+            } else {
+                row
+            };
         let start = row * source_row + x as usize * 4;
         let source = &pixels[start..start + width as usize * 4];
         if verbatim {
@@ -230,7 +233,10 @@ mod tests {
     fn packed_and_float_formats_encode_known_values() {
         let mut out = Vec::new();
         Format::Rgb10a2.write([1.0, 0.0, 1.0, 1.0], &mut out);
-        assert_eq!(u32::from_le_bytes(out[..4].try_into().unwrap()), 0xfff0_03ff);
+        assert_eq!(
+            u32::from_le_bytes(out[..4].try_into().unwrap()),
+            0xfff0_03ff
+        );
         out.clear();
         Format::Rg11b10.write([1.0, 0.5, 1.0, 1.0], &mut out);
         assert_eq!(

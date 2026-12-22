@@ -5,7 +5,8 @@
     const gpuOwnKeys = Reflect.ownKeys, gpuOwnProperty = Object.getOwnPropertyDescriptor;
     const gpuTrunc = Math.trunc, gpuFround = Math.fround, gpuFinite = Number.isFinite;
     const gpuWellFormed = Function.prototype.call.bind(String.prototype.toWellFormed);
-    const gpuStringify = JSON.stringify, gpuParse = JSON.parse;
+    const gpuQuote = JSON.stringify, gpuParse = JSON.parse;
+    const gpuIsArray = Array.isArray;
     const GpuMap = Map, GpuPromise = Promise, GpuTypeError = TypeError, GpuDOMException = DOMException;
     const gpuMapGet = Function.prototype.call.bind(Map.prototype.get);
     const gpuMapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -16,6 +17,25 @@
     const gpuPush = (list, value) => {
         // An author setter on Array.prototype must never observe private lists.
         gpuDefine(list, list.length, {value, writable:true, enumerable:true, configurable:true});
+    };
+    // JSON.stringify would call an author's toJSON on arrays and objects, which
+    // some libraries still define. Messages hold only converted values.
+    const gpuStringify = value => {
+        if (typeof value === 'string') return gpuQuote(value);
+        if (value === null || typeof value !== 'object') return `${value}`;
+        let text = '';
+        if (gpuIsArray(value)) {
+            for (let index = 0; index < value.length; index++)
+                text += (index ? ',' : '') + gpuStringify(value[index]);
+            return `[${text}]`;
+        }
+        const keys = gpuOwnKeys(value);
+        for (let index = 0; index < keys.length; index++) {
+            const member = value[keys[index]];
+            if (member !== undefined)
+                text += `${text && ','}${gpuQuote(keys[index])}:${gpuStringify(member)}`;
+        }
+        return `{${text}}`;
     };
     const gpuObject = value => value !== null && (typeof value === 'object' || typeof value === 'function');
     const gpuFail = message => { throw new GpuTypeError(message); };

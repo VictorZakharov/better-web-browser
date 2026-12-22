@@ -84,7 +84,11 @@
         gpuReleased = [];
         host('webGpuPost', gpuStringify({op:'release', ids}));
     };
-    const gpuFinalizers = new FinalizationRegistry(id => { gpuPush(gpuReleased, id); });
+    const gpuFinalizers = new FinalizationRegistry(id => {
+        gpuPush(gpuReleased, id);
+        gpuDeviceCollected(id);
+        gpuSchedulePoll();
+    });
     const gpuRegisterFinalizer = Function.prototype.call.bind(FinalizationRegistry.prototype.register);
 
     /// Wrap a record; `id` makes the wrapper own that native object.
@@ -97,7 +101,8 @@
     };
     const gpuNew = (type, device, label, fields = {}) => {
         const record = {id:gpuId(), device, label};
-        for (const name in fields) record[name] = fields[name];
+        const names = gpuOwnKeys(fields);
+        for (let index = 0; index < names.length; index++) record[names[index]] = fields[names[index]];
         return {record, wrapper:gpuWrap(type, record)};
     };
 

@@ -61,7 +61,7 @@
         ...['uint8', 'sint8', 'unorm8', 'snorm8', 'uint16', 'sint16', 'unorm16', 'snorm16', 'float16']
             .flatMap(type => [type, `${type}x2`, `${type}x4`]),
         ...['float32', 'uint32', 'sint32'].flatMap(type => [type, `${type}x2`, `${type}x3`, `${type}x4`]),
-        'unorm10-10-10-2', 'unorm8x4-bgra', 'snorm10-10-10-2'
+        'unorm10-10-10-2', 'unorm8x4-bgra' // No "snorm10-10-10-2": Direct3D 12 and wgpu lack it.
     ]);
 
     const gpuNamespaces = {

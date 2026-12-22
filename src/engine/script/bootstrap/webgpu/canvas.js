@@ -42,10 +42,12 @@
         if (configuration.usage & 32) gpuFail('A canvas texture cannot be a transient attachment');
         gpuExpire(context);
         context.configuration = configuration;
-        // Bad usages and view formats are validation errors of configure(), not
-        // of the first frame. A one-texel texture runs the same checks.
-        const probe = gpuId();
-        gpuPost({op:'createTexture', device:device.id, id:probe, size:[1, 1, 1], dimension:'2d', format:configuration.format,
+        // A descriptor createTexture() would refuse is also an error of
+        // configure(). One texel runs the same checks as the whole canvas.
+        const probe = gpuId(), limit = device.limitValues.maxTextureDimension2D;
+        const [width, height] = canvasOwnedDimensions(context.canvas);
+        const side = value => value > limit ? value : canvasPrivateMath.min(value, 1);
+        gpuPost({op:'createTexture', device:device.id, id:probe, size:[side(width), side(height), 1], dimension:'2d', format:configuration.format,
             usage:configuration.usage, viewFormats:configuration.viewFormats});
         gpuPost({op:'release', ids:[probe]});
         gpuApplyConfiguration(context);
@@ -82,13 +84,15 @@
     });
 
     // Workers and detached canvases have no paint checkpoint. Their frame ends
-    // in a later task, about one display refresh after it began.
+    // after the window's animation frame callbacks, or in a later task about
+    // one display refresh after it began.
     let gpuExpiryQueued = false;
     const gpuScheduleExpiry = () => {
         if (gpuExpiryQueued) return;
         gpuExpiryQueued = true;
         queueWebGpuTask(() => { gpuExpiryQueued = false; gpuEndFrames(); }, 16);
     };
+    endWebGpuFrames = () => { if (gpuExpiryQueued) gpuEndFrames(); };
     const gpuPresent = context => {
         if (!context.current) return false;
         context.current = null;
@@ -133,11 +137,12 @@
             state.pixels = canvasPrivateView(snapshot[2], 0, canvasPrivateCount(snapshot[2]));
         },
         /// Present the finished frame and describe what the page may display.
-        paint(state, owner, fallback) {
+        /// `pixels` asks for a bitmap instead of a shared GPU frame.
+        paint(state, owner, pixels) {
             const context = gpuContexts.get(state.context);
             if (!context?.drawn) return null;
             gpuPresent(context);
-            const metadata = host('canvasWebGpuPaintSnapshot', context.id, owner, fallback);
+            const metadata = host('canvasWebGpuPaintSnapshot', context.id, owner, pixels);
             return metadata ? gpuParse(metadata) : null;
         }
     };

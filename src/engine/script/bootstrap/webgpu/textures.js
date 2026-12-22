@@ -12,7 +12,8 @@
         width:descriptor.size[0], height:descriptor.size[1], depthOrArrayLayers:descriptor.size[2],
         mipLevelCount:descriptor.mipLevelCount, sampleCount:descriptor.sampleCount, dimension:descriptor.dimension,
         format:descriptor.format, usage:descriptor.usage,
-        textureBindingViewDimension:descriptor.textureBindingViewDimension
+        // Only compatibility-mode devices reflect the descriptor's value.
+        textureBindingViewDimension:undefined
     });
     gpuFactory('createTexture', 'GPUTexture', gpuTextureDescriptor, (device, descriptor) => {
         gpuCheckFormat(device, descriptor.format);
@@ -27,11 +28,16 @@
         ['format', gpuTextureFormat], ['dimension', gpuViewDimension], ['usage', gpuU32, 0],
         ['aspect', gpuTextureAspect, 'all'], ['baseMipLevel', gpuU32, 0], ['mipLevelCount', gpuU32],
         ['baseArrayLayer', gpuU32, 0], ['arrayLayerCount', gpuU32], ['swizzle', gpuString, 'rgba']], gpuLabelled);
+    const gpuIsSwizzle = value => {
+        for (let index = 0; index < value.length; index++)
+            if (!gpuSwizzles[value[index]]) return false;
+        return value.length === 4;
+    };
+    const gpuSwizzles = {__proto__:null, r:true, g:true, b:true, a:true, 0:true, 1:true};
     gpuMethod(gpuTexturePrototype, 'GPUTexture', 'createView', 0, (texture, descriptor) => {
         descriptor = gpuViewDescriptor(descriptor);
         gpuCheckFormat(texture.device, descriptor.format);
-        if (descriptor.swizzle !== 'rgba' && !webGpuSetHas(texture.device.featureNames, 'texture-component-swizzle'))
-            gpuFail('A texture view swizzle requires the "texture-component-swizzle" feature');
+        if (!gpuIsSwizzle(descriptor.swizzle)) gpuFail(`"${descriptor.swizzle}" is not a texture component swizzle`);
         const {record, wrapper} = gpuNew('GPUTextureView', texture.device, descriptor.label);
         descriptor.op = 'createView';
         descriptor.texture = texture.id;

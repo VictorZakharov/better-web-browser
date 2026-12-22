@@ -52,6 +52,7 @@ impl Owner {
             device: desc.device,
             format: desc.format,
             usage: native.usage,
+            destroyed: false,
         };
         self.objects.insert(desc.id, Object::Texture(texture, info));
         Ok(())
@@ -68,7 +69,7 @@ impl Owner {
                 (Default::default(), Some(0))
             }
         };
-        let view = texture.create_view(&TextureViewDescriptor {
+        let native = TextureViewDescriptor {
             label: label(&desc.label),
             format: desc.format,
             dimension: desc.dimension,
@@ -81,7 +82,15 @@ impl Owner {
                 array_layer_count: desc.array_layer_count,
             },
             swizzle,
-        });
+        };
+        let info = self.objects.texture_info(desc.texture)?;
+        // Viewing a destroyed texture is no error yet; only using the view is.
+        let view = if info.destroyed {
+            let device = self.objects.device(info.device)?;
+            device.silently(|| texture.create_view(&native))
+        } else {
+            texture.create_view(&native)
+        };
         self.objects.insert(desc.id, Object::View(view));
         Ok(())
     }
@@ -125,7 +134,8 @@ impl Owner {
         let queries = device.native.create_query_set(&wgt::QuerySetDescriptor {
             label: label(name),
             ty,
-            count,
+            // WebGPU allows an empty set, which has no valid query to use.
+            count: count.max(1),
         });
         self.objects.insert(id, Object::QuerySet(queries));
         Ok(())
@@ -189,7 +199,7 @@ impl Owner {
                     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
                 ],
                 gamut_conversion_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-                src_transfer_function: linear.clone(),
+                src_transfer_function: linear,
                 dst_transfer_function: linear,
                 sample_transform: IDENTITY,
                 load_transform: IDENTITY,

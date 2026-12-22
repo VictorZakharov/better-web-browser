@@ -35,6 +35,21 @@ impl HostBridge {
         }
     }
 
+    /// Let the garbage collector weigh the GPU memory its wrappers keep alive.
+    pub(super) fn report_gpu_memory(&self, scope: &mut v8::PinScope<'_, '_>) {
+        let change = match self {
+            Self::Document(host) => host
+                .upgrade()
+                .and_then(|host| host.borrow_mut().webgpu.external_memory_change()),
+            Self::Worker(host) => host
+                .upgrade()
+                .and_then(|host| host.borrow_mut().webgpu.external_memory_change()),
+        };
+        if let Some(change) = change {
+            scope.adjust_amount_of_external_allocated_memory(change);
+        }
+    }
+
     pub(super) fn dispatch_webgpu_post(&self, arguments: &mut [JsValue]) -> JsResult<JsValue> {
         use crate::engine::script::canvas_host::webgpu::post_owned;
         match self {

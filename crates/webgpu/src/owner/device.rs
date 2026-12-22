@@ -19,6 +19,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_FENCE_FLAG_NONE, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
 };
 
+/// Typical private memory of an idle device: driver state and descriptor heaps.
+pub(super) const DEVICE_BYTES: u64 = 48 * 1024 * 1024;
+
 type NativeDevice = wgpu_core::device::Device;
 
 /// An error whose WebGPU class is known but whose source is this crate.
@@ -69,6 +72,9 @@ pub(crate) struct Device {
     outstanding: Cell<usize>,
     completed: Arc<Mutex<Vec<Completed>>>,
     lost: Arc<OnceLock<()>>,
+    destroyed: Cell<bool>,
+    /// The native allocations every device starts with.
+    _charge: Arc<()>,
     events: Events,
     pub(crate) converter: Converter,
     software: bool,
@@ -117,6 +123,8 @@ impl Device {
             outstanding: Cell::new(0),
             completed: Arc::default(),
             lost,
+            destroyed: Cell::new(false),
+            _charge: crate::ledger::charge_surface(DEVICE_BYTES),
             events: events.clone(),
             converter: Converter::default(),
             software,
@@ -125,6 +133,14 @@ impl Device {
 
     pub(crate) fn report_lost(&self, message: &str) {
         push_lost(&self.events, &self.lost, self.id, "unknown", message);
+    }
+
+    /// The page dropped the device. A promise it still holds must settle even
+    /// if the last submissions finish after this handle is gone.
+    pub(super) fn released(&self) {
+        if self.destroyed.get() {
+            push_lost(&self.events, &self.lost, self.id, "destroyed", "");
+        }
     }
 
     pub(crate) fn is_lost(&self) -> bool {
@@ -156,12 +172,25 @@ impl Device {
     /// The browser composites on hardware, and one surface cannot cross
     /// adapters. Unit tests still cover the path on the software adapter.
     pub(crate) fn presents_surfaces(&self) -> bool {
-        (cfg!(test) || !self.software) && !self.is_lost()
+        (crate::backend::software_only() || !self.software) && !self.is_lost()
     }
 
     /// Run Breeze's own GPU work without exposing its errors to the page's
     /// error scopes or `uncapturederror` handlers.
     pub(crate) fn privately<T>(&self, work: impl FnOnce() -> T) -> Result<T, String> {
+        match self.scoped(work) {
+            (_, None) if self.is_lost() => Err("the GPU device is lost".into()),
+            (value, None) => Ok(value),
+            (_, Some(error)) => Err(error),
+        }
+    }
+
+    /// Like `privately`, but the result is wanted whether or not it failed.
+    pub(crate) fn silently<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.scoped(work).0
+    }
+
+    fn scoped<T>(&self, work: impl FnOnce() -> T) -> (T, Option<String>) {
         const FILTERS: [ErrorFilter; 3] = [
             ErrorFilter::Validation,
             ErrorFilter::OutOfMemory,
@@ -177,11 +206,7 @@ impl Device {
                 failure.get_or_insert(error.to_string());
             }
         }
-        match failure {
-            None if self.is_lost() => Err("the GPU device is lost".into()),
-            None => Ok(value),
-            Some(error) => Err(error),
-        }
+        (value, failure)
     }
 
     /// New GPU work or a new callback exists; cover it with a fence value.
@@ -243,6 +268,8 @@ impl Device {
                         json!({"event": "resolve", "request": request, "value": null}),
                         bytes,
                     ),
+                    // <https://gpuweb.github.io/gpuweb/#dom-gpubuffer-mapasync>
+                    Err(error) if self.is_lost() => events.reject(request, "AbortError", &error),
                     Err(error) => events.reject(request, "OperationError", &error),
                 },
             }
@@ -252,9 +279,8 @@ impl Device {
 
 fn push_lost(events: &Events, once: &OnceLock<()>, device: Id, reason: &str, message: &str) {
     if once.set(()).is_ok() {
-        events.push(
-            json!({"event": "lost", "device": device, "reason": reason, "message": message}),
-        );
+        events
+            .push(json!({"event": "lost", "device": device, "reason": reason, "message": message}));
     }
 }
 
@@ -308,6 +334,7 @@ impl Owner {
     pub(super) fn destroy_device(&mut self, id: Id) -> Handled {
         let device = self.objects.device(id)?;
         device.native.destroy();
+        device.destroyed.set(true);
         for (canvas, state) in &mut self.canvases {
             if state.device() == id {
                 state.lose_device();

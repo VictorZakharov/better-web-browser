@@ -67,15 +67,14 @@ impl Frames {
 
     pub(crate) fn pace(&self, canvas: Id) {
         let canvases = self.lock();
-        let _ = self.0.advanced.wait_timeout_while(
-            canvases,
-            PACE_TIMEOUT,
-            |canvases| {
+        let _ = self
+            .0
+            .advanced
+            .wait_timeout_while(canvases, PACE_TIMEOUT, |canvases| {
                 canvases
                     .get(&canvas)
                     .is_some_and(|state| state.queued > MAX_QUEUED)
-            },
-        );
+            });
     }
 
     /// One queued presentation reached the GPU's completion fence or failed.
@@ -137,10 +136,22 @@ mod tests {
         let frames = Frames::default();
         frames.queue(1);
         assert!(frames.export(1).pending && frames.export(1).supported);
-        frames.publish(1, Export { supported: true, ..Export::default() });
+        frames.publish(
+            1,
+            Export {
+                supported: true,
+                ..Export::default()
+            },
+        );
         assert!(frames.export(1).pending);
         frames.finished(1);
-        frames.publish(1, Export { supported: true, ..Export::default() });
+        frames.publish(
+            1,
+            Export {
+                supported: true,
+                ..Export::default()
+            },
+        );
         assert!(!frames.export(1).pending);
         assert_eq!(frames.export(2), Export::default());
     }

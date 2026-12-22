@@ -79,15 +79,39 @@ pub struct WebGpu {
     link: Option<Link>,
     events: Events,
     frames: Frames,
+    /// Native bytes the garbage collector already knows about.
+    reported: i64,
 }
 
 impl WebGpu {
+    /// How much native storage grew since the last call, for the JavaScript
+    /// heap's pressure estimate. Wrappers are tiny, so without this a page that
+    /// drops devices or textures would run out of memory before a collection.
+    pub fn external_memory_change(&mut self) -> Option<i64> {
+        const STEP: u64 = 1024 * 1024;
+        if !self.active() && self.reported == 0 {
+            return None;
+        }
+        let bytes = if self.active() {
+            i64::try_from(Self::process_storage_bytes()).unwrap_or(i64::MAX)
+        } else {
+            0
+        };
+        let change = bytes - self.reported;
+        if change.unsigned_abs() < STEP && bytes != 0 {
+            return None;
+        }
+        self.reported = bytes;
+        (change != 0).then_some(change)
+    }
+
     /// Queue one operation. `bytes` belongs to operations that document it.
     pub fn post(&mut self, json: &str, bytes: Vec<u8>) {
         let message: Message = match serde_json::from_str(json) {
             Ok(message) => message,
             Err(error) => {
-                self.events.protocol(&format!("rejected WebGPU message: {error}"));
+                self.events
+                    .protocol(&format!("rejected WebGPU message: {error}"));
                 return;
             }
         };
@@ -103,7 +127,8 @@ impl WebGpu {
                     }
                 }
             } else {
-                self.events.protocol("WebGPU message preceded its adapter request");
+                self.events
+                    .protocol("WebGPU message preceded its adapter request");
                 return;
             }
         }

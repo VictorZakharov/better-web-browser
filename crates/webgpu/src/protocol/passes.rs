@@ -73,8 +73,16 @@ pub(crate) struct RenderPass {
     pub depth_stencil_attachment: Option<DepthStencilAttachment>,
     #[serde(default)]
     pub occlusion_query_set: Option<Id>,
+    #[serde(default = "RenderPass::default_max_draw_count")]
+    pub max_draw_count: u64,
     #[serde(default)]
     pub timestamp_writes: Option<TimestampWrites>,
+}
+
+impl RenderPass {
+    fn default_max_draw_count() -> u64 {
+        50_000_000
+    }
 }
 
 #[derive(Debug, Deserialize)]

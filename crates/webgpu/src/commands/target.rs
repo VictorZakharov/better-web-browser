@@ -1,12 +1,28 @@
 //! Commands shared by render passes, compute passes and render bundles.
 use super::{Replay, op};
+use crate::owner::objects::BundleInfo;
 use std::sync::Arc;
 use wgpu_core::command::{ComputePass, RenderBundleEncoder, RenderPass};
 use wgpu_types as wgt;
 
-pub(super) enum Target {
-    Render(RenderPass),
-    Compute(ComputePass),
+/// A recorder and what executing its commands later needs to know.
+pub(super) struct Target {
+    pub(super) recorder: Recorder,
+    pub(super) info: BundleInfo,
+}
+
+impl Target {
+    pub(super) fn new(recorder: Recorder) -> Self {
+        Self {
+            recorder,
+            info: BundleInfo::default(),
+        }
+    }
+}
+
+pub(super) enum Recorder {
+    Render(Box<RenderPass>),
+    Compute(Box<ComputePass>),
     Bundle(Box<RenderBundleEncoder>),
 }
 
@@ -14,8 +30,8 @@ pub(super) enum Target {
 /// call to a recorder whose interface lacks the method.
 macro_rules! on {
     ($target:expr, [$($variant:ident),+], $recorder:ident => $call:expr) => {
-        match $target {
-            $(Target::$variant($recorder) => $call,)+
+        match &mut $target.recorder {
+            $(Recorder::$variant($recorder) => $call,)+
             #[allow(unreachable_patterns)]
             _ => return Err("command does not exist on this recorder".into()),
         }
@@ -29,18 +45,18 @@ pub(super) fn command(
 ) -> Result<(), String> {
     match operation {
         op::END => on!(target, [Render, Compute], pass => pass.end()),
-        op::PUSH_DEBUG_GROUP => match target {
-            Target::Render(pass) => pass.push_debug_group(replay.string()?, 0),
-            Target::Compute(pass) => pass.push_debug_group(replay.string()?, 0),
-            Target::Bundle(bundle) => bundle.push_debug_group(replay.string()?),
+        op::PUSH_DEBUG_GROUP => match &mut target.recorder {
+            Recorder::Render(pass) => pass.push_debug_group(replay.string()?, 0),
+            Recorder::Compute(pass) => pass.push_debug_group(replay.string()?, 0),
+            Recorder::Bundle(bundle) => bundle.push_debug_group(replay.string()?),
         },
         op::POP_DEBUG_GROUP => {
             on!(target, [Render, Compute, Bundle], pass => pass.pop_debug_group())
         }
-        op::INSERT_DEBUG_MARKER => match target {
-            Target::Render(pass) => pass.insert_debug_marker(replay.string()?, 0),
-            Target::Compute(pass) => pass.insert_debug_marker(replay.string()?, 0),
-            Target::Bundle(bundle) => bundle.insert_debug_marker(replay.string()?),
+        op::INSERT_DEBUG_MARKER => match &mut target.recorder {
+            Recorder::Render(pass) => pass.insert_debug_marker(replay.string()?, 0),
+            Recorder::Compute(pass) => pass.insert_debug_marker(replay.string()?, 0),
+            Recorder::Bundle(bundle) => bundle.insert_debug_marker(replay.string()?),
         },
         op::SET_BIND_GROUP => {
             let index = replay.reader.u32()?;
@@ -65,10 +81,16 @@ pub(super) fn command(
         }
         op::SET_PIPELINE => {
             let id = replay.reader.u64()?;
-            match target {
-                Target::Compute(pass) => pass.set_pipeline(replay.objects.compute_pipeline(id)?),
-                Target::Render(pass) => pass.set_pipeline(replay.objects.render_pipeline(id)?),
-                Target::Bundle(pass) => pass.set_pipeline(replay.objects.render_pipeline(id)?),
+            match &mut target.recorder {
+                Recorder::Compute(pass) => pass.set_pipeline(replay.objects.compute_pipeline(id)?),
+                Recorder::Render(pass) => pass.set_pipeline(replay.objects.render_pipeline(id)?),
+                Recorder::Bundle(bundle) => {
+                    let pipeline = replay.objects.render_pipeline(id)?;
+                    if target.info.stencil.is_none() && replay.objects.reads_stencil_reference(id) {
+                        target.info.stencil = Some(pipeline.clone());
+                    }
+                    bundle.set_pipeline(pipeline);
+                }
             }
         }
         op::DISPATCH_WORKGROUPS => {
@@ -87,6 +109,12 @@ pub(super) fn command(
 }
 
 fn draw(replay: &mut Replay<'_>, target: &mut Target, operation: u32) -> Result<(), String> {
+    if matches!(
+        operation,
+        op::DRAW | op::DRAW_INDEXED | op::DRAW_INDIRECT | op::DRAW_INDEXED_INDIRECT
+    ) {
+        target.info.draws += 1;
+    }
     let objects = replay.objects;
     let reader = &mut replay.reader;
     match operation {
@@ -132,10 +160,10 @@ fn draw(replay: &mut Replay<'_>, target: &mut Target, operation: u32) -> Result<
             on!(target, [Render, Bundle], pass => pass.draw_indexed_indirect(buffer, offset));
         }
         _ => {
-            let Target::Render(pass) = target else {
+            let Recorder::Render(pass) = &mut target.recorder else {
                 return Err("command does not exist on this recorder".into());
             };
-            return super::render_pass::command(replay, pass, operation);
+            return super::render_pass::command(replay, pass, &mut target.info.draws, operation);
         }
     }
     Ok(())

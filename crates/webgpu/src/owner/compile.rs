@@ -19,6 +19,7 @@ const STACK_BYTES: usize = 16 * 1024 * 1024;
 type Build = Box<dyn FnOnce() -> Compiled + Send>;
 
 struct Job {
+    device: Id,
     id: Id,
     request: u64,
     build: Build,
@@ -37,7 +38,7 @@ impl Compiler {
         }
     }
 
-    pub(super) fn submit(&self, id: Id, request: u64, build: Build) {
+    pub(super) fn submit(&self, device: Id, id: Id, request: u64, build: Build) {
         let mut jobs = self.jobs.borrow_mut();
         let sender = jobs.get_or_insert_with(|| {
             let (sender, receiver) = channel();
@@ -52,7 +53,12 @@ impl Compiler {
             }
             sender
         });
-        if let Err(error) = sender.send(Job { id, request, build }) {
+        if let Err(error) = sender.send(Job {
+            device,
+            id,
+            request,
+            build,
+        }) {
             run(error.0, &self.owner);
         }
     }
@@ -76,6 +82,7 @@ fn run(job: Job, owner: &Sender<Work>) -> bool {
     let result = catch_unwind(AssertUnwindSafe(build)).unwrap_or(Compiled::Panicked);
     owner
         .send(Work::Compiled {
+            device: job.device,
             id: job.id,
             request: job.request,
             result,

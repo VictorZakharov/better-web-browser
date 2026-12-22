@@ -102,6 +102,8 @@ mod video_codecs;
 mod viewport_observers;
 #[path = "renderer_process/webgl.rs"]
 mod webgl;
+#[path = "renderer_process/webgpu.rs"]
+mod webgpu;
 #[path = "renderer_process/xhr_reuse.rs"]
 mod xhr_reuse;
 

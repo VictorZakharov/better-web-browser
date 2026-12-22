@@ -10,10 +10,7 @@ use wgpu_core::binding_model::{
 use wgpu_types as wgt;
 
 impl Owner {
-    pub(super) fn create_bind_group_layout(
-        &mut self,
-        desc: &bindings::BindGroupLayout,
-    ) -> Handled {
+    pub(super) fn create_bind_group_layout(&mut self, desc: &bindings::BindGroupLayout) -> Handled {
         let device = self.objects.device(desc.device)?;
         let mut entries = Vec::with_capacity(desc.entries.len());
         let mut invalid = None;
@@ -31,31 +28,28 @@ impl Owner {
                 }
             }
         }
-        let failed = invalid.is_some();
-        if let Some(error) = invalid {
+        let create = |entries: Vec<wgt::BindGroupLayoutEntry>| {
+            device
+                .native
+                .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: label(&desc.label),
+                    entries: entries.into(),
+                })
+        };
+        let layout = if let Some(error) = invalid {
             device.validation_error(error);
-            // Duplicate bindings are always invalid. Creating one inside a
-            // discarded scope yields wgpu-core's own contagious invalid object.
+            // Duplicate bindings are always invalid, and yield wgpu-core's own
+            // contagious invalid object.
             let entry = wgt::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgt::ShaderStages::empty(),
                 ty: wgt::BindingType::Sampler(wgt::SamplerBindingType::Filtering),
                 count: None,
             };
-            entries = vec![entry, entry];
-            device
-                .native
-                .push_error_scope(wgt::error::ErrorFilter::Validation);
-        }
-        let layout = device
-            .native
-            .create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: label(&desc.label),
-                entries: entries.into(),
-            });
-        if failed {
-            let _ = device.native.pop_error_scope();
-        }
+            device.silently(|| create(vec![entry, entry]))
+        } else {
+            create(entries)
+        };
         self.objects
             .insert(desc.id, Object::BindGroupLayout(layout));
         Ok(())

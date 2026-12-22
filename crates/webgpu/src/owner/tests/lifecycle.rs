@@ -9,8 +9,10 @@ fn destroying_a_device_resolves_lost_once_and_settles_pending_work() {
     let (event, _) = gpu.wait("lost", |event| event["event"] == "lost");
     assert_eq!(event["reason"], "destroyed");
     gpu.wait("pending completion", |event| event["request"] == 7);
-    let (event, _) = gpu.settle(json!({"op": "mapBuffer", "device": DEVICE, "buffer": buffer,
-        "mode": 1, "offset": 0, "size": 16}));
+    let (event, _) = gpu.settle(
+        json!({"op": "mapBuffer", "device": DEVICE, "buffer": buffer,
+        "mode": 1, "offset": 0, "size": 16}),
+    );
     assert_eq!(event["event"], "reject");
     // Errors on a lost device are never delivered.
     gpu.buffer(16, 1 | 2);
@@ -69,8 +71,10 @@ fn a_realm_can_stop_with_unfinished_work() {
     for _ in 0..3 {
         let mut gpu = Gpu::new();
         let buffer = gpu.buffer(1024, 1 | 8);
-        gpu.send(json!({"op": "mapBuffer", "device": DEVICE, "buffer": buffer, "mode": 1,
-            "offset": 0, "size": 1024, "request": 5}));
+        gpu.send(
+            json!({"op": "mapBuffer", "device": DEVICE, "buffer": buffer, "mode": 1,
+            "offset": 0, "size": 1024, "request": 5}),
+        );
         drop(gpu);
     }
 }

@@ -4,12 +4,12 @@
 //! preserved exactly, including calls WebGPU will reject, so wgpu-core reports
 //! the same encoder-state errors as if each call had arrived on its own.
 use crate::owner::device::Device;
-use crate::owner::objects::Objects;
+use crate::owner::objects::{BundleInfo, Objects};
 use crate::protocol::{label, passes};
 use packet::Reader;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use target::Target;
+use target::{Recorder, Target};
 use wgpu_core::command::{
     CommandBuffer, CommandEncoder, ComputePassDescriptor, PassTimestampWrites, RenderBundle,
     RenderBundleDescriptor, RenderBundleEncoderDescriptor,
@@ -63,6 +63,7 @@ pub(crate) fn encode(
     // Pass 0 is the encoder itself; the bindings number passes from one.
     let mut passes: Vec<Target> = Vec::new();
     let mut current = 0_usize;
+    let mut limits = Vec::new();
     while let Some(operation) = replay.reader.operation()? {
         match operation {
             op::USE_PASS => {
@@ -74,6 +75,7 @@ pub(crate) fn encode(
             op::BEGIN_RENDER_PASS => {
                 let desc: passes::RenderPass = replay.json()?;
                 passes.push(render_pass::begin(objects, &encoder, &desc)?);
+                limits.push((passes.len() - 1, desc.max_draw_count));
             }
             op::BEGIN_COMPUTE_PASS => {
                 let desc: passes::ComputePass = replay.json()?;
@@ -86,7 +88,14 @@ pub(crate) fn encode(
     let commands = encoder.finish(&wgt::CommandBufferDescriptor {
         label: label(finish_name),
     });
+    let exceeded = limits
+        .iter()
+        .any(|&(pass, limit)| passes[pass].info.draws > limit);
     drop(passes);
+    if exceeded {
+        device.validation_error("A render pass exceeds its maxDrawCount".into());
+        return Ok(crate::owner::rules::invalid_commands(device));
+    }
     Ok(commands)
 }
 
@@ -97,19 +106,19 @@ pub(crate) fn encode_bundle(
     finish_name: &str,
     strings: &[String],
     bytes: &[u8],
-) -> Result<Arc<RenderBundle>, String> {
+) -> Result<(Arc<RenderBundle>, BundleInfo), String> {
     let encoder = device
         .native
         .create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
             label: label(&layout.label),
             color_formats: layout.color_formats.as_slice().into(),
-            depth_stencil: layout
-                .depth_stencil_format
-                .map(|format| wgt::RenderBundleDepthStencil {
+            depth_stencil: layout.depth_stencil_format.map(|format| {
+                wgt::RenderBundleDepthStencil {
                     format,
                     depth_read_only: layout.depth_read_only,
                     stencil_read_only: layout.stencil_read_only,
-                }),
+                }
+            }),
             sample_count: layout.sample_count,
             multiview: None::<NonZeroU32>,
         });
@@ -118,16 +127,18 @@ pub(crate) fn encode_bundle(
         strings,
         reader: Reader::new(bytes)?,
     };
-    let mut target = Target::Bundle(encoder);
+    let mut target = Target::new(Recorder::Bundle(encoder));
     while let Some(operation) = replay.reader.operation()? {
         target::command(&mut replay, &mut target, operation)?;
     }
-    let Target::Bundle(mut encoder) = target else {
+    let info = target.info;
+    let Recorder::Bundle(mut encoder) = target.recorder else {
         return Err("render bundle target changed while recording".into());
     };
-    Ok(encoder.finish(&RenderBundleDescriptor {
+    let bundle = encoder.finish(&RenderBundleDescriptor {
         label: label(finish_name),
-    }))
+    });
+    Ok((bundle, info))
 }
 
 fn timestamps(
@@ -151,12 +162,12 @@ fn begin_compute(
     encoder: &Arc<CommandEncoder>,
     desc: &passes::ComputePass,
 ) -> Result<Target, String> {
-    Ok(Target::Compute(encoder.begin_compute_pass(
-        &ComputePassDescriptor {
+    Ok(Target::new(Recorder::Compute(Box::new(
+        encoder.begin_compute_pass(&ComputePassDescriptor {
             label: label(&desc.label),
             timestamp_writes: timestamps(objects, &desc.timestamp_writes)?,
-        },
-    )))
+        }),
+    ))))
 }
 
 fn encoder_command(

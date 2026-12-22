@@ -5,7 +5,10 @@ use better_web_browser::renderer_process::{RendererEvent, RendererSession, Rende
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::time::{Duration, Instant};
 
-fn completed_page(session: &RendererSession, html: &str) -> RendererPresentation {
+/// Run a fixture until its title reports `<suite> passed`.
+/// The page once its title reports success, with the newest pixels of every
+/// image: a presentation carries only images that changed since the last one.
+pub(super) fn completed_page(session: &RendererSession, html: &str) -> RendererPresentation {
     let initial = load_html_document(session, 802, html);
     let document = initial.document;
     assert!(
@@ -14,17 +17,15 @@ fn completed_page(session: &RendererSession, html: &str) -> RendererPresentation
         initial.runtime.errors
     );
     assert!(!initial.title.starts_with("failed:"), "{}", initial.title);
-    if initial.title == "webgl passed" {
+    if initial.title.ends_with(" passed") {
         return initial;
     }
     let mut next = initial.next_timer_micros;
     acknowledge(session, &initial);
+    let mut images = initial.images;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        assert!(
-            Instant::now() < deadline,
-            "WebGL lifecycle did not complete"
-        );
+        assert!(Instant::now() < deadline, "GPU fixture did not complete");
         session
             .advance_time(
                 document,
@@ -33,12 +34,15 @@ fn completed_page(session: &RendererSession, html: &str) -> RendererPresentation
             )
             .unwrap();
         match session.wait_for_event(Duration::from_secs(3)).unwrap() {
-            RendererEvent::Presentation(page) if page.document == document => {
+            RendererEvent::Presentation(mut page) if page.document == document => {
                 assert!(page.runtime.errors.is_empty(), "{:?}", page.runtime.errors);
                 assert!(!page.title.starts_with("failed:"), "{}", page.title);
-                if page.title == "webgl passed" {
+                images.retain(|old| page.images.iter().all(|new| new.url != old.url));
+                if page.title.ends_with(" passed") {
+                    page.images.append(&mut images);
                     return *page;
                 }
+                images.extend(page.images.iter().cloned());
                 next = page.next_timer_micros;
                 acknowledge(session, &page);
             }

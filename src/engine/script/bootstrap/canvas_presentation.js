@@ -181,7 +181,10 @@
             // returns; public bitmap/export consumers still snapshot independently.
             const paintable = !canvasOffscreenDetached(placeholder) && width && height;
             const transfer = paintable && output.mode === 'webgpu'
-                ? webGpuCanvas.paint(output, nodeId(canvas), gpuFallback)
+                // Shared frames only replace a bitmap of the same size, so a new
+                // size crosses once as pixels, as WebGL's does below.
+                ? webGpuCanvas.paint(output, nodeId(canvas), gpuFallback || !canvasPrivateWeakSetHas(exportedBitmaps, canvas) ||
+                    previous?.[0] !== width || previous?.[1] !== height)
                 : paintable && output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
                     canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu) : null;
             if (transfer) {

@@ -67,11 +67,12 @@ fn author_changes_to_builtins_cannot_observe_or_corrupt_messages() {
         const keep={push:Array.prototype.push,set:Map.prototype.set,get:Map.prototype.get,str:JSON.stringify};
         let calls=0;const spy=()=>{calls++;throw Error('observed')};
         Object.defineProperty(Object.prototype,'offset',{configurable:true,get(){return undefined},set:spy});
+        Array.prototype.toJSON=Object.prototype.toJSON=spy;
         Array.prototype.push=Map.prototype.set=Map.prototype.get=Uint8Array.prototype.set=JSON.stringify=spy;
         const buffer=device.createBuffer({size:16,usage:GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
         device.queue.writeBuffer(buffer,0,new Uint32Array([1,2,3,4]));
         delete Object.prototype.offset;Array.prototype.push=keep.push;Map.prototype.set=keep.set;Map.prototype.get=keep.get;JSON.stringify=keep.str;
-        delete Uint8Array.prototype.set;
+        delete Uint8Array.prototype.set;delete Array.prototype.toJSON;delete Object.prototype.toJSON;
         equal(calls,0,'author hooks');
         equal([...new Uint32Array(await readBuffer(device,buffer))],[1,2,3,4],'contents');await done();
     "#);

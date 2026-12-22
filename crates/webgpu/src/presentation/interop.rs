@@ -47,8 +47,8 @@ impl Bridge {
         // interfaces are owned by the returned smart pointers.
         unsafe {
             let luid = device12.GetAdapterLuid();
-            let factory: IDXGIFactory4 =
-                CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(message("DXGI factory"))?;
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
+                .map_err(message("DXGI factory"))?;
             let adapter: IDXGIAdapter1 = factory
                 .EnumAdapterByLuid(luid)
                 .map_err(message("find the Direct3D 12 adapter"))?;

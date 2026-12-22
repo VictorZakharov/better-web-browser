@@ -5,7 +5,7 @@ const DOUBLE: &str = "@group(0) @binding(0) var<storage, read_write> data: array
     data[id.x] = data[id.x] * 2u + 1u;
 }";
 
-fn pipeline(gpu: &mut Gpu, code: &str) -> u64 {
+pub(super) fn pipeline(gpu: &mut Gpu, code: &str) -> u64 {
     let module = gpu.create("createShaderModule", json!({"code": code}));
     gpu.create(
         "createComputePipeline",
@@ -13,7 +13,7 @@ fn pipeline(gpu: &mut Gpu, code: &str) -> u64 {
     )
 }
 
-fn bind(gpu: &mut Gpu, pipeline: u64, buffer: u64) -> u64 {
+pub(super) fn bind(gpu: &mut Gpu, pipeline: u64, buffer: u64) -> u64 {
     let layout = gpu.id();
     gpu.send(json!({"op": "pipelineLayoutOf", "pipeline": pipeline, "id": layout, "index": 0}));
     gpu.create(
@@ -22,7 +22,7 @@ fn bind(gpu: &mut Gpu, pipeline: u64, buffer: u64) -> u64 {
     )
 }
 
-fn dispatch(pipeline: u64, group: u64, count: u32) -> Packet {
+pub(super) fn dispatch(pipeline: u64, group: u64, count: u32) -> Packet {
     let mut packet = Packet::default();
     packet
         .begin("beginComputePass", json!({}), 1)
@@ -34,7 +34,7 @@ fn dispatch(pipeline: u64, group: u64, count: u32) -> Packet {
     packet
 }
 
-fn words(bytes: &[u8]) -> Vec<u32> {
+pub(super) fn words(bytes: &[u8]) -> Vec<u32> {
     bytes
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
@@ -59,17 +59,17 @@ fn compute_writes_exact_values_through_write_copy_and_map() {
         &[storage as f64, 0.0, staging as f64, 0.0, f64::NAN],
     );
     gpu.submit(&packet);
-    assert_eq!(
-        words(&gpu.read(staging, 32)),
-        [1, 3, 5, 7, 9, 11, 13, 15]
-    );
+    assert_eq!(words(&gpu.read(staging, 32)), [1, 3, 5, 7, 9, 11, 13, 15]);
     gpu.assert_clean();
 }
 
 #[test]
 fn written_mappings_reach_the_gpu() {
     let mut gpu = Gpu::new();
-    let source = gpu.create("createBuffer", json!({"size": 16, "usage": 2 | 4, "mapped": true}));
+    let source = gpu.create(
+        "createBuffer",
+        json!({"size": 16, "usage": 2 | 4, "mapped": true}),
+    );
     gpu.send_with(
         json!({"op": "writeMapped", "buffer": source, "ranges": [[0, 4], [8, 8]]}),
         vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -119,8 +119,10 @@ fn async_pipelines_resolve_or_reject_without_uncaptured_errors() {
     let mut gpu = Gpu::new();
     let module = gpu.create("createShaderModule", json!({"code": DOUBLE}));
     let id = gpu.id();
-    gpu.call(json!({"op": "createComputePipeline", "device": DEVICE, "id": id,
-        "compute": {"module": module}}));
+    gpu.call(
+        json!({"op": "createComputePipeline", "device": DEVICE, "id": id,
+        "compute": {"module": module}}),
+    );
     let (event, _) = gpu.settle(json!({"op": "createComputePipeline", "device": DEVICE,
         "id": id + 1000, "compute": {"module": module, "entryPoint": "missing"}}));
     assert_eq!(event["event"], "reject");

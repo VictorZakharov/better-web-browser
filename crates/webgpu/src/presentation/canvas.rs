@@ -31,6 +31,8 @@ pub(crate) struct Canvas {
     pub(super) device: Rc<Device>,
     pub(super) buffer: Option<DrawingBuffer>,
     current: Option<Arc<Texture>>,
+    /// The object the page names that texture by.
+    current_id: Id,
     pub(super) exporter: Option<Exporter>,
     pub(super) export_failed: bool,
     lost: bool,
@@ -111,6 +113,24 @@ impl Canvas {
             None => Ok(texture),
             Some(error) => Err(error.to_string()),
         }
+    }
+
+    /// Apply `createTexture()`'s rules to the drawing buffer. The first frame
+    /// decides for all of them; the storage then exists.
+    fn check(&self) -> Result<(), String> {
+        if self.buffer.is_some() || self.lost {
+            return Ok(());
+        }
+        let mut desc = self.texture_desc(self.author_usage());
+        let limit = self.device.native.limits().max_texture_dimension_2d;
+        // One texel has the same usage and format rules as a full image.
+        for side in [&mut desc.size.width, &mut desc.size.height] {
+            if *side <= limit {
+                *side = (*side).min(1);
+            }
+        }
+        self.device
+            .privately(|| self.device.native.create_texture(&desc).destroy())
     }
 
     fn allocate(&self) -> Result<DrawingBuffer, String> {
@@ -244,6 +264,7 @@ impl Owner {
             device,
             buffer: None,
             current: None,
+            current_id: 0,
             exporter: None,
             export_failed: false,
             lost: false,
@@ -251,6 +272,7 @@ impl Owner {
         if let Some(previous) = self.canvases.remove(&id) {
             if let Some(current) = previous.current {
                 current.destroy();
+                self.objects.mark_destroyed(previous.current_id);
             }
             // Same-device surfaces survive reconfiguration and resizing, so the
             // compositor keeps the last frame until a new one is ready.
@@ -271,11 +293,17 @@ impl Owner {
             .canvases
             .get_mut(&canvas)
             .ok_or("current texture of an unconfigured canvas")?;
-        let texture = match canvas.begin_frame() {
+        let begun = match canvas.check() {
+            Ok(()) => canvas.begin_frame().map_err(|error| (error, false)),
+            Err(error) => Err((error, true)),
+        };
+        let texture = match begun {
             Ok(texture) => texture,
-            Err(error) => {
+            Err((error, invalid)) => {
                 let device = canvas.device.clone();
-                if !device.is_lost() {
+                if invalid {
+                    device.validation_error(error);
+                } else if !device.is_lost() {
                     device.out_of_memory(&error);
                 }
                 device
@@ -283,11 +311,13 @@ impl Owner {
                     .create_texture_error(&canvas.texture_desc(canvas.author_usage()))
             }
         };
+        canvas.current_id = id;
         canvas.device.touch();
         let info = TextureInfo {
             device: canvas.device.id,
             format: canvas.desc.format,
             usage: canvas.author_usage(),
+            destroyed: false,
         };
         self.objects.insert(id, Object::Texture(texture, info));
         Ok(())
@@ -300,6 +330,7 @@ impl Owner {
             .ok_or("presentation of an unconfigured canvas")?;
         let device = canvas.device.clone();
         let settled = canvas.expire_current();
+        self.objects.mark_destroyed(canvas.current_id);
         let finish = settled
             .and_then(|()| canvas.export())
             .unwrap_or(super::export::Submitted::Nothing);

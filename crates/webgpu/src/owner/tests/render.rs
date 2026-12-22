@@ -42,7 +42,10 @@ fn scene(gpu: &mut Gpu) -> Scene {
     ];
     gpu.send_with(
         json!({"op": "writeBuffer", "device": DEVICE, "buffer": vertices, "offset": 0}),
-        corners.iter().flat_map(|value| value.to_le_bytes()).collect(),
+        corners
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect(),
     );
     let indices = gpu.buffer(12, 0x10 | 8);
     gpu.send_with(
@@ -91,8 +94,14 @@ fn draw(packet: &mut Packet, scene: &Scene) {
     packet
         .op("setPipeline", &[scene.pipeline as f64])
         .op("setBindGroup", &[0.0, scene.group as f64, 0.0])
-        .op("setVertexBuffer", &[0.0, scene.vertices as f64, 0.0, f64::NAN])
-        .op("setIndexBuffer", &[scene.indices as f64, 16.0, 0.0, f64::NAN])
+        .op(
+            "setVertexBuffer",
+            &[0.0, scene.vertices as f64, 0.0, f64::NAN],
+        )
+        .op(
+            "setIndexBuffer",
+            &[scene.indices as f64, 16.0, 0.0, f64::NAN],
+        )
         .op("drawIndexed", &[6.0, 1.0, 0.0, 0.0, 0.0]);
 }
 

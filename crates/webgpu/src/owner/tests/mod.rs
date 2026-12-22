@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 mod canvas;
 mod compute;
 mod errors;
+mod fxc;
 mod lifecycle;
 mod render;
 
@@ -86,10 +87,12 @@ impl Gpu {
     fn wait(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> (Value, Option<Vec<u8>>) {
         let start = Instant::now();
         loop {
-            self.seen
-                .extend(self.host.drain().into_iter().map(|event: Event| {
-                    (serde_json::from_str(&event.json).unwrap(), event.bytes)
-                }));
+            self.seen.extend(
+                self.host
+                    .drain()
+                    .into_iter()
+                    .map(|event: Event| (serde_json::from_str(&event.json).unwrap(), event.bytes)),
+            );
             if let Some(index) = self.seen.iter().position(|(event, _)| matches(event)) {
                 return self.seen.remove(index);
             }

@@ -37,10 +37,9 @@ fn mapping_states_follow_promises_and_cancellation() {
         await rejects('AbortError',cancelled,'cancelled');equal(buffer.mapState,'unmapped','after cancel');
         await buffer.mapAsync(GPUMapMode.READ,8,8);
         throws('OperationError',()=>buffer.getMappedRange(0,8),'outside');equal(buffer.getMappedRange(8).byteLength,8,'part');
+        device.pushErrorScope('validation');const wrong=device.createBuffer({size:4,usage:4});await rejects('OperationError',wrong.mapAsync(GPUMapMode.WRITE),'usage');await device.popErrorScope();
         const held=buffer.mapState;device.destroy();equal([held,buffer.mapState],['mapped','unmapped'],'device destroy');
-        await rejects('OperationError',buffer.mapAsync(GPUMapMode.READ),'lost device');
-        device.pushErrorScope('validation');
-        const wrong=device.createBuffer({size:4,usage:4});await rejects('OperationError',wrong.mapAsync(GPUMapMode.WRITE),'usage');
+        await rejects('AbortError',buffer.mapAsync(GPUMapMode.READ),'lost device');
     "#);
 }
 

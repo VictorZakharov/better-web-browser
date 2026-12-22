@@ -113,6 +113,11 @@ pub(crate) fn admits(bytes: u64) -> bool {
     ledger.admits(bytes, limits)
 }
 
+/// Forget storage whose last handle is gone, so totals follow releases.
+pub(crate) fn sweep() {
+    lock().sweep();
+}
+
 pub(crate) fn charge_buffer(buffer: &Arc<Buffer>, bytes: u64) {
     lock().insert(Owner::Buffer(Arc::downgrade(buffer)), bytes);
 }
@@ -130,15 +135,15 @@ pub(crate) fn charge_surface(bytes: u64) -> Arc<()> {
 
 /// `destroy()` releases storage even while other objects keep the handle.
 pub(crate) fn release_buffer(buffer: &Arc<Buffer>) {
-    release(|owner| {
-        matches!(owner, Owner::Buffer(weak) if std::ptr::eq(weak.as_ptr(), Arc::as_ptr(buffer)))
-    });
+    release(
+        |owner| matches!(owner, Owner::Buffer(weak) if std::ptr::eq(weak.as_ptr(), Arc::as_ptr(buffer))),
+    );
 }
 
 pub(crate) fn release_texture(texture: &Arc<Texture>) {
-    release(|owner| {
-        matches!(owner, Owner::Texture(weak) if std::ptr::eq(weak.as_ptr(), Arc::as_ptr(texture)))
-    });
+    release(
+        |owner| matches!(owner, Owner::Texture(weak) if std::ptr::eq(weak.as_ptr(), Arc::as_ptr(texture))),
+    );
 }
 
 fn release(matches: impl Fn(&Owner) -> bool) {
@@ -211,14 +216,24 @@ mod tests {
         assert!(!ledger.admits(61 * 1024, LIMITS));
         assert!(!ledger.admits(u64::MAX, LIMITS));
         // Tiny objects still cost a driver allocation record.
-        assert!(!ledger.admits(1, Limits { total: 1024, headroom: 1024 }));
+        assert!(!ledger.admits(
+            1,
+            Limits {
+                total: 1024,
+                headroom: 1024
+            }
+        ));
     }
 
     #[test]
     fn texture_storage_counts_mips_layers_samples_and_blocks() {
         let mut desc = wgt::TextureDescriptor {
             label: (),
-            size: wgt::Extent3d { width: 4, height: 4, depth_or_array_layers: 2 },
+            size: wgt::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 2,
+            },
             mip_level_count: 3,
             sample_count: 1,
             dimension: wgt::TextureDimension::D2,

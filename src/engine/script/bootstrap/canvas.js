@@ -26,6 +26,7 @@
     // Installed by the WebGPU bindings, which exist only in secure contexts.
     let webGpuCanvas = null;
     let dirtyWebGpuCanvas = () => false;
+    let endWebGpuFrames = () => {};
 
     const canvasDimension = (element, name, fallback) => {
         const raw = canvasOwnerAttribute(element, name);

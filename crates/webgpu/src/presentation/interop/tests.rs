@@ -2,7 +2,9 @@ use super::*;
 use crate::backend;
 use std::sync::Arc;
 use wgpu_core::api::Dx12;
-use wgpu_core::command::{LoadOp, RenderPassColorAttachment, ResolvedRenderPassDescriptor, StoreOp};
+use wgpu_core::command::{
+    LoadOp, RenderPassColorAttachment, ResolvedRenderPassDescriptor, StoreOp,
+};
 use wgpu_types as wgt;
 
 fn render_and_read(fallback: bool) -> Option<Vec<u8>> {
@@ -23,7 +25,11 @@ fn render_and_read(fallback: bool) -> Option<Vec<u8>> {
         .clone();
     let bridge = Bridge::new(&raw).unwrap();
     let shared = bridge.texture(&raw, 4, 2).unwrap();
-    let size = wgt::Extent3d { width: 4, height: 2, depth_or_array_layers: 1 };
+    let size = wgt::Extent3d {
+        width: 4,
+        height: 2,
+        depth_or_array_layers: 1,
+    };
     let hal = unsafe {
         wgpu_hal::dx12::Device::texture_from_raw(
             shared.native12.clone(),
@@ -58,7 +64,12 @@ fn render_and_read(fallback: bool) -> Option<Vec<u8>> {
             view,
             depth_slice: None,
             resolve_target: None,
-            load_op: LoadOp::Clear(wgt::Color { r: 1.0, g: 0.2, b: 0.0, a: 1.0 }),
+            load_op: LoadOp::Clear(wgt::Color {
+                r: 1.0,
+                g: 0.2,
+                b: 0.0,
+                a: 1.0,
+            }),
             store_op: StoreOp::Store,
         })]
         .into(),
@@ -91,11 +102,17 @@ fn render_and_read(fallback: bool) -> Option<Vec<u8>> {
         description.MiscFlags = 0;
         description.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         let mut staging = None;
-        bridge.device.CreateTexture2D(&description, None, Some(&mut staging)).unwrap();
+        bridge
+            .device
+            .CreateTexture2D(&description, None, Some(&mut staging))
+            .unwrap();
         let staging = staging.unwrap();
         bridge.context.CopyResource(&staging, &shared.native11);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        bridge.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
+        bridge
+            .context
+            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .unwrap();
         let mut bytes = Vec::new();
         for row in 0..2 {
             bytes.extend_from_slice(std::slice::from_raw_parts(

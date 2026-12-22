@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 mod bindings;
 mod buffers;
 mod canvas;
+mod conformance;
 mod encoding;
 mod errors;
 mod images;

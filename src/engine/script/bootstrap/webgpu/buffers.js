@@ -89,6 +89,8 @@
             if (source && size) gpuBytesSet(new GpuBytes(data),
                 new GpuBytes(canvasPrivateBuffer(source), canvasPrivateOffset(source) + start, size));
         }
+        // Only unmap() may detach mapped memory, not a page's postMessage().
+        host('arrayBufferLock', data, true);
         gpuPush(mapping.ranges, {offset, size, data});
         return data;
     });
@@ -103,9 +105,8 @@
         for (let index = 0; index < mapping.ranges.length; index++) {
             const range = mapping.ranges[index];
             // Transferring both detaches the author's buffer and keeps its bytes.
-            // A buffer the author already transferred away contributes nothing.
-            let data;
-            try { data = gpuTransfer(range.data); } catch (_) { continue; }
+            host('arrayBufferLock', range.data, false);
+            const data = gpuTransfer(range.data);
             if (discard || mapping.mode !== GPU_MAP_WRITE || data.byteLength !== range.size || range.size === 0) continue;
             gpuPush(written, new GpuBytes(data));
             gpuPush(ranges, [range.offset, range.size]);

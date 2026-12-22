@@ -1,28 +1,35 @@
     // https://gpuweb.github.io/gpuweb/#gpudevice
     const gpuDevicePrototype = gpuInterface('GPUDevice', EventTarget);
     const gpuAddListener = EventTarget.prototype.addEventListener;
+    const gpuRemoveListener = EventTarget.prototype.removeEventListener;
     const gpuDispatch = EventTarget.prototype.dispatchEvent;
     // Events and loss name a device by identity. Children hold their device, so
     // an entry disappears only when no author object can observe the device.
+    // A page may keep only the `lost` promise, so the entry holds its resolver.
     const gpuDevices = new GpuMap();
     const gpuDeref = Function.prototype.call.bind(WeakRef.prototype.deref);
     const gpuDeviceOf = id => {
-        const reference = gpuMapGet(gpuDevices, id);
-        const wrapper = reference && gpuDeref(reference);
-        if (reference && !wrapper) gpuMapDelete(gpuDevices, id);
-        return wrapper;
+        const entry = gpuMapGet(gpuDevices, id);
+        return entry && gpuDeref(entry.reference);
+    };
+    // Loss follows destroy() even when the device was collected in between.
+    const gpuDeviceCollected = id => {
+        const entry = gpuMapGet(gpuDevices, id);
+        if (entry && (entry.lost || !entry.destroyed)) gpuMapDelete(gpuDevices, id);
     };
     const gpuCreateDevice = (id, descriptor, adapter, value) => {
         // EventTarget keeps its listeners outside the object in both realms.
         const record = {id, label:descriptor.label, featureNames:new Set(value.features),
             features:gpuFeatureSet(value.features), limits:gpuLimits(value.limits), limitValues:value.limits,
-            adapterInfo:gpuWrap('GPUAdapterInfo', {values:adapter.infoValues}), handler:null, handling:false,
-            lostReason:null};
-        record.lost = new GpuPromise(resolve => { record.resolveLost = resolve; });
+            adapterInfo:gpuWrap('GPUAdapterInfo', {values:adapter.infoValues}), handler:null,
+            listener:null};
+        const entry = {destroyed:false};
+        record.lost = new GpuPromise(resolve => { entry.resolveLost = resolve; });
         const wrapper = gpuWrap('GPUDevice', record);
         record.wrapper = wrapper;
         record.queue = gpuWrap('GPUQueue', {device:record, label:descriptor.defaultQueue.label});
-        gpuMapSet(gpuDevices, id, new WeakRef(wrapper));
+        entry.reference = new WeakRef(wrapper);
+        gpuMapSet(gpuDevices, id, entry);
         return wrapper;
     };
     gpuLabel(gpuDevicePrototype, 'GPUDevice');
@@ -32,15 +39,16 @@
     }});
     gpuMethod(gpuDevicePrototype, 'GPUDevice', 'destroy', 0, device => {
         gpuUnmapDevice(device);
+        const entry = gpuMapGet(gpuDevices, device.id);
+        if (entry) entry.destroyed = true;
         gpuPost({op:'destroyDevice', device:device.id});
     });
     const gpuLost = (id, reason, message) => {
-        const wrapper = gpuDeviceOf(id);
-        if (!wrapper) return;
-        const device = gpuRecord(wrapper, 'GPUDevice');
-        if (device.lostReason !== null) return;
-        device.lostReason = reason;
-        device.resolveLost(gpuWrap('GPUDeviceLostInfo', {reason, message}));
+        const entry = gpuMapGet(gpuDevices, id);
+        if (!entry || entry.lost) return;
+        entry.lost = true;
+        if (!gpuDeref(entry.reference)) gpuMapDelete(gpuDevices, id);
+        entry.resolveLost(gpuWrap('GPUDeviceLostInfo', {reason, message}));
     };
 
     /// Report an error only the bindings can see into the device's scopes.
@@ -73,13 +81,17 @@
         set(value) {
             const device = gpuRecord(this, 'GPUDevice');
             device.handler = gpuObject(value) ? value : null;
-            if (device.handler === null || device.handling) return;
-            // The handler keeps the listener position of its first activation.
-            device.handling = true;
-            gpuApply(gpuAddListener, this, ['uncapturederror', event => {
-                if (typeof device.handler === 'function' && gpuApply(device.handler, device.wrapper, [event]) === false)
-                    event.preventDefault();
-            }]);
+            // The handler keeps its place among the listeners until cleared.
+            if (device.handler === null) {
+                if (device.listener) gpuApply(gpuRemoveListener, this, ['uncapturederror', device.listener]);
+                device.listener = null;
+            } else if (!device.listener) {
+                device.listener = event => {
+                    if (typeof device.handler === 'function' && gpuApply(device.handler, device.wrapper, [event]) === false)
+                        event.preventDefault();
+                };
+                gpuApply(gpuAddListener, this, ['uncapturederror', device.listener]);
+            }
         }
     });
 

@@ -13,7 +13,7 @@ pub fn select_software_for_tests() {
     SOFTWARE_ONLY.store(true, Ordering::Relaxed);
 }
 
-fn software_only() -> bool {
+pub(crate) fn software_only() -> bool {
     cfg!(test) || SOFTWARE_ONLY.load(Ordering::Relaxed)
 }
 

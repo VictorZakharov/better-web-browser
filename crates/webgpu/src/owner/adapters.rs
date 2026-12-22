@@ -20,9 +20,7 @@ fn implicit() -> wgt::Features {
 /// timestamps are a high-resolution timer.
 /// <https://gpuweb.github.io/gpuweb/#security-timing>
 fn exposed() -> wgt::Features {
-    wgt::Features::all_webgpu_mask()
-        - wgt::Features::TIMESTAMP_QUERY
-        - wgt::Features::IMMEDIATES
+    wgt::Features::all_webgpu_mask() - wgt::Features::TIMESTAMP_QUERY - wgt::Features::IMMEDIATES
 }
 
 fn feature_names(features: wgt::Features) -> Vec<&'static str> {
@@ -128,6 +126,14 @@ impl Owner {
                 return Ok(());
             }
         };
+        if !crate::ledger::admits(super::device::DEVICE_BYTES) {
+            self.events.reject(
+                request,
+                "OperationError",
+                "Not enough memory for a GPU device",
+            );
+            return Ok(());
+        }
         let created = adapter.request_device(&wgt::DeviceDescriptor {
             label: label(name),
             required_features: required,

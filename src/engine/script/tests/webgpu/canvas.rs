@@ -75,3 +75,39 @@ fn paint_checkpoints_present_frames_and_expire_textures() {
     // Nothing new was drawn, so the next checkpoint repeats nothing.
     assert!(page.runtime.take_canvas_presentation().unwrap().is_empty());
 }
+
+#[test]
+fn a_resized_canvas_crosses_once_as_pixels_before_sharing_frames() {
+    let mut page = page(
+        r#"
+        const canvas=document.querySelector('canvas'),context=canvas.getContext('webgpu'),device=await newDevice();
+        context.configure({device,format:'bgra8unorm'});clearTo(context,device,[0,1,0,1]);
+        setTimeout(()=>clearTo(context,device,[0,1,0,1]),100000);
+        setTimeout(()=>{canvas.width=6;clearTo(context,device,[0,0,1,1])},200000);
+    "#,
+    );
+    page.finish();
+    let runtime = &mut page.runtime;
+    assert_eq!(runtime.take_canvas_presentation().unwrap().len(), 1);
+    runtime.set_gpu_canvas_enabled(true);
+    runtime.advance_time(Duration::from_secs(100), 64);
+    let deadline = Instant::now() + TIMEOUT;
+    while !runtime
+        .take_canvas_presentation()
+        .unwrap()
+        .iter()
+        .any(|frame| frame.gpu_frame.is_some())
+    {
+        assert!(Instant::now() < deadline, "no shared frame");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The compositor only accepts shared frames that match a known bitmap.
+    runtime.advance_time(Duration::from_secs(100), 64);
+    let frames = runtime.take_canvas_presentation().unwrap();
+    assert_eq!((frames[0].width, frames[0].height), (6, 4));
+    assert!(frames[0].gpu_frame.is_none());
+    assert_eq!(
+        frames[0].pixels.as_deref().unwrap(),
+        [0, 0, 255, 255].repeat(24)
+    );
+}

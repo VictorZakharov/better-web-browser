@@ -20,7 +20,7 @@
     self.close = () => host('workerClose');
     self.importScripts = (...urls) => {
         const sources = JSON.parse(String(host('workerImportScripts', JSON.stringify(urls.map(String)))));
-        for (const source of sources) (0, eval)(source.code + '\n//# sourceURL=' + source.url);
+        for (const source of sources) host('runWorkerScript', source.code, source.url);
     };
     self.__dispatchWorkerMessage = serialized => {
         try {

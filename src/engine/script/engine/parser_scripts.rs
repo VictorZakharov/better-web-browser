@@ -53,6 +53,25 @@ pub(super) fn run(
         return;
     }
     drop(state);
+    run_classic(scope, code, url);
+    return_value.set(v8::Boolean::new(scope, true).into());
+}
+
+/// `importScripts` runs classic scripts, so their lexical declarations join the
+/// worker's global scope; indirect eval would keep those private to each file.
+/// <https://html.spec.whatwg.org/multipage/workers.html#import-scripts-into-worker-global-scope>
+pub(super) fn run_imported(scope: &mut v8::PinScope, arguments: v8::FunctionCallbackArguments) {
+    if let (Ok(code), Ok(url)) = (
+        v8::Local::<v8::String>::try_from(arguments.get(1)),
+        v8::Local::<v8::String>::try_from(arguments.get(2)),
+    ) {
+        run_classic(scope, code, url);
+    }
+}
+
+/// Leave a thrown exception pending for the caller. The completion value is not
+/// converted: script evaluation does not coerce it to a string.
+fn run_classic(scope: &mut v8::PinScope, code: v8::Local<v8::String>, url: v8::Local<v8::String>) {
     let origin = v8::ScriptOrigin::new(
         scope,
         url.into(),
@@ -67,9 +86,6 @@ pub(super) fn run(
         None,
     );
     if let Some(script) = v8::Script::compile(scope, code, Some(&origin)) {
-        // Preserve pending exceptions for the binding's error-reporting algorithm. Do not
-        // convert the completion value: script evaluation does not coerce it to a string.
         script.run(scope);
     }
-    return_value.set(v8::Boolean::new(scope, true).into());
 }

@@ -1,7 +1,7 @@
 //! Shader modules and pipelines, synchronous and asynchronous.
 use super::convert;
 use super::objects::Object;
-use super::{Compiled, Handled, Owner};
+use super::{Compiled, Handled, Owner, fxc, rules};
 use crate::protocol::{Id, label, pipelines};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -29,8 +29,15 @@ impl Owner {
                 // and driver-compiled code; author input never disables them.
                 runtime_checks: wgt::ShaderRuntimeChecks::checked(),
             },
-            ShaderModuleSource::Wgsl(Cow::Borrowed(&code)),
+            match fxc::rewrite(&code) {
+                Some(module) => ShaderModuleSource::Naga(Cow::Owned(module)),
+                None => ShaderModuleSource::Wgsl(Cow::Borrowed(&code)),
+            },
         );
+        // The validation error only says that parsing failed.
+        for message in &module.compilation_info().messages {
+            self.events.log(&message.message);
+        }
         self.objects.insert(id, Object::ShaderModule(module, code));
         Ok(())
     }
@@ -99,6 +106,7 @@ impl Owner {
             Some(request) => {
                 let device = device.native.clone();
                 self.compiler.submit(
+                    desc.device,
                     desc.id,
                     request,
                     Box::new(move || {
@@ -112,6 +120,27 @@ impl Owner {
 
     pub(super) fn create_render_pipeline(&mut self, desc: pipelines::Render) -> Handled {
         let device = self.objects.device(desc.device)?;
+        let fragment_code = desc.fragment.as_ref().map_or("", |fragment| {
+            match self.objects.get(fragment.stage.module) {
+                Some(Object::ShaderModule(_, code)) => code,
+                _ => "",
+            }
+        });
+        if let Err(error) = rules::alpha_to_coverage(&desc, fragment_code) {
+            match desc.request {
+                Some(request) if !device.is_lost() => {
+                    self.events
+                        .reject(request, "GPUPipelineError:validation", &error);
+                    return Ok(());
+                }
+                Some(request) => self.events.resolve(request, Value::Null),
+                None => device.validation_error(error),
+            }
+            let pipeline = rules::invalid_render_pipeline(&device);
+            self.objects
+                .insert(desc.id, Object::RenderPipeline(pipeline));
+            return Ok(());
+        }
         let buffers: Vec<_> = desc
             .vertex
             .buffers
@@ -158,6 +187,11 @@ impl Owner {
             multiview_mask: None,
             cache: None,
         };
+        if native.depth_stencil.as_ref().is_some_and(|state| {
+            state.stencil.front.needs_ref_value() || state.stencil.back.needs_ref_value()
+        }) {
+            self.objects.note_stencil_reference(desc.id);
+        }
         match desc.request {
             None => {
                 let pipeline = device.native.create_render_pipeline(native);
@@ -167,6 +201,7 @@ impl Owner {
             Some(request) => {
                 let device = device.native.clone();
                 self.compiler.submit(
+                    desc.device,
                     desc.id,
                     request,
                     Box::new(move || {
@@ -178,10 +213,20 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn compiled(&mut self, id: Id, request: u64, result: Compiled) {
+    pub(super) fn compiled(&mut self, device: Id, id: Id, request: u64, result: Compiled) {
+        // A lost device reports no errors: creation succeeds with an invalid
+        // pipeline. <https://gpuweb.github.io/gpuweb/#dom-gpudevice-createrenderpipelineasync>
+        let lost = self.objects.device(device).ok();
+        let lost = lost.filter(|device| device.is_lost());
         let object = match result {
             Compiled::Compute(Ok(pipeline)) => Object::ComputePipeline(pipeline),
             Compiled::Render(Ok(pipeline)) => Object::RenderPipeline(pipeline),
+            Compiled::Compute(Err(_)) if let Some(device) = &lost => {
+                Object::ComputePipeline(rules::invalid_compute_pipeline(device))
+            }
+            Compiled::Render(Err(_)) if let Some(device) = &lost => {
+                Object::RenderPipeline(rules::invalid_render_pipeline(device))
+            }
             Compiled::Compute(Err(error)) | Compiled::Render(Err(error)) => {
                 self.reject_pipeline(request, &error);
                 return;

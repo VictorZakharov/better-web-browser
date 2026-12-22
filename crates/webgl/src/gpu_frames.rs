@@ -82,7 +82,8 @@ impl Pool {
         height: u32,
     ) -> Result<(Vec<Slot>, SlotCharge), String> {
         let bytes = width as usize * height as usize * 4 * SLOTS;
-        let charge = SlotCharge::reserve(bytes).ok_or("GPU frame slots exceed the renderer budget")?;
+        let charge =
+            SlotCharge::reserve(bytes).ok_or("GPU frame slots exceed the renderer budget")?;
         let mut slots = Vec::with_capacity(SLOTS);
         for _ in 0..SLOTS {
             slots.push(Slot {

@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- Compute, upload and rendering through the real renderer process. The
+     software adapter keeps the result identical on every machine. -->
+<canvas width="16" height="8"></canvas>
+<script>
+(async () => {
+    const adapter = await navigator.gpu.requestAdapter({forceFallbackAdapter: true});
+    if (!adapter) throw Error('no contained adapter');
+    const device = await adapter.requestDevice();
+    device.pushErrorScope('validation');
+    const module = device.createShaderModule({code: `
+        @group(0) @binding(0) var<storage, read_write> values: array<f32>;
+        @group(0) @binding(0) var<storage> color: vec4f;
+        @compute @workgroup_size(1) fn fill(@builtin(global_invocation_id) id: vec3u) {
+            values[id.x] = select(0.0, 1.0, id.x == 1 || id.x == 3);
+        }
+        @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            return vec4f(f32(i & 1) * 4 - 1, f32(i >> 1) * 4 - 1, 0, 1);
+        }
+        @fragment fn fragment() -> @location(0) vec4f { return color; }`});
+    const buffer = device.createBuffer({size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+    const bind = pipeline => device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
+        entries: [{binding: 0, resource: {buffer}}]});
+    const compute = await device.createComputePipelineAsync({layout: 'auto', compute: {module}});
+    const context = document.querySelector('canvas').getContext('webgpu');
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    context.configure({device, format});
+    const render = await device.createRenderPipelineAsync({layout: 'auto', vertex: {module},
+        fragment: {module, targets: [{format}]}});
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(compute);
+    pass.setBindGroup(0, bind(compute));
+    pass.dispatchWorkgroups(4);
+    pass.end();
+    const draw = encoder.beginRenderPass({colorAttachments: [
+        {view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'}]});
+    draw.setPipeline(render);
+    draw.setBindGroup(0, bind(render));
+    draw.draw(3);
+    draw.end();
+    const read = device.createBuffer({size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+    encoder.copyBufferToBuffer(buffer, read);
+    device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const values = [...new Float32Array(read.getMappedRange())].join();
+    const error = await device.popErrorScope();
+    if (error) throw error;
+    if (values !== '0,1,0,1') throw Error('compute wrote ' + values);
+    document.title = 'webgpu passed';
+})().catch(error => { document.title = 'failed: ' + error.message; });
+</script>

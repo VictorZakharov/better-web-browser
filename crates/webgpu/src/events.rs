@@ -68,6 +68,19 @@ impl Events {
         self.push(json!({"event": "protocol", "message": bounded(message)}));
     }
 
+    /// Compiler output for the page's console. It shares the uncaptured errors'
+    /// allowance, because a page can produce it just as quickly.
+    pub(crate) fn log(&self, message: &str) {
+        let mut mailbox = self.lock();
+        if mailbox.uncaptured < MAX_UNCAPTURED {
+            mailbox.uncaptured += 1;
+            mailbox.events.push_back(Event {
+                json: json!({"event": "log", "message": bounded(message)}).to_string(),
+                bytes: None,
+            });
+        }
+    }
+
     pub(crate) fn drain(&self) -> Vec<Event> {
         let mut mailbox = self.lock();
         mailbox.uncaptured = 0;
@@ -89,7 +102,38 @@ pub(crate) fn describe(error: &Error) -> Value {
 }
 
 fn bounded(message: &str) -> String {
-    message.trim().chars().take(MAX_MESSAGE_CHARS).collect()
+    let message = without_paths(message);
+    let message = message.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    message.chars().take(MAX_MESSAGE_CHARS).collect()
+}
+
+/// FXC names a shader by this process's working directory and, for unlabeled
+/// shaders, a heap address. A page must see neither, so `C:\dir\Name(1,2)`
+/// becomes `HLSL(1,2)`.
+fn without_paths(message: &str) -> String {
+    if !message.contains("FXC") {
+        return message.to_owned();
+    }
+    let mut result = String::with_capacity(message.len());
+    for line in message.split_inclusive('\n') {
+        let start = line.find(":\\").map(|colon| colon.saturating_sub(1));
+        let start = start
+            .filter(|&at| line.is_char_boundary(at))
+            .or_else(|| line.find("\\\\"));
+        let mut position = line
+            .match_indices('(')
+            .map(|(at, _)| at)
+            .filter(|&at| line[at + 1..].starts_with(|c: char| c.is_ascii_digit()));
+        let Some(start) = start else {
+            result.push_str(line);
+            continue;
+        };
+        result.push_str(&line[..start]);
+        result.push_str("HLSL");
+        let end = position.rfind(|&at| at > start);
+        result.push_str(end.map_or("\n", |at| &line[at..]));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -112,5 +156,17 @@ mod tests {
         assert!(drained[0].json.len() < MAX_MESSAGE_CHARS + 128);
         events.uncaptured(1, &error);
         assert_eq!(events.drain().len(), 1);
+    }
+
+    #[test]
+    fn compiler_errors_hide_local_paths_and_addresses() {
+        let native = "In a pipeline\n  FXC D3DCompile error (0x80004005): C:\\Users\\me\\Shader@0x0000027E92B15A00(59,5-49): error X3500: array\nC:\\Users\\me\\Shader@0x0000027E92B15A00(60,5): warning\n\0";
+        assert_eq!(
+            bounded(native),
+            "In a pipeline\n  FXC D3DCompile error (0x80004005): HLSL(59,5-49): error X3500: array\nHLSL(60,5): warning"
+        );
+        let network = "FXC failed: \\\\server\\share\\Shader";
+        assert_eq!(bounded(network), "FXC failed: HLSL");
+        assert_eq!(bounded("label C:\\kept"), "label C:\\kept");
     }
 }

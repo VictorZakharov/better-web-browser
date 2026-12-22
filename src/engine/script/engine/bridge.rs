@@ -286,6 +286,10 @@ fn host_call_callback(
         super::parser_scripts::run(scope, arguments, return_value);
         return;
     }
+    if operation == "runWorkerScript" {
+        super::parser_scripts::run_imported(scope, arguments);
+        return;
+    }
     if operation == "parserMicrotaskCheckpoint" {
         // Parser continuations invoke author callbacks from the bootstrap's private
         // plumbing, not an author script. No HostState borrow may span these jobs.
@@ -313,6 +317,7 @@ fn host_call_callback(
     if matches!(
         operation.as_str(),
         "arrayBufferDetach"
+            | "arrayBufferLock"
             | "cloneBinaryEncode"
             | "cloneBinaryDecode"
             | "cloneBinaryView"
@@ -377,6 +382,10 @@ fn host_call_callback(
             .set_allow_generation_from_strings(allowed);
     }
     bridge.profile_bridge(&operation, bridge_started);
+    #[cfg(windows)]
+    if operation == "webGpuDrain" {
+        bridge.report_gpu_memory(scope);
+    }
     match result {
         Ok(value) => return_value.set(value),
         Err(error) => throw_error(scope, error),

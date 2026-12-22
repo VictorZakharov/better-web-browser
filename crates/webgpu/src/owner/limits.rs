@@ -44,11 +44,16 @@ const LIMITS: &[&str] = &[
 
 /// `maxImmediateSize` every WebGPU device offers.
 const IMMEDIATE_BYTES: u32 = 64;
+/// Descriptors all live bind groups of a device share. wgpu-hal reserves the
+/// heap when it creates the device; its default of one million descriptors
+/// adds about 23 MiB to every device.
+const DESCRIPTORS: u32 = 1 << 18;
 
 /// What a device created without `requiredLimits` supports.
 fn defaults() -> wgt::Limits {
     wgt::Limits {
         max_immediate_size: IMMEDIATE_BYTES,
+        max_non_sampler_bindings: DESCRIPTORS,
         ..wgt::Limits::defaults()
     }
 }
@@ -182,7 +187,9 @@ mod tests {
     #[test]
     fn requested_limits_never_go_below_defaults_or_above_support() {
         assert_eq!(
-            request(json!({"maxBindGroups": 1})).unwrap().max_bind_groups,
+            request(json!({"maxBindGroups": 1}))
+                .unwrap()
+                .max_bind_groups,
             wgt::Limits::defaults().max_bind_groups
         );
         assert!(request(json!({"maxBindGroups": 100})).is_err());

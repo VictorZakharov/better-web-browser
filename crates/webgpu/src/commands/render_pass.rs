@@ -1,5 +1,9 @@
 //! Render pass creation and the commands only a render pass defines.
-use super::{Replay, op, target::Target, timestamps};
+use super::{
+    Replay, op,
+    target::{Recorder, Target},
+    timestamps,
+};
 use crate::owner::objects::Objects;
 use crate::protocol::{label, passes};
 use std::sync::Arc;
@@ -70,24 +74,26 @@ pub(super) fn begin(
             })
         })
         .transpose()?;
-    Ok(Target::Render(encoder.begin_render_pass(
-        ResolvedRenderPassDescriptor {
-            label: label(&desc.label),
-            color_attachments: colors.into(),
-            depth_stencil_attachment: depth_stencil,
-            timestamp_writes: timestamps(objects, &desc.timestamp_writes)?,
-            occlusion_query_set: desc
-                .occlusion_query_set
-                .map(|id| objects.query_set(id))
-                .transpose()?,
-            multiview_mask: None,
-        },
-    )))
+    let mut pass = encoder.begin_render_pass(ResolvedRenderPassDescriptor {
+        label: label(&desc.label),
+        color_attachments: colors.into(),
+        depth_stencil_attachment: depth_stencil,
+        timestamp_writes: timestamps(objects, &desc.timestamp_writes)?,
+        occlusion_query_set: desc
+            .occlusion_query_set
+            .map(|id| objects.query_set(id))
+            .transpose()?,
+        multiview_mask: None,
+    });
+    // wgpu-core demands an explicit constant where WebGPU starts from zero.
+    pass.set_blend_constant(wgt::Color::TRANSPARENT);
+    Ok(Target::new(Recorder::Render(Box::new(pass))))
 }
 
 pub(super) fn command(
     replay: &mut Replay<'_>,
     pass: &mut RenderPass,
+    draws: &mut u64,
     operation: u32,
 ) -> Result<(), String> {
     let reader = &mut replay.reader;
@@ -113,9 +119,19 @@ pub(super) fn command(
         op::BEGIN_OCCLUSION_QUERY => pass.begin_occlusion_query(reader.u32()?),
         op::END_OCCLUSION_QUERY => pass.end_occlusion_query(),
         op::EXECUTE_BUNDLES => {
-            let bundles = (0..reader.count()?)
-                .map(|_| replay.objects.bundle(reader.u64()?))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut bundles = Vec::new();
+            for _ in 0..reader.count()? {
+                let id = reader.u64()?;
+                bundles.push(replay.objects.bundle(id)?);
+                let info = replay.objects.bundle_info(id);
+                *draws = draws.saturating_add(info.draws);
+                // wgpu-core sends the stencil reference to the driver only when
+                // the pass itself sets a pipeline that reads it. Bundles do not
+                // count, and they reset the pass's pipeline afterwards anyway.
+                if let Some(pipeline) = info.stencil {
+                    pass.set_pipeline(pipeline);
+                }
+            }
             pass.execute_bundles(&bundles);
         }
         _ => return Err(format!("unknown command operation {operation}")),

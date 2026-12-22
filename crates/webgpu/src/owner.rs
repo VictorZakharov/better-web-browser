@@ -22,11 +22,13 @@ mod buffers;
 mod compile;
 pub(crate) mod convert;
 pub(crate) mod device;
+mod fxc;
 mod groups;
 mod limits;
 pub(crate) mod objects;
 mod pipelines;
 mod queue;
+pub(crate) mod rules;
 mod textures;
 
 pub(crate) enum Compiled {
@@ -40,6 +42,7 @@ pub(crate) enum Work {
     /// The device's shared fence passed the value it was armed with.
     Wake(Id),
     Compiled {
+        device: Id,
         id: Id,
         request: u64,
         result: Compiled,
@@ -127,10 +130,11 @@ impl Owner {
                 }
             }
             Work::Compiled {
+                device,
                 id,
                 request,
                 result,
-            } => self.compiled(id, request, result),
+            } => self.compiled(device, id, request, result),
             Work::FrameReady(id) => self.frame_ready(id),
             Work::RetryFrame(id) => self.publish_frame(id),
             Work::Snapshot(request) => {
@@ -157,7 +161,8 @@ impl Owner {
     fn refuse(&self, work: Work) {
         match work {
             Work::Message(message, _) => match message {
-                Message::RequestAdapter { request, .. } | Message::PopErrorScope { request, .. } => {
+                Message::RequestAdapter { request, .. }
+                | Message::PopErrorScope { request, .. } => {
                     self.events.resolve(request, serde_json::Value::Null)
                 }
                 Message::RequestDevice { request, .. }
@@ -169,9 +174,7 @@ impl Owner {
                 Message::WorkDone { request, .. } => {
                     self.events.resolve(request, serde_json::Value::Null)
                 }
-                Message::CreateComputePipeline(pipeline) => {
-                    self.refuse_pipeline(pipeline.request)
-                }
+                Message::CreateComputePipeline(pipeline) => self.refuse_pipeline(pipeline.request),
                 Message::CreateRenderPipeline(pipeline) => self.refuse_pipeline(pipeline.request),
                 _ => {}
             },
@@ -185,8 +188,11 @@ impl Owner {
 
     fn refuse_pipeline(&self, request: Option<u64>) {
         if let Some(request) = request {
-            self.events
-                .reject(request, "GPUPipelineError:internal", "The GPU device is lost");
+            self.events.reject(
+                request,
+                "GPUPipelineError:internal",
+                "The GPU device is lost",
+            );
         }
     }
 
@@ -241,12 +247,15 @@ impl Owner {
             Message::Destroy { id } => self.destroy(id),
             Message::Release { ids } => {
                 for id in ids {
-                    self.objects.remove(id);
+                    if let Some(Object::Device(device)) = self.objects.remove(id) {
+                        device.released();
+                    }
                     if let Some(canvas) = self.canvases.remove(&id) {
                         self.frames.remove(id);
                         drop(canvas);
                     }
                 }
+                crate::ledger::sweep();
                 Ok(())
             }
 
@@ -307,7 +316,7 @@ impl Owner {
                 strings,
             } => {
                 let device = self.objects.device(device)?;
-                let bundle = crate::commands::encode_bundle(
+                let (bundle, info) = crate::commands::encode_bundle(
                     &self.objects,
                     &device,
                     &layout,
@@ -315,7 +324,7 @@ impl Owner {
                     &strings,
                     &bytes,
                 )?;
-                self.objects.insert(id, Object::Bundle(bundle));
+                self.objects.insert(id, Object::Bundle(bundle, info));
                 Ok(())
             }
 

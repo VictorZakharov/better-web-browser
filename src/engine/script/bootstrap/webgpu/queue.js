@@ -47,11 +47,16 @@
     // can always copy them into a readable buffer.
     // https://gpuweb.github.io/gpuweb/#dom-gpuqueue-copyexternalimagetotexture
     const gpuImageSource = value => gpuObject(value) && webGl2IsImage(value) ? value : gpuFail('Unsupported image source');
+    const gpuIsCanvas = value => canvasSourceSetHas(offscreenCanvasBrands, value) || canvasSourceElement(value, 'canvas');
     const gpuImageInfo = gpuDictionary('GPUCopyExternalImageSourceInfo', [
         ['source', gpuImageSource, gpuRequired], ['origin', gpuOrigin2, () => [0, 0]], ['flipY', gpuBoolean, false]]);
     const gpuImageTarget = gpuDictionary('GPUCopyExternalImageDestInfo', [
         ['colorSpace', gpuColorSpace, 'srgb'], ['premultipliedAlpha', gpuBoolean, false]], gpuCopyTexture);
     const gpuImagePixels = source => {
+        // A canvas that never had a context has no image to copy.
+        const canvas = canvasPrivateWeakHas(canvasStates, source) ? canvasPrivateWeakGet(canvasStates, source) : null;
+        if (canvas ? canvas.mode === 'none' && !canvas.placeholder : gpuIsCanvas(source))
+            throw new GpuDOMException('The source canvas has no rendering context', 'OperationError');
         const snapshot = webGlIsVideoSource(source) ? webGlVideoSnapshot(source) : imageSourceSnapshot(source, true);
         const pixels = snapshot.pixels;
         return {width:snapshot.width, height:snapshot.height,
@@ -83,7 +88,8 @@
         const {width, height, bytes} = gpuImagePixels(descriptor.source);
         const {record, wrapper} = gpuNew('GPUExternalTexture', device, descriptor.label);
         gpuPost({op:'importExternalTexture', device:device.id, id:record.id, label:descriptor.label, width, height}, bytes);
+        // The task names the wrapper, so collection cannot release it first.
         if (webGlIsVideoSource(descriptor.source))
-            queueWebGpuTask(() => gpuPost({op:'destroy', id:record.id}), 0);
+            queueWebGpuTask(() => gpuPost({op:'destroy', id:gpuRecord(wrapper, 'GPUExternalTexture').id}), 0);
         return wrapper;
     });
