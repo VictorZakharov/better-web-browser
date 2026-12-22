@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::windows_app::navigation_transaction::PresentationDeadline;
+use better_web_browser::renderer_budget::RendererBudget;
 use better_web_browser::renderer_process::{RendererExit, RendererExitReason};
 
 impl BrowserState {
@@ -99,8 +100,16 @@ impl BrowserState {
             None => {}
         }
         let status = crash_surface.map(|surface| {
+            // Large games end at the default memory limit, which no error of theirs can name.
+            let hint = match self.app.active_memory_budget {
+                RendererBudget::Standard => format!(
+                    " If this page is a large 3D game, first choose Options > {} and restart Breeze.",
+                    RendererBudget::Graphics.label()
+                ),
+                RendererBudget::Graphics => String::new(),
+            };
             format!(
-                "{}: {}. Reload to restart the renderer.",
+                "{}: {}. Reload to restart the renderer.{hint}",
                 surface.title, surface.detail
             )
         });

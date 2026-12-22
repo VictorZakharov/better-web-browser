@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 // unresponsive-process backstop. Browser-owned cancellation can terminate the renderer
 // Job without waiting for this timer; extending the budget is not a UI fix.
 const EXECUTION_TIMEOUT: Duration = Duration::from_secs(10);
+// A dedicated worker blocks no input, rendering or page script, and exists to compute for long.
+// `Worker.terminate()` and closing the page still interrupt it at once; this only ends a loop
+// that nobody waits for.
+const WORKER_EXECUTION_TIMEOUT: Duration = Duration::from_secs(600);
 const PATTERN_TIMEOUT: Duration = Duration::from_secs(2);
 mod cancellation;
 mod timer;
@@ -67,6 +71,10 @@ impl ExecutionWatchdog {
     pub(super) fn replace_timeout_for_test(&mut self, timeout: Duration) -> Duration {
         assert!(!timeout.is_zero());
         std::mem::replace(&mut self.timeout, timeout)
+    }
+
+    pub(super) fn use_worker_timeout(&mut self) {
+        self.timeout = WORKER_EXECUTION_TIMEOUT;
     }
 
     pub(super) fn cancellation(&self) -> ScriptCancellation {

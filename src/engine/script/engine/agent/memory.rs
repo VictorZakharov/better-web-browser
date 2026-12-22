@@ -11,6 +11,16 @@ impl Agent {
         self.deliver_memory_pressure(advice)
     }
 
+    /// Give back what V8 holds for a realm that stopped running: finished compile jobs wait for
+    /// the next script entry, and an idle worker may never have one.
+    pub(in crate::engine::script::engine) fn release_idle_memory(&mut self) -> JsResult<()> {
+        self.watchdog.run(&mut self.isolate, |isolate| {
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::None);
+            Ok(())
+        })
+    }
+
     fn deliver_memory_pressure(&mut self, advice: Advice) -> JsResult<()> {
         if !self.pressure.pending(advice) {
             return Ok(());

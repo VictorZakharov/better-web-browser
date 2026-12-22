@@ -123,3 +123,29 @@ fn recovery_and_cold_pressure_hints_are_not_author_profiling_switches() {
     assert_eq!(peer.eval("7*6"), "42");
     assert_eq!(realm.eval("6*7"), "42");
 }
+
+#[test]
+fn an_idle_realm_returns_garbage_and_keeps_its_state() {
+    let mut realm = Realm::new();
+    let used = |realm: &mut Realm| {
+        realm
+            .agent
+            .run(|isolate| Ok(isolate.get_heap_statistics().used_heap_size()))
+            .unwrap()
+    };
+    let empty = used(&mut realm);
+    realm.eval("var kept={count:7};var junk=[];for(let i=0;i<200000;i++)junk.push({i});junk=null");
+    let before = used(&mut realm);
+    realm.agent.release_idle_memory().unwrap();
+    // V8 counts a dead page as used until its concurrent sweeper reaches it, and the next
+    // collection waits for the sweeper.
+    realm.agent.release_idle_memory().unwrap();
+    let after = used(&mut realm);
+    let garbage = before - empty;
+    assert!(garbage > 1024 * 1024, "{empty} -> {before}");
+    assert!(
+        after.saturating_sub(empty) * 4 < garbage,
+        "{empty} -> {before} -> {after}"
+    );
+    assert_eq!(realm.eval("String(kept.count)"), "7");
+}

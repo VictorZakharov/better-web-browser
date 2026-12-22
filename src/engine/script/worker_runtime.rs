@@ -229,6 +229,12 @@ impl WorkerRuntime {
             .map(|due| due.saturating_sub(now))
     }
 
+    /// Collect garbage and drop finished compile jobs while no task needs this worker.
+    pub fn release_idle_memory(&mut self) {
+        // Only a cancelled worker refuses, and that one is about to release everything.
+        let _ = self.context.release_idle_memory();
+    }
+
     pub fn cancel(&mut self) {
         self.context.cancellation().cancel();
         let mut host = self.host.borrow_mut();

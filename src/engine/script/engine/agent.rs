@@ -39,6 +39,10 @@ impl Agent {
         })
     }
 
+    pub(super) fn use_worker_timeout(&mut self) {
+        self.watchdog.use_worker_timeout();
+    }
+
     pub(super) fn cancellation(&self) -> ScriptCancellation {
         self.watchdog.cancellation()
     }

@@ -123,6 +123,7 @@ impl Context {
         cancellation: super::watchdog::ScriptCancellation,
     ) -> JsResult<Self> {
         let is_window = matches!(bridge, HostBridge::Document(_));
+        let is_worker = matches!(bridge, HostBridge::Worker(_));
         initialize_v8();
         let mut isolate = v8::Isolate::new(super::stack_boundary::create_params()?);
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
@@ -139,6 +140,9 @@ impl Context {
         // Admit the control before creating persistent handles. If admission
         // fails, no Global can outlive the consumed isolate.
         let mut agent = Agent::with_cancellation(isolate, cancellation)?;
+        if is_worker {
+            agent.use_worker_timeout();
+        }
         let context = agent.run(|isolate| {
             v8::scope!(let scope, isolate);
             let global_template = initialization::global_template(scope, is_window);

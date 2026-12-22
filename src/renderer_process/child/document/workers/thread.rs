@@ -1,6 +1,10 @@
 //! One dedicated worker's asynchronous message, timer, and Fetch event loop.
 use super::*;
 
+/// A page can keep dozens of workers waiting for their next job. After this long without one, a
+/// worker returns its garbage and compiler memory once.
+const IDLE_RELEASE_DELAY: Duration = Duration::from_secs(1);
+
 pub(super) fn run_worker(config: WorkerConfig) {
     let mut source_request = WorkerSourceRequest {
         network: config.network.clone(),
@@ -91,6 +95,7 @@ pub(super) fn run_worker(config: WorkerConfig) {
         return;
     }
     let mut last_tick = Instant::now();
+    let mut idle_since = Some(Instant::now());
     loop {
         let timeout = runtime
             .next_timer_delay()
@@ -102,6 +107,16 @@ pub(super) fn run_worker(config: WorkerConfig) {
         };
         if config.cancelled.load(Ordering::Acquire) {
             break;
+        }
+        if command.is_ok() {
+            idle_since = Some(Instant::now());
+        } else if idle_since.is_some_and(|since| since.elapsed() >= IDLE_RELEASE_DELAY)
+            && runtime
+                .next_timer_delay()
+                .is_none_or(|delay| delay >= IDLE_RELEASE_DELAY)
+        {
+            idle_since = None;
+            runtime.release_idle_memory();
         }
         let elapsed = last_tick.elapsed();
         last_tick = Instant::now();

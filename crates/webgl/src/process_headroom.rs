@@ -66,10 +66,16 @@ mod tests {
         use breeze_platform::renderer_budget::RendererBudget::Graphics;
         let charged = 1100 * MIB;
         let growth = 32 * MIB;
+        let usable = Graphics.bytes() - 128 * MIB;
         assert!(charged + growth < Graphics.gpu_context_bytes());
-        assert!(admits_for(Graphics, charged, growth, Some(2912 * MIB)));
-        assert!(!admits_for(Graphics, charged, growth + 1, Some(2912 * MIB)));
-        assert!(!admits_for(Graphics, charged, 1, Some(2944 * MIB)));
+        assert!(admits_for(Graphics, charged, growth, Some(usable - growth)));
+        assert!(!admits_for(
+            Graphics,
+            charged,
+            growth + 1,
+            Some(usable - growth)
+        ));
+        assert!(!admits_for(Graphics, charged, 1, Some(usable)));
         assert!(!admits_for(Graphics, charged, growth, None));
         assert!(admits_for(Graphics, charged, 0, None));
     }
@@ -77,11 +83,12 @@ mod tests {
     #[test]
     fn graphics_mode_retains_the_standard_emergency_reserve_inside_its_job() {
         use breeze_platform::renderer_budget::RendererBudget::Graphics;
+        let usable = Graphics.bytes() - 128 * MIB;
         assert_eq!(
-            available_for(Graphics, 3 * 1024 * MIB, Some(1200 * MIB)),
-            1744 * MIB
+            available_for(Graphics, Graphics.bytes(), Some(1200 * MIB)),
+            usable - 1200 * MIB
         );
-        assert_eq!(available_for(Graphics, 1024 * MIB, Some(2944 * MIB)), 0);
+        assert_eq!(available_for(Graphics, 1024 * MIB, Some(usable)), 0);
         assert_eq!(available_for(Graphics, 1024 * MIB, None), 64 * MIB);
     }
 
@@ -95,7 +102,7 @@ mod tests {
         assert!(admits_for(Graphics, 1_184_073_496, growth, Some(private)));
         assert!(Graphics.bytes() - private - growth >= MAX_EMERGENCY_RESERVE);
         // Even the capped reserve still refused later target replacements in
-        // the old 2 GiB process. The opt-in 3 GiB Job covers that measured peak.
+        // the old 2 GiB process. The larger opt-in Job covers that measured peak.
         let peak = 2_092_449_792;
         assert!(admits_for(Graphics, 1_260_077_464, growth, Some(peak)));
         assert!(Graphics.bytes() - peak - growth >= MAX_EMERGENCY_RESERVE);
