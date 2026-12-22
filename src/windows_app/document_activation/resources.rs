@@ -20,6 +20,7 @@ impl BrowserState {
             self.gpu_repair_pending = false;
             self.gpu_canvas_disabled = false;
             self.gpu_fallback_reason = None;
+            self.gpu_page = Default::default();
             self.gpu_frames_composed = 0;
             self.gpu_last_submit_ms = 0.0;
         }
@@ -34,6 +35,13 @@ impl BrowserState {
         for key in std::mem::take(&mut presentation.retired_image_keys) {
             self.image_bitmaps.remove(&key);
             self.presented_images.remove(&key);
+        }
+        if presentation
+            .images
+            .iter()
+            .any(|image| image.url.starts_with("breeze-internal:canvas:"))
+        {
+            self.gpu_page.record_canvas_update(Instant::now());
         }
         for image in std::mem::take(&mut presentation.images) {
             if !first {

@@ -27,6 +27,7 @@ impl BrowserState {
             client.top = self.toolbar_height();
             client.bottom -= self.status_height();
             InvalidateRect(self.window, &client, 0);
+            self.request_gpu_composition();
         }
     }
 }

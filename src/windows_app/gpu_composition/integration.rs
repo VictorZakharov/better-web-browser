@@ -25,7 +25,7 @@ impl BrowserState {
             self.gpu_compositor = None;
             return false;
         }
-        if self.gpu_canvases.is_empty() {
+        if self.gpu_canvases.is_empty() && !self.gpu_page.is_promoted() {
             // A resized canvas temporarily has no completed GPU descriptor.
             // Unbind the old visual for CPU painting, but retain its native
             // device/caches until the next frame instead of recreating D3D.
@@ -41,13 +41,15 @@ impl BrowserState {
         let top = self.toolbar_height();
         let width = client.width().max(1) as u32;
         let height = (client.height() - top - self.status_height()).max(1) as u32;
-        let first = self.gpu_canvases[0].clone();
+        let first = self.gpu_canvases.first().cloned();
         let replace = self.gpu_compositor.as_ref().is_none_or(|compositor| {
             compositor.document != document
-                || (
-                    compositor.device.adapter_low,
-                    compositor.device.adapter_high,
-                ) != (first.frame.adapter_low, first.frame.adapter_high)
+                || first.as_ref().is_some_and(|canvas| {
+                    (
+                        compositor.device.adapter_low,
+                        compositor.device.adapter_high,
+                    ) != (canvas.frame.adapter_low, canvas.frame.adapter_high)
+                })
         });
         let result = (|| {
             if self
@@ -68,7 +70,7 @@ impl BrowserState {
                 self.gpu_compositor = Some(Compositor::new(
                     self.window,
                     document,
-                    &first,
+                    first.as_ref(),
                     width,
                     height,
                     top,
@@ -96,6 +98,16 @@ impl BrowserState {
                 tab.scroll_y,
             )
         })();
+        if let Err(error) = &result
+            && first.is_none()
+        {
+            // The CPU painter already has every bitmap this page needs.
+            self.gpu_compositor = None;
+            self.gpu_page.decline();
+            self.gpu_fallback_reason = Some(error.clone());
+            InvalidateRect(self.window, null(), 0);
+            return false;
+        }
         if let Err(error) = &result {
             self.gpu_compositor = None;
             self.gpu_canvas_disabled = true;

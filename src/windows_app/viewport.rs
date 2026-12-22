@@ -171,7 +171,9 @@ impl BrowserState {
                     bottom: (client.bottom - self.status_height()).max(self.toolbar_height()),
                 };
                 let delta = previous - self.scroll_y;
-                if !sticky_changed && delta.unsigned_abs() < content.height() as u32 {
+                if self.compose_gpu_scroll() {
+                    // The composition already shows the new position.
+                } else if !sticky_changed && delta.unsigned_abs() < content.height() as u32 {
                     // Preserve pixels that remain visible and invalidate only the exposed strip.
                     // <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-scrollwindowex>
                     ScrollWindowEx(
