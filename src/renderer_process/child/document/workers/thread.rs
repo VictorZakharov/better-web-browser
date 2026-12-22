@@ -5,7 +5,20 @@ use super::*;
 /// worker returns its garbage and compiler memory once.
 const IDLE_RELEASE_DELAY: Duration = Duration::from_secs(1);
 
+/// Runs the worker and reports its end even if its thread panics, so that the page never waits
+/// for a worker that no longer exists.
 pub(super) fn run_worker(config: WorkerConfig) {
+    let (id, events) = (config.id, config.events.clone());
+    let run = std::panic::AssertUnwindSafe(|| run_worker_loop(config));
+    if std::panic::catch_unwind(run).is_err() {
+        let _ = events.send(failed_event(
+            id,
+            "worker thread stopped unexpectedly".into(),
+        ));
+    }
+}
+
+fn run_worker_loop(config: WorkerConfig) {
     let mut source_request = WorkerSourceRequest {
         network: config.network.clone(),
         cancelled: config.cancelled.clone(),
@@ -216,8 +229,12 @@ fn emit_error(config: &WorkerConfig, error: String) {
     if config.cancelled.load(Ordering::Acquire) {
         return;
     }
-    let _ = config.events.send(WorkerEvent {
-        id: config.id,
+    let _ = config.events.send(failed_event(config.id, error));
+}
+
+fn failed_event(id: u32, error: String) -> WorkerEvent {
+    WorkerEvent {
+        id,
         fetch_actions: Vec::new(),
         database_actions: Vec::new(),
         websocket_actions: Vec::new(),
@@ -227,5 +244,5 @@ fn emit_error(config: &WorkerConfig, error: String) {
         errors: vec![error],
         diagnostics: Vec::new(),
         closed: true,
-    });
+    }
 }

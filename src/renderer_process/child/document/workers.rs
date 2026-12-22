@@ -289,7 +289,9 @@ impl RendererWorkers {
                 mailbox::MAX_WORKER_PENDING_BYTES / (1024 * 1024),
                 mailbox::MAX_DOCUMENT_WORKER_PENDING_BYTES / (1024 * 1024),
             ),
-            mailbox::AdmissionError::Disconnected => "command mailbox disconnected".into(),
+            // The worker ended by itself. Its closing event, with its last messages, was sent
+            // first and is still in the event queue; a late command is dropped, as HTML requires.
+            mailbox::AdmissionError::Disconnected => return Ok(()),
         };
         self.retire_worker(id, Some(detail), connection, document)
     }

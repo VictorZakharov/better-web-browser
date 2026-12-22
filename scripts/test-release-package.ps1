@@ -53,7 +53,6 @@ try {
     $codecNoticeRoot = Join-Path $packageRoot 'licenses'
     foreach ($notice in @('mozangle-0.7.1/LICENSE.native-angle', 'mozangle-0.7.1/LICENSE.chromium',
         'mozangle-0.7.1/UPSTREAM', 'mozangle-0.7.1/BREEZE_PATCHES.md',
-        'libz-sys-1.1.29/LICENSE.native-zlib',
         'mozangle-0.7.1/native-source-notices/src/common/third_party/xxhash/xxhash.h.txt',
         'mozangle-0.7.1/native-source-notices/src/common/third_party/smhasher/src/PMurHash.h.txt',
         'mozangle-0.7.1/native-source-notices/include/KHR/khrplatform.h.txt')) {
@@ -61,6 +60,11 @@ try {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
             throw "Release archive is missing the native graphics notice $notice."
         }
+    }
+    # Cargo updates change this package's version without changing the notice it must carry.
+    $zlibNotices = @(Get-ChildItem -Path (Join-Path $codecNoticeRoot 'libz-sys-*/LICENSE.native-zlib') -File)
+    if ($zlibNotices.Count -ne 1 -or $zlibNotices[0].Length -eq 0) {
+        throw 'Release archive is missing the native graphics notice of libz-sys.'
     }
     foreach ($notice in @(
         'DirectXShaderCompiler/PACKAGE.txt',
