@@ -17,7 +17,7 @@ serde_json.workspace = true
 wgpu-core = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12"] }
 wgpu-hal = { version = "=31.0.1", default-features = false, features = ["dx12"] }
 wgpu-types = { version = "=31.0.1", default-features = false, features = ["std", "serde"] }
-windows = { workspace = true, features = ["Win32_Graphics_Direct3D12", "Win32_Security"] }
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D12", "Win32_Security", "Win32_System_LibraryLoader"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

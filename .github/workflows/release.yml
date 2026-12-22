@@ -63,6 +63,9 @@ jobs:
       - name: Prepare ANGLE compiler
         shell: pwsh
         run: ./scripts/prepare-angle.ps1
+      - name: Prepare shader compiler
+        shell: pwsh
+        run: ./scripts/prepare-dxc.ps1 -Profile release -Target x86_64-pc-windows-msvc
       - name: Build canonical release executable
         run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin better-web-browser
       - name: Exercise renderer crash recovery headlessly

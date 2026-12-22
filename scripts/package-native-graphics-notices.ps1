@@ -1,3 +1,26 @@
+# Microsoft's shader compiler is loaded at run time, so Cargo's package graph does not list it.
+function Copy-ShaderCompiler {
+    param([Parameter(Mandatory)][string] $ExecutablePath,
+        [Parameter(Mandatory)][string] $PackageRoot,
+        [Parameter(Mandatory)][string] $LicenseRoot)
+    $source = Split-Path -Parent $ExecutablePath
+    $library = Join-Path $source 'dxcompiler.dll'
+    $notices = Join-Path $source 'dxcompiler-licenses'
+    if (-not (Test-Path -LiteralPath $library -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $notices -PathType Container)) {
+        throw 'The shader compiler is missing beside the executable; run scripts/prepare-dxc.ps1 first.'
+    }
+    $record = [IO.File]::ReadAllText((Join-Path $notices 'PACKAGE.txt'))
+    $hash = (Get-FileHash -LiteralPath $library -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not $record.Contains("sha256: $hash")) { throw 'dxcompiler.dll does not match its recorded checksum.' }
+    [IO.File]::Copy($library, (Join-Path $PackageRoot 'dxcompiler.dll'), $true)
+    $destination = Join-Path $LicenseRoot 'DirectXShaderCompiler'
+    [IO.Directory]::CreateDirectory($destination) | Out-Null
+    foreach ($name in @('PACKAGE.txt', 'LICENSE-LLVM.txt', 'LICENCE-MIT.txt', 'LICENSE-MS.txt')) {
+        Copy-ReleaseText (Join-Path $notices $name) (Join-Path $destination $name)
+    }
+}
+
 # Preserve notices carried by the pinned native graphics package, not just Cargo's wrapper.
 # These helpers are dot-sourced by package-technical-alpha.ps1 after Copy-ReleaseText exists.
 function Copy-NativeGraphicsNotices {

@@ -45,9 +45,9 @@ A page can run at most two presentations ahead of the GPU. `getCurrentTexture()`
 
 ## Shader compilation
 
-Naga translates WGSL to HLSL, and Direct3D's built-in FXC compiler turns that into bytecode. Compilation messages appear in the page's console as well as in `getCompilationInfo()`. Paths of the local machine are removed from compiler errors before a page can read them.
+Naga translates WGSL to HLSL, and Microsoft's DirectX Shader Compiler (DXC) turns that into bytecode. `scripts/prepare-dxc.ps1` places a pinned, checksummed official `dxcompiler.dll` beside the executable. Without that file Breeze uses FXC, the older compiler that is part of Windows, which takes several times longer on large shaders. The browser process gives its AppContainer profile read access to that one file, because the renderer cannot otherwise read an ordinary folder. Compilation messages appear in the page's console as well as in `getCompilationInfo()`. Paths of the local machine are removed from compiler errors before a page can read them.
 
-FXC refuses some valid HLSL. `crates/webgpu/src/owner/fxc.rs` rewrites those shapes in Naga's intermediate form before translation, and leaves every other shader untouched:
+FXC refuses some valid HLSL, and the fallback has to accept every page. `crates/webgpu/src/owner/fxc.rs` rewrites those shapes in Naga's intermediate form before translation, and leaves every other shader untouched:
 
 | WGSL | FXC's objection | Rewrite |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ FXC refuses some valid HLSL. `crates/webgpu/src/owner/fxc.rs` rewrites those sha
 
 ## Omissions
 
-Not exposed, so feature checks see them as unsupported: `timestamp-query`, `shader-f16`, `subgroups`, `texture-formats-tier1`, `texture-formats-tier2`. These need Microsoft's DXC compiler, which Breeze does not ship, or more texture format work.
+Not exposed, so feature checks see them as unsupported: `timestamp-query`, `shader-f16`, `subgroups`, `texture-formats-tier1`, `texture-formats-tier2`. `shader-f16` and `subgroups` need DXC, and what a page can use should not depend on an optional file; the others need more work on formats and queries.
 
 Differences that come from wgpu, Naga or FXC and are not worked around:
 

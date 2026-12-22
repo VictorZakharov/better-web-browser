@@ -1,6 +1,7 @@
 mod app_container;
 mod fault_testing;
 mod metrics;
+mod shader_compiler;
 
 pub(crate) use fault_testing::suppress_injected_fault_reporting;
 
@@ -9,6 +10,7 @@ pub(crate) use metrics::{
     ProcessSample, exit_code, process_exited, process_sample, terminate_job, terminate_job_checked,
     wait_for_process,
 };
+pub(crate) use shader_compiler::grant_access as grant_shader_compiler_access;
 
 use crate::limits::MEDIA_PROCESS_MEMORY_LIMIT_BYTES;
 use crate::renderer_protocol::Nonce;

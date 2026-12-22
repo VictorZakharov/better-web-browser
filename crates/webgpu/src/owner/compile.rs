@@ -10,9 +10,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-/// Pages often compile dozens of pipelines at once. Two workers per realm keep
-/// the owner responsive without occupying every core of a shared machine.
-const WORKERS: usize = 2;
+/// Pages often wait for dozens of pipelines before their first frame. Half of
+/// the processors shorten that wait and leave the rest to the page itself.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |count| (count.get() / 2).clamp(2, 8))
+}
 /// Naga and FXC recurse on nested author expressions.
 const STACK_BYTES: usize = 16 * 1024 * 1024;
 
@@ -43,7 +45,7 @@ impl Compiler {
         let sender = jobs.get_or_insert_with(|| {
             let (sender, receiver) = channel();
             let receiver = Arc::new(Mutex::new(receiver));
-            for _ in 0..WORKERS {
+            for _ in 0..workers() {
                 let (receiver, owner) = (receiver.clone(), self.owner.clone());
                 // A missing worker leaves its peers; none at all runs inline.
                 let _ = std::thread::Builder::new()

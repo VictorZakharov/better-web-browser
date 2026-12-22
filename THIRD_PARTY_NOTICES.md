@@ -3,7 +3,7 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `c62dc5d6fd1df0dd90c27c9503a2be2560b411b3ddd0f481097af556ded6bcd3`
+- Cargo.lock SHA-256: `3738623d1826b5ddbe632108aa2c98f9be35d46f29a27c9d2d9730e830cd0b8f`
 - Third-party packages: 344
 
 | Package | Version | License expression | Source |
@@ -236,7 +236,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/serde) |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/serde) |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/serde) |
-| `serde_json` | 1.0.151 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/json) |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/json) |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | [upstream](https://github.com/RustCrypto/hashes) |
 | `shlex` | 1.3.0 | MIT OR Apache-2.0 | [upstream](https://github.com/comex/rust-shlex) |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | [upstream](https://github.com/comex/rust-shlex) |
@@ -357,6 +357,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 
 - `usvg` 0.48.1 (MIT OR Apache-2.0), already used through `resvg`, is vendored with a documented SVG text-length layout correction. Its pinned package checksum, upstream revision, retained licenses, modified-file inventory and compatibility limits are recorded in `vendor/usvg/BREEZE_PATCHES.md`. Imported upstream lines are reported separately from original Breeze work. Filesystem font/image loaders remain disabled or replaced with bounded browser-owned resolvers.
 - `mozangle` 0.7.1 (BSD-3-Clause) is fetched from a pinned Git fork of upstream tag `v0.7.1` with a two-file D3D11 input-layout correction recorded in `docs/mozangle-patch.md`. Its pinned `UPSTREAM` revision, native ANGLE license, Chromium BSD notice, and original bundled third-party notice-bearing text are retained in release archives. `libz-sys` statically builds stock zlib (Zlib license), whose native notice is retained separately from its Rust wrapper. See `docs/webgl-backend.md` for scope, limits, build policy, and provenance.
+- `dxcompiler.dll` is Microsoft's unmodified DirectX Shader Compiler (University of Illinois/NCSA with LLVM exceptions, MIT, and Microsoft's binary terms). It is not part of the Cargo graph: `scripts/prepare-dxc.ps1` downloads a pinned official release, checks its SHA-256, and places it beside the executable. Its license files are retained in release archives under `licenses/DirectXShaderCompiler/`. WebGPU falls back to the FXC compiler in Windows when the file is absent.
 - `psl2` embeds a compact Mozilla Public Suffix List snapshot. The crate is MIT OR Apache-2.0; the list data is MPL-2.0. The crate and list versions are pinned by `Cargo.lock` and `psl2::psl_version()`.
 - The AccessKit crates are MIT OR Apache-2.0 and contain portions derived from Chromium under a BSD license. The required upstream notice is preserved at `third_party/accesskit/LICENSE.chromium` and copied beside every AccessKit package notice in release archives.
 - `opus` 0.4.0 is the MIT OR Apache-2.0 safe Rust API. `opusic-sys` 0.7.5 statically builds bundled libopus 1.6.1 (BSD-3-Clause), not a downloaded system codec. Its package `LICENSE` is the complete upstream libopus `COPYING` notice; release packaging verifies that equality and retains the notice beside the Rust wrapper licenses. Native decoder code executes only in contained audio jobs. See `docs/ogg-opus.md` for provenance, build policy, and supported formats.

@@ -91,7 +91,7 @@ impl Limits {
             None => UNKNOWN_CEILING.saturating_sub(charged),
         };
         Self {
-            total: budget.gpu_owner_bytes() as u64,
+            total: budget.webgpu_bytes() as u64,
             headroom,
         }
     }
@@ -118,7 +118,11 @@ pub(crate) fn sweep() {
     lock().sweep();
 }
 
+/// D3D12 places every buffer at a multiple of this alignment, so a small one occupies all of it.
+const BUFFER_PLACEMENT: u64 = 64 * 1024;
+
 pub(crate) fn charge_buffer(buffer: &Arc<Buffer>, bytes: u64) {
+    let bytes = bytes.max(1).next_multiple_of(BUFFER_PLACEMENT);
     lock().insert(Owner::Buffer(Arc::downgrade(buffer)), bytes);
 }
 

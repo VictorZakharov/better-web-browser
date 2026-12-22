@@ -72,6 +72,7 @@ function Copy-ReleaseText {
 
 try {
     [IO.File]::Copy($executablePath, (Join-Path $packageRoot 'better-web-browser.exe'), $true)
+    Copy-ShaderCompiler -ExecutablePath $executablePath -PackageRoot $packageRoot -LicenseRoot $licenseRoot
     Copy-ReleaseText (Join-Path $repoRoot 'LICENSE') (Join-Path $packageRoot 'LICENSE.txt')
     Copy-ReleaseText (Join-Path $repoRoot 'README.md') (Join-Path $packageRoot 'README.md')
     Copy-ReleaseText (Join-Path $repoRoot 'THIRD_PARTY_NOTICES.md') (Join-Path $packageRoot 'THIRD_PARTY_NOTICES.md')

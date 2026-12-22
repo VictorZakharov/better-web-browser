@@ -10,12 +10,14 @@ mod ledger;
 mod owner;
 mod presentation;
 mod protocol;
+mod shader_compiler;
 
 #[doc(hidden)]
 pub use backend::select_software_for_tests;
 pub use events::Event;
 pub use host::WebGpu;
 pub use presentation::{Export, Snapshot};
+pub use shader_compiler::beside as shader_compiler_beside;
 
 /// Packet operation numbers for the JavaScript command recorders.
 pub const OPERATIONS: &str = include_str!("commands/operations.json");

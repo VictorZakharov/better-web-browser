@@ -40,7 +40,7 @@ try {
     $packageRoot = Join-Path $extractRoot $packageName
     $browser = Join-Path $packageRoot 'better-web-browser.exe'
     $manifestPath = Join-Path $packageRoot 'artifact-manifest.json'
-    foreach ($required in @($browser, $manifestPath, (Join-Path $packageRoot 'LICENSE.txt'), (Join-Path $packageRoot 'THIRD_PARTY_NOTICES.md'), (Join-Path $packageRoot 'TECHNICAL_ALPHA.md'), (Join-Path $packageRoot 'accessibility.md'), (Join-Path $packageRoot 'VERSION.txt'))) {
+    foreach ($required in @($browser, $manifestPath, (Join-Path $packageRoot 'dxcompiler.dll'), (Join-Path $packageRoot 'LICENSE.txt'), (Join-Path $packageRoot 'THIRD_PARTY_NOTICES.md'), (Join-Path $packageRoot 'TECHNICAL_ALPHA.md'), (Join-Path $packageRoot 'accessibility.md'), (Join-Path $packageRoot 'VERSION.txt'))) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Release archive is missing $required." }
     }
     $accessKitDirectories = @(Get-ChildItem -LiteralPath (Join-Path $packageRoot 'licenses') -Directory | Where-Object Name -like 'accesskit*')
@@ -63,6 +63,10 @@ try {
         }
     }
     foreach ($notice in @(
+        'DirectXShaderCompiler/PACKAGE.txt',
+        'DirectXShaderCompiler/LICENSE-LLVM.txt',
+        'DirectXShaderCompiler/LICENCE-MIT.txt',
+        'DirectXShaderCompiler/LICENSE-MS.txt',
         'opus-0.4.0/LICENSE-MIT',
         'opus-0.4.0/LICENSE-APACHE',
         'opusic-sys-0.7.5/LICENSE',

@@ -1,4 +1,5 @@
 //! The only place that selects a graphics backend, adapter and shader compiler.
+use crate::shader_compiler;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu_core::instance::{Adapter, Instance};
@@ -31,9 +32,12 @@ pub(crate) fn instance() -> Arc<Instance> {
             memory_budget_thresholds: wgt::MemoryBudgetThresholds::default(),
             backend_options: wgt::BackendOptions {
                 dx12: wgt::Dx12BackendOptions {
-                    // FXC is an operating-system component. DXC would add an
-                    // unsandboxed-build-time download and two shipped DLLs.
-                    shader_compiler: wgt::Dx12Compiler::Fxc,
+                    shader_compiler: match shader_compiler::loaded() {
+                        Some(path) => wgt::Dx12Compiler::DynamicDxc {
+                            dxc_path: path.into(),
+                        },
+                        None => wgt::Dx12Compiler::Fxc,
+                    },
                     ..Default::default()
                 },
                 ..Default::default()

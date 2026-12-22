@@ -13,6 +13,13 @@ use wgpu_core::pipeline::{
 use wgpu_types as wgt;
 use wgpu_types::error::{ErrorType, WebGpuError};
 
+fn rewrite_for_fxc(code: &str) -> Option<wgpu_core::naga::Module> {
+    if crate::shader_compiler::loaded().is_some() {
+        return None;
+    }
+    fxc::rewrite(code)
+}
+
 impl Owner {
     pub(super) fn create_shader_module(
         &mut self,
@@ -29,7 +36,7 @@ impl Owner {
                 // and driver-compiled code; author input never disables them.
                 runtime_checks: wgt::ShaderRuntimeChecks::checked(),
             },
-            match fxc::rewrite(&code) {
+            match rewrite_for_fxc(&code) {
                 Some(module) => ShaderModuleSource::Naga(Cow::Owned(module)),
                 None => ShaderModuleSource::Wgsl(Cow::Borrowed(&code)),
             },

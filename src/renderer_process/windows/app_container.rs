@@ -108,6 +108,10 @@ impl AppContainerSid {
         }
     }
 
+    pub(super) fn as_ptr(&self) -> PSID {
+        self.0
+    }
+
     pub(crate) fn security_capabilities(&self) -> SECURITY_CAPABILITIES {
         SECURITY_CAPABILITIES {
             AppContainerSid: self.0,

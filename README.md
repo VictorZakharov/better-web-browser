@@ -13,6 +13,7 @@ The first build downloads locked dependencies and the checksum-verified V8 libra
 ```powershell
 ./scripts/prepare-v8.ps1 -Profile release
 ./scripts/prepare-angle.ps1
+./scripts/prepare-dxc.ps1 -Profile release
 cargo build --release --locked --bin better-web-browser
 ./target/release/better-web-browser.exe
 ./target/release/better-web-browser.exe https://example.org/
@@ -225,6 +226,7 @@ cargo fmt --all -- --check
 ./scripts/check-source-size.ps1
 ./scripts/prepare-v8.ps1 -Profile release
 ./scripts/prepare-angle.ps1
+./scripts/prepare-dxc.ps1 -Profile release
 cargo build --release --locked --bin better-web-browser
 ./scripts/run-fuzz-smoke.ps1
 
@@ -1374,7 +1376,7 @@ containment policy, and sampling remains off in ordinary browsing. See
 [memory pressure](docs/renderer-memory-pressure.md).
 
 The default renderer Job remains 1 GiB. For larger native 3D workloads, select
-**Options → Renderer: 2 GiB (3D workloads)** and restart Breeze. This choice is
+**Options → Renderer: 6 GiB (3D workloads)** and restart Breeze. This choice is
 persisted in the browser profile, applies per renderer rather than to the whole
 browser, and cannot be enlarged by page code. GPU storage still has bounded
 per-context/owner ledgers and process-private emergency-headroom admission;

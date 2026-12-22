@@ -71,6 +71,10 @@ $nativeAction = Get-Content (Join-Path $PSScriptRoot '../.github/actions/windows
 if ($nativeAction -notmatch 'run: ./scripts/prepare-native-cache.ps1') {
     throw 'The Windows action must configure the native compiler cache.'
 }
+$releaseWorkflow = Get-Content (Join-Path $PSScriptRoot '../.github/workflows/release.yml') -Raw
+if ($nativeAction -notmatch 'run: ./scripts/prepare-dxc.ps1' -or $releaseWorkflow -notmatch 'run: ./scripts/prepare-dxc.ps1') {
+    throw 'CI and release builds must place the pinned shader compiler beside the browser.'
+}
 if ($nativeAction -notmatch '~/.cargo/git/db' -or $nativeAction -notmatch '~/.cargo/git/checkouts' -or
     $workflow -notmatch 'path: target/cargo-timings/\*\.html') {
     throw 'Locked Git dependency sources and compilation timing evidence must be retained.'
