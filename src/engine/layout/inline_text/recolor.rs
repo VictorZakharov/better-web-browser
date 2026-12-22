@@ -55,6 +55,9 @@ impl LayoutOutput {
             if style.color == *color {
                 continue;
             }
+            if font.underline && style.text_decoration != Default::default() {
+                return false;
+            }
             changes.push((index, style.color));
             // Inline layout paints a run's underline right after it, in the run's color.
             if font.underline {

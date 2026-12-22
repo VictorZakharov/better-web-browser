@@ -54,7 +54,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let reads = measured.reads.clone();
         drop(reuse);
         self.replay_reads(&reads);
-        Some(BlockMetrics { bottom })
+        Some(BlockMetrics::flowing_to(bottom))
     }
 
     /// Records a measuring layout of `key` at (`x`, `y`) whose reads the innermost frame holds.

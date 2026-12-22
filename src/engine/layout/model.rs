@@ -75,6 +75,10 @@ pub enum DisplayItem {
     BeginCssMask {
         bounds: RectF,
         layers: Vec<DisplayItem>,
+        /// How each layer combines with the ones before it; missing entries use `add`.
+        operators: Vec<crate::engine::css::MaskComposite>,
+        /// A `clip-path` polygon. The mask is then its coverage alone and `layers` is empty.
+        outline: Option<crate::engine::css::ClipOutline>,
     },
     BeginMask {
         bounds: RectF,

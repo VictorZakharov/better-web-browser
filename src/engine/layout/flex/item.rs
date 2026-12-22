@@ -27,7 +27,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 &mut None,
                 false,
             );
-            return BlockMetrics { bottom };
+            return BlockMetrics::flowing_to(bottom);
         };
         let original_style = self.styles.get(node).clone();
         // Flexbox cross-axis alignment stretches heights only in row containers.
@@ -149,6 +149,6 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             _ => {}
         }
         let bottom = self.layout_inline_atoms(&atoms, x, y, width, &style, &mut None, false);
-        BlockMetrics { bottom }
+        BlockMetrics::flowing_to(bottom)
     }
 }

@@ -311,6 +311,7 @@ impl DocumentRuntime {
         }
         self.page.prepare_css_images(&mut self.layout);
         self.page.prepare_inline_svg_images(&self.layout);
+        self.page.prepare_filtered_images(&self.layout);
         self.compose_embedded_frames();
         if let Some(runtime) = self.script_runtime.as_mut() {
             runtime.finish_frame_layout_attempt();

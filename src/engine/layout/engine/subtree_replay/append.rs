@@ -126,9 +126,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         mode: Replay,
     ) -> BlockMetrics {
         self.replay_reads(&appended.reads);
-        let metrics = BlockMetrics {
-            bottom: appended.bottom,
-        };
+        let metrics = BlockMetrics::flowing_to(appended.bottom);
         if mode == Replay::Measure {
             return metrics;
         }

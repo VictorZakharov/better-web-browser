@@ -60,6 +60,7 @@ impl ComputedStyle {
         // regenerates its items; no retained paint-item indices are patched here.
         // https://www.w3.org/TR/css-text-decor-3/#text-decoration-overflow
         normalized.text_decoration_underline = self.text_decoration_underline;
+        normalized.text_decoration = self.text_decoration;
         self == &normalized
     }
 
@@ -114,10 +115,12 @@ impl ComputedStyle {
             && self.clip_path == other.clip_path
             && self.mask_image == other.mask_image
             && self.mask_layers == other.mask_layers
+            && self.mask_composites == other.mask_composites
+            && self.isolated == other.isolated
             && self.content_visibility_hidden == other.content_visibility_hidden
             && self.pointer_events == other.pointer_events
             && self.perspective_non_none == other.perspective_non_none
-            && self.filter_non_none == other.filter_non_none
+            && self.filter == other.filter
             && self.transform_style_preserve_3d == other.transform_style_preserve_3d
             && self.contain_layout_or_paint == other.contain_layout_or_paint
             && self.will_change_containing_block == other.will_change_containing_block

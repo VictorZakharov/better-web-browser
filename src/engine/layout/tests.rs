@@ -12,6 +12,7 @@ mod flex_columns;
 mod flex_sizing;
 mod flex_text;
 mod general;
+mod grid_intrinsic;
 mod implicit_grid;
 mod masks;
 mod math_functions;

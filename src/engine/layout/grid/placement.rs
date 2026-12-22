@@ -36,10 +36,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> Vec<GridItemPlacement> {
         let column_flow = style.grid_auto_flow.column;
         let mut candidates = Vec::new();
-        for child in self.box_children(node) {
+        for child in self.grid_item_nodes(node) {
             let child_style = self.styles.get(&child);
-            if child.element().is_none()
-                || child_style.display == Display::None
+            if child_style.display == Display::None
                 || matches!(child_style.position, Position::Absolute | Position::Fixed)
             {
                 continue;

@@ -8,6 +8,7 @@ impl Page {
         Self::is_canvas_image_key(key)
             || key.starts_with("inline-svg:")
             || key.starts_with("breeze-css-paint:")
+            || crate::engine::layout::block::filter::is_filtered_image_key(key)
     }
 
     pub(crate) fn take_image_updates(&mut self) -> HashSet<String> {

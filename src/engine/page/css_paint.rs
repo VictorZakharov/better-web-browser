@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 const PREFIX: &str = "breeze-css-paint:";
 const MAX_PAINT_BYTES: usize = 64 * 1024 * 1024;
 mod checkables;
+mod filters;
+pub(super) use filters::Derivation;
 mod gradients;
 mod masks;
 mod shadows;
@@ -36,6 +38,7 @@ impl Page {
                     }
                 })
         };
+        layout.items.iter_mut().for_each(gradients::crop_to_tile);
         let keys: Vec<_> = layout.items.iter().map(key_for).collect();
         let wanted: HashSet<_> = keys.iter().flatten().cloned().collect();
         // Release obsolete dimensions before admitting replacements; viewport changes
@@ -50,6 +53,7 @@ impl Page {
             let (rect, valid) = paint_geometry(item);
             let width = (rect.width * scale).ceil().max(1.0) as u32;
             let height = (rect.height * scale).ceil().max(1.0) as u32;
+            let (width, height) = gradients::sufficient_size(item, width, height);
             let bytes = u64::from(width) * u64::from(height) * 4;
             let accepted = valid
                 && bytes <= MAX_PAINT_BYTES as u64

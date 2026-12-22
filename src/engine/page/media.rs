@@ -35,30 +35,59 @@ pub(super) fn install_initial_decoded_image(
     )
 }
 
+/// Whether an image of `bytes` could be installed, for callers that produce it on demand.
+pub(super) fn admit_decoded_image(
+    images: &HashMap<String, DecodedImage>,
+    key: &str,
+    bytes: usize,
+) -> Result<(), String> {
+    let limit = crate::renderer_budget::current().decoded_image_bytes();
+    admit_with_budget(images, key, bytes, limit)
+}
+
 fn install_with_budget(
     images: &mut HashMap<String, DecodedImage>,
     key: String,
     image: DecodedImage,
     byte_limit: usize,
 ) -> Result<(), String> {
-    if !images.contains_key(&key) && images.len() >= MAX_PRESENTED_IMAGES {
+    admit_with_budget(images, &key, image.bgra.len(), byte_limit)?;
+    images.insert(key, image);
+    Ok(())
+}
+
+/// Gradients, shadows, masks and filtered images that the document derives for its own painting.
+/// They have an allowance of their own, as large as the one for content, so that decoration
+/// never displaces a picture or an animated canvas.
+fn is_generated(key: &str) -> bool {
+    key.starts_with("breeze-css-")
+}
+
+fn admit_with_budget(
+    images: &HashMap<String, DecodedImage>,
+    key: &str,
+    bytes: usize,
+    byte_limit: usize,
+) -> Result<(), String> {
+    if !images.contains_key(key) && images.len() >= MAX_PRESENTED_IMAGES {
         return Err(format!(
             "decoded image count exceeds the {MAX_PRESENTED_IMAGES}-image document limit"
         ));
     }
     let retained_bytes = images
         .iter()
-        .filter(|(existing, _)| *existing != &key)
+        .filter(|(existing, _)| {
+            existing.as_str() != key && is_generated(existing) == is_generated(key)
+        })
         .try_fold(0_usize, |total, (_, image)| {
             total.checked_add(image.bgra.len())
         })
         .ok_or_else(|| "decoded image byte count overflow".to_string())?;
-    if !fits_decoded_image_budget(retained_bytes, image.bgra.len(), byte_limit) {
+    if !fits_decoded_image_budget(retained_bytes, bytes, byte_limit) {
         return Err(format!(
             "decoded images exceed the {byte_limit}-byte document limit"
         ));
     }
-    images.insert(key, image);
     Ok(())
 }
 
@@ -182,6 +211,17 @@ mod tests {
             6 * 1024 * 1024,
             RendererBudget::Graphics.decoded_image_bytes()
         ));
+    }
+
+    #[test]
+    fn decoration_and_content_do_not_displace_each_other() {
+        let mut images = HashMap::from([("photo".to_string(), image(8))]);
+        let generated = "breeze-css-paint:shadow";
+        install_with_budget(&mut images, generated.into(), image(8), 12).unwrap();
+        install_with_budget(&mut images, "canvas".into(), image(4), 12).unwrap();
+        let filtered = "breeze-css-filter:invert=1|photo";
+        assert!(install_with_budget(&mut images, filtered.into(), image(8), 12).is_err());
+        assert!(install_with_budget(&mut images, "late".into(), image(4), 12).is_err());
     }
 
     #[test]

@@ -66,6 +66,10 @@ fn full_rebuild_evicts_unassigned_and_detached_styles_without_a_removal_log() {
         styles.computed_style_for_node(&light).unwrap().color,
         Color::rgb(0, 0, 255)
     );
+    // Script queries for a pseudo-element compute it on demand.
+    styles
+        .computed_style_for_pseudo(&light, PseudoElement::Before)
+        .unwrap();
     assert_eq!(
         styles
             .generated_pseudo(&light, PseudoElement::Before)

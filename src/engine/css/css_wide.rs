@@ -198,9 +198,20 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, property: &s
         "text-overflow" => style.text_overflow = source.text_overflow,
         "-webkit-line-clamp" => style.line_clamp = source.line_clamp,
         "-webkit-box-orient" => style.box_orient = source.box_orient,
-        "text-decoration" | "text-decoration-line" => {
+        "text-decoration" | "-webkit-text-decoration" => {
+            style.text_decoration_underline = source.text_decoration_underline;
+            style.text_decoration = source.text_decoration;
+        }
+        "text-decoration-line" | "-webkit-text-decoration-line" => {
             style.text_decoration_underline = source.text_decoration_underline
         }
+        "text-decoration-style" | "-webkit-text-decoration-style" => {
+            style.text_decoration.style = source.text_decoration.style;
+        }
+        "text-decoration-color" | "-webkit-text-decoration-color" => {
+            style.text_decoration.color = source.text_decoration.color;
+        }
+        "isolation" => style.isolated = source.isolated,
         "width" => style.width = source.width.clone(),
         "height" => style.height = source.height.clone(),
         "min-width" => style.min_width = source.min_width.clone(),
@@ -285,7 +296,7 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, property: &s
         "transform-origin" => style.transform_origin.clone_from(&source.transform_origin),
         "transform-box" => style.transform_box = source.transform_box,
         "perspective" => style.perspective_non_none = source.perspective_non_none,
-        "filter" => style.filter_non_none = source.filter_non_none,
+        "filter" => style.filter = source.filter.clone(),
         "transform-style" => style.transform_style_preserve_3d = source.transform_style_preserve_3d,
         "contain" => style.contain_layout_or_paint = source.contain_layout_or_paint,
         "will-change" => style.will_change_containing_block = source.will_change_containing_block,

@@ -2,14 +2,14 @@
 //! specification-derived glue, not a shader/compiler or a copied color library.
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Operation {
+pub(crate) struct Operation {
     name: Name,
     value: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Name {
     Brightness,
@@ -22,13 +22,68 @@ enum Name {
     HueRotate,
 }
 
-pub(super) enum Step {
+pub(crate) enum Step {
     Transfer { scale: f64, bias: f64, alpha: f64 },
     Matrix([[f64; 3]; 3]),
 }
 
+impl Name {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "brightness" => Self::Brightness,
+            "contrast" => Self::Contrast,
+            "invert" => Self::Invert,
+            "opacity" => Self::Opacity,
+            "grayscale" => Self::Grayscale,
+            "saturate" => Self::Saturate,
+            "sepia" => Self::Sepia,
+            "hue-rotate" => Self::HueRotate,
+            _ => return None,
+        })
+    }
+
+    fn css_text(self) -> &'static str {
+        match self {
+            Self::Brightness => "brightness",
+            Self::Contrast => "contrast",
+            Self::Invert => "invert",
+            Self::Opacity => "opacity",
+            Self::Grayscale => "grayscale",
+            Self::Saturate => "saturate",
+            Self::Sepia => "sepia",
+            Self::HueRotate => "hue-rotate",
+        }
+    }
+}
+
+impl std::fmt::Display for Operation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}={}", self.name.css_text(), self.value)
+    }
+}
+
+impl std::str::FromStr for Operation {
+    type Err = ();
+
+    /// Reads the `name=value` form that `Display` writes.
+    fn from_str(source: &str) -> Result<Self, ()> {
+        let (name, value) = source.split_once('=').ok_or(())?;
+        Ok(Self {
+            name: Name::parse(name).ok_or(())?,
+            value: value.parse().map_err(|_| ())?,
+        })
+    }
+}
+
 impl Operation {
-    pub(super) fn prepare(&self) -> Option<Step> {
+    pub(crate) fn named(name: &str, value: f32) -> Option<Self> {
+        Some(Self {
+            name: Name::parse(name)?,
+            value: f64::from(value),
+        })
+    }
+
+    pub(crate) fn prepare(&self) -> Option<Step> {
         let value = self.value;
         // The CSS admission layer emits finite f32 values. Keep the private
         // transport in that domain too, so matrix arithmetic cannot overflow.
@@ -116,7 +171,7 @@ fn saturation(scale: f64, weights: [f64; 3]) -> [[f64; 3]; 3] {
 }
 
 impl Step {
-    pub(super) fn apply(&self, input: [f64; 4]) -> [f64; 4] {
+    pub(crate) fn apply(&self, input: [f64; 4]) -> [f64; 4] {
         let mut output = input;
         match self {
             Self::Transfer { scale, bias, alpha } => {

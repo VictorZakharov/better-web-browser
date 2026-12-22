@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod rounded_images;
 pub(super) mod shadows;
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {

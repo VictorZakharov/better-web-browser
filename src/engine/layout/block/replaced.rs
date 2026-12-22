@@ -255,12 +255,17 @@ impl BlockImage {
             self.intrinsic_width,
             self.intrinsic_height,
         );
-        output.items.push(DisplayItem::Image {
-            rect: painted,
-            clip,
-            url: self.url,
-            alt: self.alt,
-            tint: self.tint,
-        });
+        super::super::background::rounded_images::push_rounded(
+            &mut output.items,
+            DisplayItem::Image {
+                rect: painted,
+                clip,
+                url: self.url,
+                alt: self.alt,
+                tint: self.tint,
+            },
+            rect,
+            super::super::background::rounded_images::content_radius(style, rect),
+        );
     }
 }

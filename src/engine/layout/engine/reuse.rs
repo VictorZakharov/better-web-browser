@@ -151,6 +151,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     /// The inputs a retained result for `node` must match, or `None` when it cannot be reused.
     pub(super) fn reuse_inputs(&self, node: &NodeRef) -> Option<Inputs> {
         self.page.layout_reuse.borrow().environment?;
+        // An anonymous item's leading text node does not record changes to the rest of its run.
+        node.element()?;
         if !matches!(Node::tree_root(node).data, NodeData::Document) {
             return None;
         }

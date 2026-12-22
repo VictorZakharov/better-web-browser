@@ -248,7 +248,9 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
         | "mask-size"
         | "-webkit-mask-size"
         | "mask-repeat"
-        | "-webkit-mask-repeat" => shorthands::background::valid_mask(&property, &value),
+        | "-webkit-mask-repeat"
+        | "mask-composite"
+        | "-webkit-mask-composite" => shorthands::background::valid_mask(&property, &value),
         "background-position" => {
             shorthands::background::list(&value, parse_background_position).is_some()
         }
@@ -304,9 +306,15 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
         "text-overflow" => TextOverflow::parse(&value).is_some(),
         "-webkit-line-clamp" => LineClamp::parse(&value).is_some(),
         "-webkit-box-orient" => BoxOrient::parse(&value).is_some(),
-        "text-decoration" | "text-decoration-line" => {
-            matches!(value.as_str(), "none" | "underline")
-        }
+        "text-decoration"
+        | "-webkit-text-decoration"
+        | "text-decoration-line"
+        | "-webkit-text-decoration-line"
+        | "text-decoration-style"
+        | "-webkit-text-decoration-style"
+        | "text-decoration-color"
+        | "-webkit-text-decoration-color" => values::text_decoration::valid(&property, &value),
+        "isolation" => matches!(value.as_str(), "auto" | "isolate"),
         "list-style" | "list-style-type" => matches!(value.as_str(), "none" | "disc"),
         "margin" => edge_lengths_supported(&value, parse_length),
         "padding" => edge_lengths_supported(&value, shorthands::padding_length),

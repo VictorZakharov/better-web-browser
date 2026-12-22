@@ -336,6 +336,17 @@ pub(super) struct InFlowPaintRange {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BlockMetrics {
     pub(super) bottom: f32,
+    /// `None` when a retained layout was replayed instead.
+    pub(super) border_box: Option<RectF>,
+}
+
+impl BlockMetrics {
+    pub(super) fn flowing_to(bottom: f32) -> Self {
+        Self {
+            bottom,
+            border_box: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -389,6 +400,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
         }
 
+        if let Some(run) = self.anonymous_run(node) {
+            return run;
+        }
         let mut output = Vec::new();
         for child in self.box_children(node) {
             append(self, child, &mut output);

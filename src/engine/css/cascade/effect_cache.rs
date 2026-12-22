@@ -21,6 +21,7 @@ impl StyleSet {
                 continue;
             }
             self.styles.remove(&node.id());
+            self.animation_candidates.remove(&node.id());
             pending.extend(node.children.borrow().iter().cloned());
             pending.extend(Node::composed_children(&node));
             if let Some(shadow) = node.shadow_root() {

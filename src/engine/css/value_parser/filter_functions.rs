@@ -3,6 +3,8 @@
 //! https://drafts.csswg.org/filter-effects-1/#filter-functions
 use super::*;
 
+pub(crate) mod color;
+
 const MAX_SOURCE: usize = 16_384;
 const MAX_FUNCTIONS: usize = 64;
 

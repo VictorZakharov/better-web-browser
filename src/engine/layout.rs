@@ -1,6 +1,6 @@
 mod aspect_ratio;
 mod background;
-mod block;
+pub(crate) mod block;
 mod clip_path;
 mod controls;
 pub(crate) mod engine;

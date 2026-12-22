@@ -244,7 +244,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 if let Some(item) =
                     self.background_paint_item(style, image, layer, border_rect, radius)
                 {
-                    self.output.items.push(item);
+                    background::rounded_images::push_rounded(
+                        &mut self.output.items,
+                        item,
+                        border_rect,
+                        radius,
+                    );
                 }
             }
         }
@@ -305,6 +310,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             );
             child_x += measured.width;
         }
+        self.wrap_filter(style, item_start);
         self.wrap_mask(style, border_rect, item_start);
         let reference = if style.transform_box.uses_content() {
             border_rect.inset(metrics.border).inset(metrics.padding)

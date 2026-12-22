@@ -229,6 +229,8 @@ pub struct ComputedStyle {
     pub background_image: super::images::BackgroundImages,
     pub mask_image: BackgroundImages,
     pub mask_layers: BackgroundLayers,
+    /// Repeated as needed to cover every mask layer; empty means every layer uses `add`.
+    pub(crate) mask_composites: Vec<mask_composite::MaskComposite>,
     pub background_repeat_x: bool,
     pub background_repeat_y: bool,
     pub background_position_x: Length,
@@ -265,6 +267,7 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub text_decoration_underline: bool,
+    pub(crate) text_decoration: text_decoration::TextDecoration,
     pub text_overflow: TextOverflow,
     pub line_clamp: LineClamp,
     pub box_orient: BoxOrient,
@@ -301,6 +304,8 @@ pub struct ComputedStyle {
     pub zoom: f32,
     pub(crate) effective_zoom: f32,
     pub(crate) clip_path: clip_path::ClipPath,
+    /// `isolation: isolate` establishes a stacking context without any other effect.
+    pub(crate) isolated: bool,
     pub(crate) transform: transform::TransformList,
     pub(crate) translate: transform::individual::IndividualTranslate,
     pub(crate) rotate: transform::individual_linear::IndividualRotate,
@@ -308,7 +313,7 @@ pub struct ComputedStyle {
     pub(crate) transform_origin: transform::origin::TransformOrigin,
     pub(crate) transform_box: transform::origin::TransformBox,
     pub(crate) perspective_non_none: bool,
-    pub(crate) filter_non_none: bool,
+    pub(crate) filter: filter::FilterList,
     pub(crate) transform_style_preserve_3d: bool,
     pub(crate) contain_layout_or_paint: bool,
     pub(crate) will_change_containing_block: bool,
@@ -352,16 +357,19 @@ pub struct ComputedStyle {
 }
 
 mod computed_defaults;
+pub(crate) mod filter;
 pub(crate) mod grid_line;
 pub(crate) mod length_interpolation;
+pub(crate) mod mask_composite;
 pub(crate) mod scrollbars;
+pub(crate) mod text_decoration;
 pub(crate) mod zoom;
 
 impl ComputedStyle {
     pub(crate) fn establishes_fixed_position_containing_block(&self) -> bool {
         self.has_transform()
             || self.perspective_non_none
-            || self.filter_non_none
+            || !self.filter.is_none()
             || self.transform_style_preserve_3d
             || self.contain_layout_or_paint
             || self.will_change_containing_block

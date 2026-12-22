@@ -131,6 +131,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 style.box_sizing,
             )
         };
+        let specified = specified.or_else(|| {
+            let vertical_insets = border.vertical() + padding.vertical();
+            aspect_ratio::automatic_outer_width(style, None, self.viewport, insets, vertical_insets)
+        });
         let intrinsic_width = if specified.is_some() {
             0.0
         } else if matches!(style.display, Display::Flex | Display::InlineFlex) {
@@ -164,7 +168,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
 
 /// Only document white space (not U+00A0) collapses away between flex items; a run of
 /// `&nbsp;` forms an anonymous flex item. https://drafts.csswg.org/css-flexbox-1/#flex-items
-fn has_rendered_text(text: &str) -> bool {
+pub(super) fn has_rendered_text(text: &str) -> bool {
     text.chars()
         .any(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
 }

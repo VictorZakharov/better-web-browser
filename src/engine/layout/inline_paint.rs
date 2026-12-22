@@ -144,13 +144,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                                 };
                             object::image_paint_geometry(style, rect, natural_width, natural_height)
                         });
-                        self.output.items.push(DisplayItem::Image {
-                            rect: painted,
-                            clip,
-                            url: url.clone(),
-                            alt: alt.clone(),
-                            tint: *tint,
+                        let radius = style.as_ref().map_or(0.0, |style| {
+                            background::rounded_images::content_radius(style, rect)
                         });
+                        background::rounded_images::push_rounded(
+                            &mut self.output.items,
+                            DisplayItem::Image {
+                                rect: painted,
+                                clip,
+                                url: url.clone(),
+                                alt: alt.clone(),
+                                tint: *tint,
+                            },
+                            rect,
+                            radius,
+                        );
+                        if let Some(style) = style {
+                            self.wrap_filter(style, item_start);
+                        }
                     }
                 }
                 use crate::engine::affine::Affine2D;

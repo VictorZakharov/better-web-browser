@@ -5,6 +5,11 @@ pub(super) fn property(style: &ComputedStyle, name: &str) -> Option<String> {
     if name == "mask-image" {
         return Some(style.mask_image.css_text());
     }
+    if name == "mask-composite" {
+        let operators = style.mask_composites.iter().map(|value| value.css_text());
+        let text = operators.collect::<Vec<_>>().join(", ");
+        return Some(if text.is_empty() { "add".into() } else { text });
+    }
     if let Some(suffix) = name.strip_prefix("mask-") {
         let mut view = style.clone();
         view.background_layers.clone_from(&style.mask_layers);

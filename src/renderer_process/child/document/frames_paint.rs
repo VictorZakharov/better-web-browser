@@ -131,6 +131,7 @@ fn compose_items(
         let mut layout =
             layout_page_with_style_viewport(&page, rect.width, rect.height, rect.width, text);
         page.prepare_css_images(&mut layout);
+        page.prepare_filtered_images(&layout);
         (snapshot.publish_geometry)(&layout, rect);
         let mut children = Vec::new();
         let mut child_boundaries = Vec::new();

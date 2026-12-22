@@ -15,6 +15,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             return;
         }
         let effect_context = style.opacity < 1.0
+            || style.isolated
+            || !style.filter.is_none()
             || style.has_transform()
             || !style.clip_path.clone().is_none()
             || !style.mask_image.0.is_empty();
@@ -215,14 +217,10 @@ fn parse(arena: &mut Arena, items: &mut std::vec::IntoIter<DisplayItem>) -> Vec<
                     chunks.push(child);
                 }
             }
-            DisplayItem::BeginCssMask { bounds, layers } => {
+            item @ DisplayItem::BeginCssMask { bounds, .. } => {
                 let children = parse(arena, items);
                 let mut content = order_context(arena, children);
-                arena.wrap(
-                    &mut content,
-                    DisplayItem::BeginCssMask { bounds, layers },
-                    DisplayItem::EndMask { bounds },
-                );
+                arena.wrap(&mut content, item, DisplayItem::EndMask { bounds });
                 chunks.push(Chunk::new(Phase::Content, content));
             }
             DisplayItem::BeginOpacity { bounds, opacity } => {

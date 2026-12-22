@@ -41,6 +41,11 @@ impl StyleSet {
                 !matches!(parent.display, Display::Contents | Display::None)
                     && parent.text_decoration_underline
             });
+            if style.text_decoration_underline {
+                style.text_decoration = parent
+                    .map(|parent| parent.text_decoration)
+                    .unwrap_or_default();
+            }
         }
         style.root_font_size = root_font_size_for(&self.styles, node, parent);
         user_agent::apply_user_agent_defaults(node, &mut style, parent);

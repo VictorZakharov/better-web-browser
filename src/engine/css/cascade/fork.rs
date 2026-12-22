@@ -53,6 +53,8 @@ impl StyleSet {
             deferred_fullscreen_roots: self.deferred_fullscreen_roots.clone(),
             document_base_url: self.document_base_url.clone(),
             visited_link_colors: self.visited_link_colors,
+            detached_styles: self.detached_styles.clone(),
+            animation_candidates: Default::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
             resolution_dppx: self.resolution_dppx,

@@ -4,7 +4,7 @@
 //! https://www.w3.org/TR/SVG2/coords.html#SVGViewport
 use super::*;
 use crate::engine::dom::NodeId;
-use crate::engine::layout::{DisplayItem, LayoutOutput};
+use crate::engine::layout::{DisplayItem, LayoutOutput, block::filter::ImageFilter};
 use std::collections::HashMap;
 use std::sync::Arc;
 mod raster;
@@ -156,15 +156,21 @@ impl Requests {
     fn collect(&mut self, items: &[DisplayItem], density: f32) {
         for item in items {
             match item {
-                DisplayItem::Image { rect, url, .. }
-                    if url.starts_with("inline-svg:") && rect.width > 0. && rect.height > 0. =>
-                {
+                DisplayItem::Image { rect, url, .. } => {
+                    // A filtered image is derived from the raster its source is painted at.
+                    let (mut rect, mut url) = (*rect, url.as_str());
+                    while let Some((filter, source)) = ImageFilter::parse(url) {
+                        (rect, url) = (filter.source_rect(rect), source);
+                    }
+                    if !url.starts_with("inline-svg:") || rect.width <= 0. || rect.height <= 0. {
+                        continue;
+                    }
                     let request = Request::new(rect.width, rect.height, density);
                     if let Some(&index) = self.indices.get(url) {
                         self.ordered[index].1 = request;
                     } else if self.ordered.len() < MAX_INLINE_SVGS {
-                        self.indices.insert(url.clone(), self.ordered.len());
-                        self.ordered.push((url.clone(), request));
+                        self.indices.insert(url.to_owned(), self.ordered.len());
+                        self.ordered.push((url.to_owned(), request));
                     }
                 }
                 DisplayItem::BeginCssMask { layers, .. } => self.collect(layers, density),

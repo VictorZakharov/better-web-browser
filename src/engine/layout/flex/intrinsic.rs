@@ -73,6 +73,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         node: &NodeRef,
         percentage_basis: Option<f32>,
     ) -> f32 {
+        if node.element().is_some() && self.styles.get(node).display == Display::Grid {
+            return self.intrinsic_content_widths(node, percentage_basis).1;
+        }
         if let Some((width, reads)) = self
             .intrinsic_widths
             .max_content(node.id(), percentage_basis)
@@ -85,7 +88,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut widest = 0.0_f32;
         let mut inline_atoms = Vec::new();
         let mut pending_space = None;
-        for child in self.box_children(node) {
+        let children = self
+            .anonymous_run(node)
+            .unwrap_or_else(|| self.box_children(node));
+        for child in children {
             let child_style = self.styles.get(&child).clone();
             if child.element().is_some()
                 && is_block_level(child_style.display)
@@ -241,7 +247,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             style.box_sizing,
         )
         .unwrap_or(0.0);
-        let mut contribution = intrinsic.max(preferred);
+        let ratio_width = aspect_ratio::automatic_outer_width(
+            style,
+            None,
+            self.viewport,
+            insets,
+            border.vertical() + padding.vertical(),
+        );
+        let mut contribution = ratio_width.unwrap_or_else(|| intrinsic.max(preferred));
         if let Some(minimum) = resolve_outer_size(
             style.min_width.clone(),
             available_width,

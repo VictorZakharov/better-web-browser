@@ -268,7 +268,9 @@ pub(super) fn apply_declaration(
             style.perspective_non_none = value != "none" && parse_length(value).is_some();
         }
         "filter" => {
-            style.filter_non_none = value != "none" && value.contains('(') && value.ends_with(')');
+            if let Some(filter) = super::values::filter::FilterList::parse(value) {
+                style.filter = filter;
+            }
         }
         "transform-style" => style.transform_style_preserve_3d = value == "preserve-3d",
         "contain" => {
