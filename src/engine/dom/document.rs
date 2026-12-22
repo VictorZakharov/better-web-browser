@@ -6,7 +6,7 @@ use crate::limits::{MAX_DOM_NODES, MAX_HTML_INPUT_BYTES, bounded_utf8_prefix};
 use html5ever::interface::tree_builder::QuirksMode;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 #[path = "declarative_shadow.rs"]
 mod declarative_shadow;
@@ -41,7 +41,12 @@ pub struct Dom {
     /// Set by a parser insertion that may exceed the depth budget, so that the parser walks the
     /// tree to enforce it (`HtmlParser::enforce_limits`) only after such an insertion.
     pub(super) parser_depth_check: Cell<bool>,
+    /// Nodes `find_node` returned before. Layout and paint resolve the same scrollports, canvases
+    /// and fixed boxes on every frame.
+    pub(super) resolved_nodes: RefCell<NodeMap<NodeId, Weak<Node>>>,
 }
+
+const MAX_RESOLVED_NODES: usize = 1024;
 
 impl Default for Dom {
     fn default() -> Self {
@@ -66,6 +71,7 @@ impl Dom {
             parser_elements: Default::default(),
             parser_csp_meta: Default::default(),
             parser_depth_check: Cell::new(false),
+            resolved_nodes: RefCell::default(),
         }
     }
 
@@ -84,6 +90,7 @@ impl Dom {
             parser_elements: Default::default(),
             parser_csp_meta: Default::default(),
             parser_depth_check: Cell::new(false),
+            resolved_nodes: RefCell::default(),
         }
     }
 }
@@ -164,6 +171,34 @@ impl Dom {
     /// Resolves an identifier only while its node remains in this document tree.
     /// Detached nodes retain their identity but are deliberately absent until reinserted.
     pub fn find_node(&self, wanted: NodeId) -> Option<NodeRef> {
+        let known = self.resolved_nodes.borrow().get(&wanted).cloned();
+        if let Some(node) = known.and_then(|node| node.upgrade())
+            && self.contains(&node)
+        {
+            return Some(node);
+        }
+        let found = self.search_node(wanted);
+        let mut resolved = self.resolved_nodes.borrow_mut();
+        if let Some(node) = &found {
+            if resolved.len() >= MAX_RESOLVED_NODES {
+                resolved.clear();
+            }
+            resolved.insert(wanted, Rc::downgrade(node));
+        }
+        found
+    }
+
+    /// Whether `node` is in this document's tree or in a shadow tree of it. Template contents
+    /// have no link to their template, so they answer false.
+    fn contains(&self, node: &NodeRef) -> bool {
+        let mut current = node.clone();
+        while let Some(parent) = current.parent().or_else(|| current.shadow_host()) {
+            current = parent;
+        }
+        Rc::ptr_eq(&current, &self.document)
+    }
+
+    fn search_node(&self, wanted: NodeId) -> Option<NodeRef> {
         let mut found = None;
         self.walk_until(|node| {
             let hit = node.id() == wanted;

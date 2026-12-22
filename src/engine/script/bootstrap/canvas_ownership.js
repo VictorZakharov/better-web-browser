@@ -2,7 +2,9 @@
     // must not call an author's shadowed width/height/getAttribute accessors.
     const canvasOwnerWeakGet = Function.call.bind(WeakMap.prototype.get);
     const canvasOwnerWeakSet = Function.call.bind(WeakMap.prototype.set);
+    const canvasOwnerWeakDelete = Function.call.bind(WeakMap.prototype.delete);
     const offscreenCanvasDimensions = new WeakMap();
+    const ownedCanvasDimensions = new WeakMap();
     const canvasNativeElement = (canvas, localName) => {
         if (typeof nativeNodeMetadata === 'undefined') return false;
         const metadata = canvasOwnerWeakGet(nativeNodeMetadata, canvas);
@@ -27,7 +29,13 @@
     const canvasOwnedDimensions = canvas => {
         const dimensions = canvasOwnerWeakGet(offscreenCanvasDimensions, canvas);
         if (dimensions) return dimensions.detached ? [0, 0] : [dimensions.width, dimensions.height];
-        return [canvasDimension(canvas, 'width', 300), canvasDimension(canvas, 'height', 150)];
+        // Every drawing call asks. Attribute changes drop the entry in `canvasAttributeChanged`.
+        let owned = canvasOwnerWeakGet(ownedCanvasDimensions, canvas);
+        if (!owned) {
+            owned = [canvasDimension(canvas, 'width', 300), canvasDimension(canvas, 'height', 150)];
+            canvasOwnerWeakSet(ownedCanvasDimensions, canvas, owned);
+        }
+        return [owned[0], owned[1]];
     };
     const canvasSetAttributeNS = typeof Element === 'undefined' ? null :
         Function.call.bind(Element.prototype.setAttributeNS);
@@ -48,6 +56,7 @@
         canvasAttributeChanged = (canvas, namespace, name) => {
             if (namespace !== null || (name !== 'width' && name !== 'height') ||
                 !canvasNativeElement(canvas, 'canvas')) return;
+            canvasOwnerWeakDelete(ownedCanvasDimensions, canvas);
             const state = canvasOwnerWeakGet(canvasStates, canvas);
             if (!state || state.mode === 'placeholder') return;
             // Bitmaprenderer retains a transferred output bitmap until replaced;

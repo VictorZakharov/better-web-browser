@@ -55,4 +55,10 @@ fn invalidation_evidence_and_nonpixel_state_reject_the_shortcut() {
         alter(&mut outcome);
         assert!(!outcome.is_surface_repaint(), "{outcome:?}");
     }
+    let mut detached = pixels();
+    detached.mutation_count = 2;
+    detached.unrendered_mutation_count = 2;
+    assert!(detached.is_surface_repaint());
+    detached.mutation_count = 3;
+    assert!(!detached.is_surface_repaint());
 }

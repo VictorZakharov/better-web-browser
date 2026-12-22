@@ -233,6 +233,47 @@ fn named_node_map_is_live_and_preserves_attribute_identity() {
 }
 
 #[test]
+fn attribute_lists_stay_live_across_changes_and_moves() {
+    let (dom, outcome) = execute_html(
+        r#"<body><div id="target" a="1"></div><script>
+            const check = (condition, message) => { if (!condition) throw new Error(message); };
+            const element = document.getElementById('target');
+            const names = () => Array.from(element.attributes, attribute => attribute.name).join();
+            check(names() === 'id,a', 'initial list');
+            element.setAttribute('b', '2');
+            check(names() === 'id,a,b', 'added attribute');
+            element.id = 'renamed';
+            check(element.attributes.id.value === 'renamed', 'reflected attribute');
+            element.classList.add('c');
+            check(names() === 'id,a,b,class', 'token list attribute');
+            // Versions are counted per tree, so a detached tree starts over.
+            const other = document.createElement('section');
+            other.append(element);
+            element.removeAttribute('a');
+            check(names() === 'id,b,class', 'removed while detached');
+            document.body.append(element);
+            element.toggleAttribute('hidden');
+            check(names() === 'id,b,class,hidden', 'changed after the move back');
+            const template = document.createElement('template');
+            template.innerHTML = '<p x="1"></p>';
+            const inert = template.content.firstChild;
+            check(!inert.isConnected && !template.content.isConnected, 'template content');
+            const parsed = new DOMParser().parseFromString('<p>', 'text/html');
+            check(parsed.isConnected && parsed.body.firstChild.isConnected, 'other document');
+            const root = document.body.attachShadow ? element.attachShadow({ mode: 'open' }) : null;
+            root.innerHTML = '<i></i>';
+            check(root.firstChild.isConnected, 'shadow tree');
+            element.remove();
+            check(!root.firstChild.isConnected && !element.isConnected, 'detached shadow host');
+            document.body.setAttribute('data-result', 'pass');
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let body = dom.elements_named("body").next().unwrap();
+    assert_eq!(body.attr("data-result").as_deref(), Some("pass"));
+}
+
+#[test]
 fn attribute_node_mutation_methods_follow_dom_ownership_rules() {
     let (dom, outcome) = execute_html(
         r#"<body><div id="first"></div><div id="second"></div><script>

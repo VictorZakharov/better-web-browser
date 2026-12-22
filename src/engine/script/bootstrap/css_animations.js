@@ -5,6 +5,7 @@
     const cssAnimationTargets = new Map();
     let cssAnimationRevision = -1;
     let cssAnimationSyncing = false;
+    let cssAnimationSnapshotApplied = false;
     const cssAnimationEventQueue = [];
     let cssAnimationEventFrame = null;
 
@@ -129,8 +130,11 @@
         if (cssAnimationSyncing || cssAnimationRevision === host('cssAnimationRevision')) return;
         cssAnimationSyncing = true;
         try {
+            const snapshot = host('cssAnimationSnapshot', cssAnimationSnapshotApplied);
+            // An interrupted update must see the whole snapshot again.
+            cssAnimationSnapshotApplied = false;
             const seen = new Set();
-            for (const [id, inputs] of host('cssAnimationSnapshot')) {
+            for (const [id, inputs] of snapshot ?? []) {
                 const target = wrap(id);
                 seen.add(target);
                 const old = (cssAnimationTargets.get(target) ?? []).slice();
@@ -154,10 +158,11 @@
                 applyAnimationStyles(target);
             }
             for (const [target, animations] of cssAnimationTargets)
-                if (!seen.has(target)) {
+                if (snapshot !== null && !seen.has(target)) {
                     for (const animation of animations) cancelCssAnimation(animation);
                     cssAnimationTargets.delete(target);
                 }
+            cssAnimationSnapshotApplied = true;
             // Authored changes can alter implicit endpoints even when animation settings match.
             for (const [target, animations] of cssAnimationTargets) {
                 for (const animation of animations) {

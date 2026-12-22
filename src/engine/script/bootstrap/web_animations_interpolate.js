@@ -19,11 +19,12 @@
         }
         return cubicAnimationValue(y1, y2, 0, (low + high) / 2);
     };
+    const animationEasingBuiltins = {
+        __proto__: null,
+        ease: [0.25, 0.1, 0.25, 1], 'ease-in': [0.42, 0, 1, 1],
+        'ease-out': [0, 0, 0.58, 1], 'ease-in-out': [0.42, 0, 0.58, 1]
+    };
     const animationEasingProgress = (name, progress) => {
-        const builtins = {
-            ease: [0.25, 0.1, 0.25, 1], 'ease-in': [0.42, 0, 1, 1],
-            'ease-out': [0, 0, 0.58, 1], 'ease-in-out': [0.42, 0, 0.58, 1]
-        };
         if (name === 'linear') return progress;
         if (name.startsWith('linear(')) {
             const points = parseLinearAnimationEasing(name);
@@ -45,7 +46,8 @@
             if (a.x === b.x) return progress < a.x ? a.y : b.y;
             return a.y + (b.y - a.y) * (progress - a.x) / (b.x - a.x);
         }
-        if (builtins[name]) return cubicAnimationEasing(...builtins[name], progress);
+        if (animationEasingBuiltins[name])
+            return cubicAnimationEasing(...animationEasingBuiltins[name], progress);
         if (name === 'step-start') return 1;
         if (name === 'step-end') return Math.floor(progress);
         if (name.startsWith('cubic-bezier(')) {
@@ -156,19 +158,30 @@
         }
         return values;
     };
+    // A keyframe list is replaced, never edited, so it is split into one track per property
+    // once. An end the keyframes leave open takes the underlying value when sampled.
+    const animationTracks = new WeakMap();
+    const tracksForFrames = keyframes => {
+        let tracks = animationTracks.get(keyframes);
+        if (tracks) return tracks;
+        tracks = new Map();
+        for (const frame of keyframes) for (const [property, value] of frame.values) {
+            let track = tracks.get(property);
+            if (!track) tracks.set(property, track = []);
+            track.push({ offset: frame.computedOffset, value, easing: frame.easing });
+        }
+        for (const track of tracks.values()) {
+            if (track[0].offset > 0) track.unshift({ offset: 0, underlying: true, easing: 'linear' });
+            if (track.at(-1).offset < 1) track.push({ offset: 1, underlying: true, easing: 'linear' });
+        }
+        animationTracks.set(keyframes, tracks);
+        return tracks;
+    };
     const sampleAnimationValues = (effect, progress, underlying) => {
         const values = new Map();
         if (progress === null || !effect?.target) return values;
-        const properties = new Set(effect.__frames.flatMap(frame => [...frame.values.keys()]));
-        for (const property of properties) {
-            const frames = effect.__frames.filter(frame => frame.values.has(property))
-                .map(frame => ({ offset: frame.computedOffset, value: frame.values.get(property),
-                    easing: frame.easing }));
-            if (!frames.length) continue;
-            if (frames[0].offset > 0) frames.unshift({ offset: 0,
-                value: underlying.get(property) ?? '', easing: 'linear' });
-            if (frames.at(-1).offset < 1) frames.push({ offset: 1,
-                value: underlying.get(property) ?? '', easing: 'linear' });
+        for (const [property, frames] of tracksForFrames(effect.__frames)) {
+            const valueOf = frame => frame.underlying ? underlying.get(property) ?? '' : frame.value;
             let start = frames[0], end = frames[1] ?? frames[0];
             for (let index = 1; index < frames.length; index++) {
                 if (progress <= frames[index].offset) {
@@ -181,7 +194,7 @@
             const segment = end.offset === start.offset ? 1 :
                 (progress - start.offset) / (end.offset - start.offset);
             const eased = animationEasingProgress(start.easing, segment);
-            values.set(property, interpolateAnimationValue(property, start.value, end.value, eased));
+            values.set(property, interpolateAnimationValue(property, valueOf(start), valueOf(end), eased));
         }
         return values;
     };

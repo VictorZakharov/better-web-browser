@@ -21,7 +21,8 @@
         }
         const bits = new canvasPrivateByteArray(canvasPrivateMath.ceil(state.width * state.height / 8));
         const edges = pathEdges(path);
-        const work = canvasPrivateMath.max(0, right - left) * canvasPrivateMath.max(0, bottom - top) * edges.length;
+        // Each scanline tests every edge once, then walks its pixels.
+        const work = canvasPrivateMath.max(0, bottom - top) * (edges.length + canvasPrivateMath.max(0, right - left));
         if (work > 50000000)
             throw new DOMException('Canvas clip exceeds the raster budget', 'NotSupportedError');
         for (let y = top; y < bottom; y++) {

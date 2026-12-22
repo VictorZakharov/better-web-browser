@@ -22,7 +22,10 @@
         return resolve();
     };
     const collectionIndex = property => {
-        if (typeof property !== 'string' || !/^(0|[1-9][0-9]*)$/.test(property)) return null;
+        if (typeof property !== 'string') return null;
+        // Nearly every lookup is a method or attribute name, which no index starts like.
+        const first = property.charCodeAt(0);
+        if (!(first >= 48 && first <= 57) || !/^(0|[1-9][0-9]*)$/.test(property)) return null;
         const index = Number(property);
         return Number.isInteger(index) && index < 4294967295 ? index : null;
     };

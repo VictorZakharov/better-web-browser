@@ -136,6 +136,19 @@ impl HostState {
         self.computed_styles = Some((version, styles));
         values
     }
+    /// The snapshot, or null when it equals the last one the caller applied. Pages that write to
+    /// their document every frame then exchange no keyframes.
+    pub(in crate::engine::script) fn changed_css_animation_snapshot(
+        &mut self,
+        applied: bool,
+    ) -> JsValue {
+        let snapshot = self.css_animation_snapshot();
+        if applied && self.delivered_animation_snapshot.as_ref() == Some(&snapshot) {
+            return JsValue::null();
+        }
+        self.delivered_animation_snapshot = Some(snapshot.clone());
+        snapshot
+    }
     pub(in crate::engine::script) fn css_animation_snapshot(&mut self) -> JsValue {
         let (version, mut styles) = self.take_computed_styles();
         let mut output = Vec::new();
@@ -145,8 +158,13 @@ impl HostState {
             self.computed_styles = Some((version, styles));
             return JsValue::Array(output);
         }
+        let mut elements = 0;
         for node in Node::composed_descendants(&self.document).take(100_000) {
-            if node.element().is_none() || !styles.may_have_css_animation(&node) {
+            if node.element().is_none() {
+                continue;
+            }
+            elements += 1;
+            if !styles.is_animation_candidate(&node) {
                 continue;
             }
             let Some(settings) = styles
@@ -227,6 +245,7 @@ impl HostState {
                 break;
             }
         }
+        styles.trim_animation_candidates(elements);
         self.computed_styles = Some((version, styles));
         JsValue::Array(output)
     }

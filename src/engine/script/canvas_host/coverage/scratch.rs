@@ -1,6 +1,6 @@
 //! One bounded per-renderer scratch allocation. This is not a result cache:
 //! every checkout clears the prior paint's conservative support before reuse.
-use resvg::tiny_skia::Mask;
+use resvg::tiny_skia::{IntSize, Mask};
 use std::cell::RefCell;
 
 const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
@@ -18,18 +18,23 @@ pub(super) fn take(width: u32, height: u32) -> Option<Mask> {
     // Release the cell borrow before rendering. Nested use can allocate its own
     // surface without borrowing or overwriting the active rasterizer's mask.
     let reusable = SCRATCH.with(|slot| slot.borrow_mut().take());
-    if let Some(Surface { mut mask, dirty }) = reusable
-        && mask.width() == width
-        && mask.height() == height
-    {
-        let [left, top, columns, rows] = dirty;
-        for row in top..top + rows {
-            let start = row as usize * width as usize + left as usize;
-            mask.data_mut()[start..start + columns as usize].fill(0);
-        }
+    let Some(Surface { mut mask, dirty }) = reusable else {
+        return Mask::new(width, height);
+    };
+    let stride = mask.width() as usize;
+    let [left, top, columns, rows] = dirty;
+    for row in top..top + rows {
+        let start = row as usize * stride + left as usize;
+        mask.data_mut()[start..start + columns as usize].fill(0);
+    }
+    if mask.width() == width && mask.height() == height {
         return Some(mask);
     }
-    Mask::new(width, height)
+    // Every sample is zero again, so another shape can use the same storage.
+    let size = IntSize::from_wh(width, height)?;
+    let mut samples = mask.take();
+    samples.resize((width as usize).checked_mul(height as usize)?, 0);
+    Mask::from_vec(samples, size)
 }
 
 #[cfg(test)]

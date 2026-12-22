@@ -5,6 +5,7 @@
     // https://w3c.github.io/IndexedDB/#key-construct
     const idbHost = (...args) => __hostCall(...args);
     const idbTrusted = globalThis.__markTrustedEvent;
+    const idbLater = globalThis.setTimeout.bind(globalThis);
     const pendingDatabaseRequests = new Map();
     let nextDatabaseTransactionId = 1;
     const idbInvalidKey = () => { throw new DOMException('Invalid IndexedDB key', 'DataError'); };
@@ -50,7 +51,15 @@
         return Math.sign(a.length - b.length);
     };
     const idbSend = (request, command, callback) => {
-        const id = Number(idbHost('databaseRequest', JSON.stringify(command)));
+        let id;
+        try { id = Number(idbHost('databaseRequest', JSON.stringify(command))); }
+        catch (error) {
+            // A command too large for the browser fails its request and its
+            // transaction, like any write that exceeds the storage quota.
+            idbLater(() => callback({ kind: 'error', name: 'QuotaExceededError',
+                message: error instanceof RangeError ? error.message : 'Storage request failed' }), 0);
+            return 0;
+        }
         pendingDatabaseRequests.set(id, { request, callback });
         return id;
     };

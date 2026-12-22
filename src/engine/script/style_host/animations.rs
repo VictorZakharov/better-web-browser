@@ -9,7 +9,8 @@ pub(super) fn call(
 ) -> JsResult<Option<JsValue>> {
     Ok(Some(match operation {
         "cssAnimationRevision" => JsValue::from(state.css_animation_revision as f64),
-        "cssAnimationSnapshot" => state.css_animation_snapshot(),
+        "cssAnimationSnapshot" => state
+            .changed_css_animation_snapshot(matches!(args.get(1), Some(JsValue::Boolean(true)))),
         "cssAnimationRendered" => {
             let rendered = state
                 .node(argument_id(args, 1))

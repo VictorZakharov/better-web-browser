@@ -4,8 +4,10 @@ use super::*;
 
 mod animations;
 mod effects;
+mod incremental;
 pub(super) mod inline_transitions;
 mod viewport;
+pub(super) use incremental::ScriptStyleChanges;
 
 #[cfg(test)]
 mod source_order;
@@ -226,15 +228,12 @@ impl HostState {
 
     fn take_computed_styles(&mut self) -> (u64, StyleSet) {
         self.sync_embedded_viewport();
+        self.apply_script_style_changes();
         let version = self.document.document_mutation_version();
         let previous_rules = self.previous_rules.take();
         let styles = match self.computed_styles.take() {
-            Some((cached_version, styles)) if cached_version == version => styles,
-            Some((_, mut styles)) => {
-                styles.clear_computed_styles();
-                styles
-            }
-            _ => self.document_style_set(),
+            Some((_, styles)) => styles,
+            None => self.document_style_set(),
         };
         drop(previous_rules);
         (version, styles)
@@ -242,14 +241,11 @@ impl HostState {
 
     pub(super) fn take_offset_parent_styles(&mut self) -> (u64, StyleSet) {
         self.sync_embedded_viewport();
+        self.apply_script_style_changes();
         let version = self.document.document_mutation_version();
         let styles = match self.offset_parent_styles.take() {
-            Some((cached_version, styles)) if cached_version == version => styles,
-            Some((_, mut styles)) => {
-                styles.clear_computed_styles();
-                styles
-            }
-            _ => self.document_style_set(),
+            Some((_, styles)) => styles,
+            None => self.document_style_set(),
         };
         (version, styles)
     }

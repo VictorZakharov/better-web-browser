@@ -17,6 +17,16 @@
             canvasRectangleHost('canvasPaintRectangle',request,region,drawing.clipBits || null,
                 state.width,state.height,left,top));
     };
+    // Gradients and patterns have a native painter for path coverage only. A
+    // rectangle is a four-point path to it, instead of a scripted pixel loop.
+    const canvasPaintShadedRectangle = (context,state,polygon,style,left,top,right,bottom) => {
+        if (!(left<right && top<bottom) || !canvasIsGradient(style) && !canvasIsPattern(style)) return false;
+        const path = {subpaths:[{points:polygon,closed:true}],pointCount:4,current:0};
+        const request = canvasPrivateWireStringify({width:right-left,height:bottom-top,left,top,
+            rule:'nonzero',parts:[]});
+        return canvasPaintNativePath(context,state,'fill',request,style,left,top,right,bottom,
+            canvasPackGeometry(path));
+    };
     const canvasClipPolygonAxis = (points, axis, boundary, greater) => {
         const output = [];
         if (!points.length) return output;
@@ -94,6 +104,7 @@
         if (aligned && [minX, maxX, minY, maxY].every(Number.isInteger) && style &&
             canvasPaintSolidMask(context, state, null, style, left, top, right, bottom)) return;
         if (canvasPaintNativeRectangle(context,state,rect,style,left,top,right,bottom)) return;
+        if (style && canvasPaintShadedRectangle(context,state,polygon,style,left,top,right,bottom)) return;
         for (let row = top; row < bottom; row++) for (let column = left; column < right; column++) {
             if (!canvasClipAllows(context, column, row, state.width)) continue;
             if (!style) {

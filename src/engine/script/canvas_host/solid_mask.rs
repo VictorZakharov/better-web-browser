@@ -191,6 +191,54 @@ pub(super) fn composite_coverage_in_place(
     Some(())
 }
 
+/// The same equation applied inside a larger bitmap: `coverage` describes the
+/// region whose top left corner is at `left`, `top`, and nothing outside it changes.
+pub(super) fn composite_coverage_in_bitmap(
+    mask: &super::coverage_storage::Coverage,
+    bitmap: &mut [u8],
+    [bitmap_width, left, top, width]: [usize; 4],
+    color: [f64; 4],
+    opacity: f64,
+    clip: Option<&super::raster_clip::Clip<'_>>,
+) -> Option<()> {
+    validate(None, bitmap, color, opacity)?;
+    if width == 0
+        || !mask.len().is_multiple_of(width)
+        || left.checked_add(width)? > bitmap_width
+        || top
+            .checked_add(mask.len() / width)?
+            .checked_mul(bitmap_width)?
+            > bitmap.len() / 4
+    {
+        return None;
+    }
+    // The table has 256 entries, so a thin stroke is cheaper without it.
+    let paint = (mask.samples() >= 512).then(|| prepared::Paint::shared(color, opacity, true));
+    mask.runs(|start, coverage| {
+        // A covered run can continue on the next row of its region.
+        let (mut start, mut coverage) = (start, coverage);
+        while !coverage.is_empty() {
+            let column = start % width;
+            let length = coverage.len().min(width - column);
+            let offset = ((top + start / width) * bitmap_width + left + column) * 4;
+            let row = &mut bitmap[offset..offset + length * 4];
+            for (index, (pixel, &coverage)) in row.chunks_exact_mut(4).zip(coverage).enumerate() {
+                if coverage == 0 || clip.is_some_and(|clip| !clip.allows(start + index)) {
+                    continue;
+                }
+                if let Some(paint) = &paint {
+                    paint.apply(pixel, coverage);
+                } else {
+                    source_over(pixel, color, opacity * (f64::from(coverage) / 255.0));
+                }
+            }
+            start += length;
+            coverage = &coverage[length..];
+        }
+    });
+    Some(())
+}
+
 #[cfg(test)]
 #[path = "solid_mask/sparse_tests.rs"]
 mod sparse_tests;

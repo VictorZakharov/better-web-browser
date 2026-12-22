@@ -2,8 +2,21 @@
     // `none` with identity operations. Simple translations stay in this fast
     // path; the native parser handles the complete admitted 2D transform list.
     // https://www.w3.org/TR/css-transforms-1/#interpolation-of-transforms
+    // An animation samples the same endpoints every frame. The results are only read.
+    const MAX_PARSED_ANIMATION_TRANSFORMS = 256;
+    const parsedAnimationTransforms = new Map();
     const parseAnimationTransform = source => {
-        const text = String(source).trim();
+        source = String(source);
+        let functions = parsedAnimationTransforms.get(source);
+        if (functions === undefined) {
+            functions = parseAnimationTransformText(source.trim());
+            if (parsedAnimationTransforms.size >= MAX_PARSED_ANIMATION_TRANSFORMS)
+                parsedAnimationTransforms.clear();
+            parsedAnimationTransforms.set(source, functions);
+        }
+        return functions;
+    };
+    const parseAnimationTransformText = text => {
         if (text.toLowerCase() === 'none') return [];
         const functions = [];
         const expression = /(translatex|translatey|translate|matrix)\(\s*([^()]*)\s*\)/ig;

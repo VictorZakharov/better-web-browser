@@ -9,11 +9,11 @@
     const animationNow = () => performance.now();
     const animationEndTime = timing => Math.max(0,
         timing.delay + animationActiveDuration(timing) + timing.endDelay);
-    const applyAnimationStyles = target => {
+    const applyAnimationStyles = (target, animations = documentAnimations) => {
         if (!target) return;
         if (animationSamplingTargets !== null) { animationSamplingTargets.add(target); return; }
         const declarations = new Map();
-        const ordered = [...documentAnimations].filter(animation => animation.effect?.target === target)
+        const ordered = [...animations].filter(animation => animation.effect?.target === target)
             .sort(compareAnimationOrder);
         for (const animation of ordered) {
             if (animation.effect?.target !== target || animation.replaceState === 'removed') continue;
@@ -75,7 +75,16 @@
                 targets = animationSamplingTargets;
                 animationSamplingTargets = null;
             }
-            for (const target of targets) applyAnimationStyles(target);
+            // Group once: filtering every animation for every target is quadratic.
+            const byTarget = new Map();
+            for (const animation of documentAnimations) {
+                const target = animation.effect?.target;
+                if (!targets.has(target)) continue;
+                const group = byTarget.get(target);
+                if (group) group.push(animation);
+                else byTarget.set(target, [animation]);
+            }
+            for (const target of targets) applyAnimationStyles(target, byTarget.get(target) ?? []);
             scheduleAnimationTick();
         });
     };

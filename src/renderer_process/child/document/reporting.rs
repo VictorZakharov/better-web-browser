@@ -34,6 +34,9 @@ pub(super) fn merge_outcome(
         .merge_conservatively(source.invalidation, document_root);
     target.executed = target.executed.saturating_add(source.executed);
     target.mutation_count = target.mutation_count.saturating_add(source.mutation_count);
+    target.unrendered_mutation_count = target
+        .unrendered_mutation_count
+        .saturating_add(source.unrendered_mutation_count);
     target.errors.append(&mut source.errors);
     target.console.append(&mut source.console);
     target.diagnostics.append(&mut source.diagnostics);

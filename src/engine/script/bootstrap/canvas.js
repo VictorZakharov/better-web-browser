@@ -36,11 +36,24 @@
         return value <= 2147483647 ? value : fallback;
     };
 
+    // A colour string always means the same colour, and drawings repeat a few.
+    const normalizedColors = new Map();
+    const normalizedColorGet = Function.call.bind(Map.prototype.get);
+    const normalizedColorSet = Function.call.bind(Map.prototype.set);
+    const normalizedColorClear = Function.call.bind(Map.prototype.clear);
+    let normalizedColorCount = 0;
     const normalizedColor = value => {
-        const result = host('normalizeCssColor', `${value}`);
+        const source = `${value}`, known = normalizedColorGet(normalizedColors, source);
+        if (known) return known;
+        const result = host('normalizeCssColor', source);
         if (!result) return null;
         const [serialized, red, green, blue, alpha] = result.split('\u001f');
-        return { serialized, channels: [Number(red), Number(green), Number(blue), Number(alpha)] };
+        const color = { serialized, channels: [Number(red), Number(green), Number(blue), Number(alpha)] };
+        if (source.length <= 64) {
+            if (++normalizedColorCount > 256) { normalizedColorClear(normalizedColors); normalizedColorCount = 1; }
+            normalizedColorSet(normalizedColors, source, color);
+        }
+        return color;
     };
 
     const stateForCanvas = (canvas, forceReset = false, snapshotPixels = true) => {
@@ -48,7 +61,11 @@
         let state = canvasPrivateWeakGet(canvasStates, canvas);
         if (!state) {
             state = { width: -1, height: -1, inputWidth: -1, inputHeight: -1,
-                pixels: null, context: null, mode: 'none', placeholder: null };
+                context: null, mode: 'none', placeholder: null, bitmap: null,
+                // Waiting paths are painted before anything sees or replaces
+                // the bitmap. Only the path queue itself uses `bitmap`.
+                get pixels() { canvasFlushPaths(); return this.bitmap; },
+                set pixels(value) { canvasFlushPaths(); this.bitmap = value; } };
             canvasPrivateWeakSet(canvasStates, canvas, state);
         }
         // bitmaprenderer owns its transferred bitmap's natural dimensions,

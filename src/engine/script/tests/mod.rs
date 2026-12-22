@@ -75,6 +75,7 @@ mod canvas_offscreen_bindings;
 mod canvas_origin_clean;
 mod canvas_origin_clean_intrinsics;
 mod canvas_packed_geometry;
+mod canvas_path_batch;
 mod canvas_path_bindings;
 mod canvas_patterns;
 mod canvas_presentation;

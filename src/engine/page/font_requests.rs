@@ -14,14 +14,24 @@ struct Request {
 }
 
 impl Page {
-    pub(super) fn request_visible_fonts(&mut self, styles: &mut StyleSet) {
+    /// Requests the fonts of all visible text, or of the text below `changed` when an earlier
+    /// pass covered the rest of the document.
+    pub(super) fn request_visible_fonts(
+        &mut self,
+        styles: &mut StyleSet,
+        changed: Option<Vec<NodeRef>>,
+    ) {
         let available = styles.document_font_faces();
         if available.is_empty() {
             return;
         }
+        let roots = match changed {
+            Some(changed) => super::refresh::scope::rendered(changed, styles),
+            None => vec![self.dom.document.clone()],
+        };
         let mut requests = Vec::new();
         let mut hidden = HashSet::new();
-        for node in Node::composed_descendants(&self.dom.document) {
+        for node in roots.iter().flat_map(Node::composed_descendants) {
             if Node::composed_parent(&node).is_some_and(|parent| hidden.contains(&parent.id())) {
                 // Do not hydrate or clone a style solely to discard it below.
                 // A subtree below display:none cannot override that suppression.

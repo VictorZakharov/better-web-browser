@@ -130,12 +130,29 @@ fn invalid_geometry_storage_and_work_decline_before_allocating_a_result() {
     valid.width = 16384;
     valid.height = 16384;
     assert!(rasterize(&valid, None).is_none());
-    valid.width = 4096;
-    valid.height = 4096;
-    valid.bounds = [0, 0, 4096, 4096];
-    assert!(
-        rasterize(&valid, None).is_none(),
-        "four-edge raster exceeds the existing work budget"
-    );
     assert_eq!(paint(&[]), JsValue::Null);
+}
+
+#[test]
+fn detailed_outlines_on_large_canvases_are_clipped() {
+    // An emblem: 720 points across a two-megapixel canvas, partly far outside it.
+    let mut points = (0..720)
+        .map(|index| {
+            let angle = f64::from(index) * std::f64::consts::TAU / 720.0;
+            let radius = if index % 2 == 0 { 900.0 } else { 700.0 };
+            [1024.0 + radius * angle.cos(), 512.0 + radius * angle.sin()]
+        })
+        .collect::<Vec<_>>();
+    points.extend([[1024.0, 512.0], [40_000.0, 512.0], [40_000.0, 513.0]]);
+    let request = Request {
+        width: 2048,
+        height: 1024,
+        bounds: [0, 0, 2048, 1024],
+        rule: "nonzero".into(),
+        parts: vec![points],
+    };
+    let bits = rasterize(&request, None).expect("the outline fits the work limit");
+    let covered = |x: usize, y: usize| bits[(y * 2048 + x) / 8] & (1 << (x % 8)) != 0;
+    assert!(covered(1024, 500));
+    assert!(!covered(10, 10));
 }

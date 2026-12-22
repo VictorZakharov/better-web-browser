@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn node_type(state: &HostState, node: Option<&NodeRef>) -> u8 {
+pub(in crate::engine::script) fn node_type(state: &HostState, node: Option<&NodeRef>) -> u8 {
     node.map_or(0, |node| match node.data {
         NodeData::Element(_) => 1,
         NodeData::Text(_) => 3,

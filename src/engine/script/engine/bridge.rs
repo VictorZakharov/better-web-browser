@@ -6,6 +6,7 @@ use std::rc::Weak;
 use std::time::Instant;
 mod errors;
 use errors::{allocation_error, throw_error};
+mod canvas_direct;
 mod canvas_inspect;
 #[cfg(windows)]
 mod gpu;
@@ -202,6 +203,13 @@ fn host_call_callback(
     mut return_value: v8::ReturnValue,
 ) {
     let operation = arguments.get(0).to_rust_string_lossy(scope);
+    if matches!(
+        operation.as_str(),
+        "canvasPaintPaths" | "canvasArcPointsDirect"
+    ) {
+        canvas_direct::dispatch(scope, &operation, arguments, return_value);
+        return;
+    }
     if operation == "canvasBitmapHasHiddenRgb" {
         canvas_inspect::dispatch(scope, arguments, return_value);
         return;

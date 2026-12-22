@@ -68,7 +68,7 @@
     const cacheForAttributes = element => {
         let state = attributeCollections.get(element);
         if (!state) {
-            state = { attributes: new Map(), collection: null };
+            state = { attributes: new Map(), collection: null, snapshot: null, version: -1 };
             attributeCollections.set(element, state);
         }
         return state;
@@ -93,6 +93,9 @@
     };
     const snapshotAttributes = element => {
         const state = cacheForAttributes(element);
+        // Iterating `attributes` asks for the length and one item per step.
+        const version = host('nodeVersion', nodeId(element));
+        if (state.snapshot !== null && state.version === version) return state.snapshot;
         const seen = new Set();
         const attributes = attributeRecords(element).map(record => {
             seen.add(attributeKey(record.namespace, record.localName));
@@ -104,6 +107,8 @@
                 state.attributes.delete(key);
             }
         }
+        state.snapshot = attributes;
+        state.version = version;
         return attributes;
     };
     const recordByQualifiedName = (element, qualifiedName) => {
@@ -129,6 +134,9 @@
         if (newValue) refreshWindowNamedPropertyValues([newValue], true);
     };
     const queueAttributeMutation = (element, record, oldValue, newValue) => {
+        // Versions count per tree, so moving the element could make an old one current again.
+        const cached = attributeCollections.get(element);
+        if (cached) cached.snapshot = null;
         canvasAttributeChanged(element, record.namespace, record.localName);
         popoverAttributeChanged(element, record.namespace, record.localName, oldValue, newValue);
         popoverTargetAttributeChanged(element, record.namespace, record.localName);

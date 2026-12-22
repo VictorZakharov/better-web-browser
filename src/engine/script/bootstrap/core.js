@@ -75,8 +75,11 @@
     };
     const childCollectionCache = new WeakMap();
     let parserCollectionEpoch = 0;
+    // Advances with every script change to any tree, attached or not.
+    let childListEpoch = 0;
     const childCollectionVersions = new WeakMap();
     const markChildCollectionsChanged = (...nodes) => {
+        childListEpoch++;
         for (const node of nodes.flat()) {
             if (!node || (typeof node !== 'object' && typeof node !== 'function')) continue;
             childCollectionVersions.set(node, (childCollectionVersions.get(node) || 0) + 1);

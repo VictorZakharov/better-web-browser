@@ -35,13 +35,19 @@ impl HostState {
                     .record_selector_independent_style(&self.document, target);
                 self.pending_layout_invalidation
                     .record_selector_independent_style(&self.document, target);
+                self.record_script_style_change(Some(target), |changes, document| {
+                    changes.record_selector_independent_style(document, target);
+                });
             } else {
                 self.pending_invalidation
                     .record(&self.document, target, kind);
                 self.pending_layout_invalidation
                     .record(&self.document, target, kind);
+                self.record_script_style_mutation(target, kind);
             }
             self.timers.request_render();
+        } else if target.is_some() {
+            self.unrendered_mutation_count += 1;
         }
     }
 
@@ -61,9 +67,17 @@ impl HostState {
             self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
             self.pending_invalidation
                 .record_class_change(&self.document, target, tokens.clone());
-            self.pending_layout_invalidation
-                .record_class_change(&self.document, target, tokens);
+            self.pending_layout_invalidation.record_class_change(
+                &self.document,
+                target,
+                tokens.clone(),
+            );
+            self.record_script_style_change(Some(target), |changes, document| {
+                changes.record_class_change(document, target, tokens);
+            });
             self.timers.request_render();
+        } else {
+            self.unrendered_mutation_count += 1;
         }
     }
 
@@ -95,6 +109,7 @@ impl HostState {
             .record(&self.document, Some(target), kind);
         self.pending_layout_invalidation
             .record(&self.document, Some(target), kind);
+        self.record_script_style_mutation(Some(target), kind);
         if !self.is_connected(moved) {
             self.record_removed_subtree(moved);
         } else if self.mutation_requires_render(moved) {
@@ -103,6 +118,9 @@ impl HostState {
             self.pending_invalidation.extend(&self.document, moved);
             self.pending_layout_invalidation
                 .extend(&self.document, moved);
+            self.record_script_style_change(Some(moved), |changes, document| {
+                changes.extend(document, moved);
+            });
         }
         self.timers.request_render();
     }
@@ -111,6 +129,7 @@ impl HostState {
         self.pending_invalidation.record_removed_subtree(root);
         self.pending_layout_invalidation
             .record_removed_subtree(root);
+        self.record_script_style_change(None, |changes, _| changes.record_removed_subtree(root));
     }
 
     pub(in crate::engine::script) fn mutation_requires_render(&self, target: &NodeRef) -> bool {

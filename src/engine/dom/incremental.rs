@@ -89,6 +89,7 @@ impl HtmlParser {
             parser_elements: Default::default(),
             parser_csp_meta: Default::default(),
             parser_depth_check: std::cell::Cell::new(false),
+            resolved_nodes: Default::default(),
         };
         parser.parser = driver::Driver::new(dom, true);
         parser

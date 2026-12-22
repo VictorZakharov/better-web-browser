@@ -255,3 +255,25 @@ fn child_list_versions_ignore_attribute_changes_and_track_tree_changes() {
     assert!(Node::append_child(&main, span));
     assert!(main.child_list_version() > removed);
 }
+
+#[test]
+fn a_node_resolved_before_is_found_only_while_a_document_still_holds_it() {
+    let dom = parse("<div id=a><i></i></div><p></p>");
+    let div = dom.elements_named("div").next().unwrap();
+    let item = dom.elements_named("i").next().unwrap();
+    let shadow = Node::attach_shadow(&div, ShadowRootMode::Open, false, false, false).unwrap();
+    for _ in 0..2 {
+        assert!(std::rc::Rc::ptr_eq(
+            &dom.find_node(item.id()).unwrap(),
+            &item
+        ));
+    }
+    assert!(Node::append_child(&shadow, item.clone()));
+    assert!(dom.find_node(item.id()).is_some());
+    assert!(Node::remove_child(&div.parent().unwrap(), &div));
+    assert!(dom.find_node(item.id()).is_none());
+    let other = parse("<body></body>");
+    let body = other.elements_named("body").next().unwrap();
+    assert!(Node::append_child(&body, div.clone()));
+    assert!(dom.find_node(item.id()).is_none());
+}

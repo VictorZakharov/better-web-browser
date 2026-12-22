@@ -78,6 +78,14 @@ impl Coverage {
         self.length
     }
 
+    /// Stored samples: all of them, or only the covered runs of a sparse mask.
+    pub(super) fn samples(&self) -> usize {
+        match &self.storage {
+            Storage::Dense(bytes) => bytes.len(),
+            Storage::Sparse { samples, .. } => samples.len(),
+        }
+    }
+
     /// Actual retained payload storage, including span records. Boxed slices
     /// have no unaccounted vector capacity. The cache separately counts keys.
     pub(super) fn bytes(&self) -> usize {

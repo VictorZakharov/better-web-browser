@@ -14,9 +14,26 @@
     const pendingGpuCanvases = new WeakSet();
     const placeholderOwners = new WeakMap();
 
+    // Whether a canvas is in a document changes only with a tree, so each paint checkpoint need
+    // not walk the ancestors of every canvas the page ever drew.
+    const canvasConnections = new WeakMap();
+    let canvasConnectionEpoch = -1, canvasConnectionParserEpoch = -1, canvasConnectionRound = 0;
+    const canvasConnected = canvas => {
+        if (canvasConnectionEpoch !== childListEpoch ||
+            canvasConnectionParserEpoch !== parserCollectionEpoch) {
+            canvasConnectionEpoch = childListEpoch;
+            canvasConnectionParserEpoch = parserCollectionEpoch;
+            canvasConnectionRound++;
+        }
+        const known = canvasPrivateWeakGet(canvasConnections, canvas);
+        if (known?.round === canvasConnectionRound) return known.connected;
+        const connected = host('isConnected', nodeId(canvas));
+        canvasPrivateWeakSet(canvasConnections, canvas, { round: canvasConnectionRound, connected });
+        return connected;
+    };
     const forgetDetachedCanvases = () => {
         canvasPrivateSetEach(presentedCanvases, canvas => {
-            if (canvas.isConnected) return;
+            if (canvasConnected(canvas)) return;
             canvasPrivateSetAdd(detachedCanvases, new canvasPrivateWeakRef(canvas));
             canvasPrivateSetDelete(presentedCanvases, canvas);
             canvasPrivateSetDelete(dirtyCanvases, canvas);
@@ -34,7 +51,7 @@
         canvasPrivateSetEach(detachedCanvases, reference => {
             const canvas = canvasPrivateDeref(reference);
             if (!canvas) { canvasPrivateSetDelete(detachedCanvases, reference); return; }
-            if (!canvas.isConnected || canvasPrivateSetSize(presentedCanvases) >= MAX_PRESENTED_CANVASES) return;
+            if (!canvasConnected(canvas) || canvasPrivateSetSize(presentedCanvases) >= MAX_PRESENTED_CANVASES) return;
             canvasPrivateSetAdd(presentedCanvases, canvas);
             canvasPrivateSetAdd(dirtyCanvases, canvas);
             canvasPrivateSetDelete(detachedCanvases, reference);
@@ -76,7 +93,7 @@
         dirtyCanvas(surface);
         const canvas = surface instanceof OffscreenCanvas
             ? canvasPrivateWeakGet(placeholderOwners, surface) : surface;
-        return !!canvas && canvasPrivateSetHas(presentedCanvases, canvas) && canvas.isConnected;
+        return !!canvas && canvasPrivateSetHas(presentedCanvases, canvas) && canvasConnected(canvas);
     };
     for (const name of ['clearRect', 'fillRect', 'strokeRect', 'putImageData',
         'fill', 'stroke', 'drawImage', 'fillText', 'strokeText', 'drawFocusIfNeeded', 'reset'])

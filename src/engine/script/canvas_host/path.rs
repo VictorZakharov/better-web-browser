@@ -114,6 +114,29 @@ pub(super) fn coverage_from_source(
     })
 }
 
+/// Undashed stroke whose numbers crossed the bridge without a JSON document.
+pub(super) fn rasterize_stroke(
+    region: super::coverage::Region,
+    pen: super::path_batch::Pen,
+    parts: Vec<Part>,
+) -> Option<Vec<u8>> {
+    rasterize(Request {
+        width: region.width,
+        height: region.height,
+        left: region.left,
+        top: region.top,
+        line_width: pen.line_width,
+        miter_limit: pen.miter_limit,
+        cap: pen.cap.to_owned(),
+        join: pen.join.to_owned(),
+        transform: pen.transform,
+        parts,
+        dash: Vec::new(),
+        dash_offset: 0.0,
+        antialias: region.antialias,
+    })
+}
+
 fn rasterize(request: Request) -> Option<Vec<u8>> {
     let region = super::coverage::Region {
         width: request.width,

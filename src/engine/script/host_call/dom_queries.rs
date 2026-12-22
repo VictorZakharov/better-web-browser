@@ -113,6 +113,20 @@ pub(super) fn dispatch(
                 .node(argument_id(args, 1))
                 .map_or(0.0, |node| node.document_mutation_version() as f64),
         ),
+        // Advances with every change to the node itself, its attributes included.
+        "nodeVersion" => JsValue::Number(
+            state
+                .node(argument_id(args, 1))
+                .map_or(0.0, |node| node.own_mutation_version() as f64),
+        ),
+        // A node of any document counts, not only of this realm's.
+        "isConnected" => {
+            let root = state
+                .node(argument_id(args, 1))
+                .map(|node| Node::shadow_including_root(&node));
+            // Fragments and template contents are stored as documents too.
+            JsValue::Boolean(super::super::dom_host::node_type(state, root.as_ref()) == 9)
+        }
         "queryAll" => {
             let selector = argument_string(args, 2)?;
             let nodes = state

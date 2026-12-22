@@ -157,6 +157,7 @@ pub struct Node {
     id: NodeId,
     pub(super) identity: Rc<NodeIdAllocator>,
     subtree_mutation_version: Cell<u64>,
+    own_mutation_version: Cell<u64>,
     child_list_version: Cell<u64>,
     pub parent: Cell<Option<Weak<Node>>>,
     pub children: RefCell<Vec<NodeRef>>,
@@ -258,6 +259,7 @@ impl Node {
             id,
             identity,
             subtree_mutation_version: Cell::new(0),
+            own_mutation_version: Cell::new(0),
             child_list_version: Cell::new(0),
             parent: Cell::new(None),
             children: RefCell::new(Vec::new()),
@@ -293,6 +295,11 @@ impl Node {
         self.subtree_mutation_version.get()
     }
 
+    /// The version of the last change to this node itself, not to its descendants.
+    pub(crate) fn own_mutation_version(&self) -> u64 {
+        self.own_mutation_version.get()
+    }
+
     pub fn child_list_version(&self) -> u64 {
         self.child_list_version.get()
     }
@@ -318,6 +325,7 @@ impl Node {
         }
         let version = root_identity.bump_mutation_version();
         self.subtree_mutation_version.set(version);
+        self.own_mutation_version.set(version);
         for node in ancestors {
             node.subtree_mutation_version.set(version);
         }
