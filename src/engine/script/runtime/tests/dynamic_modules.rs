@@ -247,7 +247,7 @@ fn inserted_inline_module_freezes_document_base_at_preparation() {
 #[test]
 fn module_map_caps_distinct_compiled_records_not_only_source_bytes() {
     let (_, mut runtime) = start("");
-    for index in 0..crate::limits::MAX_PAGE_SCRIPTS {
+    for index in 0..crate::limits::MAX_MODULES {
         runtime
             .install_module_dependency(&format!("https://example.com/{index}.js"), "")
             .unwrap();

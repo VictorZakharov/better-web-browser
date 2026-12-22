@@ -32,8 +32,9 @@ claim of complete module or HTML loading conformance.
   an external-file load event. Resource errors remain distinct from module parse,
   link, and evaluation errors. Navigation discards old document jobs and promises.
 - Existing watchdog and source-byte limits remain active. Unsettled import jobs
-  and dynamic fetch identities are bounded by `MAX_DYNAMIC_SCRIPTS` (32), and the
-  retained module map by `MAX_PAGE_SCRIPTS` (64), including empty sources.
+  are bounded by `MAX_DYNAMIC_SCRIPTS` (32), and both
+  loaded modules and the retained module map by `MAX_MODULES` (2048), including
+  empty sources.
 
 The primary contracts are HTML's
 [script preparation/execution](https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element),

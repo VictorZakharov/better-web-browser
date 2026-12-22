@@ -24,7 +24,7 @@ pub(super) fn evaluate_module(
     let mut pending_promise = None;
     let mut resource_failed = false;
     host.borrow_mut().document_streams.ignore_destructive += 1;
-    for _ in 0..MAX_DYNAMIC_SCRIPTS {
+    for _ in 0..crate::limits::MAX_MODULES {
         let missing =
             match context.evaluate_module(&script.source_url, &script.code, &loader.sources()) {
                 Ok(ModuleEvaluation::Missing(missing)) => missing,

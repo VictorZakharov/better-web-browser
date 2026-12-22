@@ -72,3 +72,20 @@ fn horizontal_root_overflow_does_not_clip_scrolled_vertical_pixels() {
         })
     );
 }
+
+#[test]
+fn visible_root_takes_the_overflow_of_a_body_without_height() {
+    let clips = |root: &str| {
+        let page = Page::parse(
+            &format!(
+                "<style>html{{{root}}}body{{margin:0;overflow:hidden}}main{{position:absolute;width:100%;height:100%;background:red}}</style><main></main>"
+            ),
+            "https://example.com/",
+        );
+        let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+        let clips = |item: &DisplayItem| matches!(item, DisplayItem::BeginClip { bounds } if bounds.height == 0.0);
+        output.items.iter().any(clips)
+    };
+    assert!(!clips(""), "the viewport clips instead of the empty body");
+    assert!(clips("overflow:hidden"), "only one box may propagate");
+}
