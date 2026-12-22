@@ -23,6 +23,9 @@
     let synchronizeWebGlCanvas = () => {};
     let resetWebGlCanvas = () => {};
     let dirtyWebGlCanvas = () => {};
+    // Installed by the WebGPU bindings, which exist only in secure contexts.
+    let webGpuCanvas = null;
+    let dirtyWebGpuCanvas = () => false;
 
     const canvasDimension = (element, name, fallback) => {
         const raw = canvasOwnerAttribute(element, name);
@@ -55,15 +58,17 @@
             state.originClean = true;
             state.width = width;
             state.height = height;
-            state.pixels = state.mode !== 'webgl' && width * height <= MAX_CANVAS_PIXELS
+            state.pixels = state.mode !== 'webgl' && state.mode !== 'webgpu' && width * height <= MAX_CANVAS_PIXELS
                 ? new canvasPrivatePixelArray(width * height * 4)
                 : null;
             if (state.mode === 'bitmaprenderer') resetCanvasBitmapRenderer(state.context);
             else if (state.mode === 'webgl') resetWebGlCanvas(state);
+            else if (state.mode === 'webgpu') webGpuCanvas.reset(state);
             else if (state.context) resetCanvasDrawingState(state.context);
             if (state.mode === '2d') canvasInitializeOutputBitmap(state.context, state.pixels);
         }
         if (snapshotPixels && state.mode === 'webgl') synchronizeWebGlCanvas(state);
+        else if (snapshotPixels && state.mode === 'webgpu') webGpuCanvas.synchronize(state);
         return state;
     };
 
@@ -262,14 +267,14 @@
             if (!arguments.length) throw new TypeError('getContext requires a context identifier');
             const requested = `${contextId}`;
             const mode = ['experimental-webgl','webgl2'].includes(requested) ? 'webgl' : requested;
-            if (!['2d', 'bitmaprenderer', 'webgl'].includes(mode)) return null;
+            if (!['2d', 'bitmaprenderer', 'webgl', 'webgpu'].includes(mode) || mode === 'webgpu' && !webGpuCanvas) return null;
             const state = stateForCanvas(this);
             if (state.mode !== 'none' && state.mode !== mode) return null;
             if (state.context) return mode === 'webgl' &&
                 webGlState(state.context).api !== (requested === 'webgl2' ? 'webgl2' : 'webgl1') ? null : state.context;
             const settings = mode === '2d' ? canvasConvertSettings(options) : null;
             if (settings && !canvasSettingsSupported(settings)) return null;
-            const context = mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ? new CanvasRenderingContext2D(this, canvas2dContextToken, settings) :
+            const context = mode === 'webgpu' ? webGpuCanvas.create(this) : mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ? new CanvasRenderingContext2D(this, canvas2dContextToken, settings) :
                 new ImageBitmapRenderingContext(canvasBitmapContextToken, this, options);
             if (!context) return null;
             state.context = context;

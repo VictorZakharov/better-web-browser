@@ -351,6 +351,8 @@ mod webgl_texture_restoration;
 mod webgl_uniform_reflection;
 #[cfg(windows)]
 mod webgl_vertex_arrays;
+#[cfg(windows)]
+mod webgpu;
 mod websocket;
 mod window_named_access;
 mod workers;

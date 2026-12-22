@@ -79,7 +79,11 @@ impl HostBridge {
                 | "videoCodecSecureContext"
                 | "storageManagerSecureContext"
                 | "mediaCapabilitiesSecureContext"
+                | "webGpuSecureContext"
         ) {
+            if operation == "webGpuSecureContext" && !cfg!(windows) {
+                return Ok(JsValue::from(false));
+            }
             let secure = match self {
                 Self::Document(host) => {
                     let host = host.upgrade().ok_or_else(inactive_host)?;

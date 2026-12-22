@@ -14,6 +14,10 @@ impl HostBridge {
         {
             return self.dispatch_owned_gpu(arguments);
         }
+        #[cfg(windows)]
+        if operation == "webGpuPost" {
+            return self.dispatch_webgpu_post(arguments);
+        }
         let Some(paint) = crate::engine::script::canvas_host::owned_painter(&operation) else {
             return self.dispatch(arguments);
         };

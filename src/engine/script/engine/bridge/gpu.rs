@@ -34,6 +34,24 @@ impl HostBridge {
             }
         }
     }
+
+    pub(super) fn dispatch_webgpu_post(&self, arguments: &mut [JsValue]) -> JsResult<JsValue> {
+        use crate::engine::script::canvas_host::webgpu::post_owned;
+        match self {
+            Self::Document(host) => {
+                let host = host.upgrade().ok_or_else(inactive_host)?;
+                let mut host = host.borrow_mut();
+                let started = host.host_call_profile.start();
+                let result = post_owned(arguments, &mut host.webgpu);
+                host.host_call_profile.record("webGpuPost", started);
+                result
+            }
+            Self::Worker(host) => {
+                let host = host.upgrade().ok_or_else(inactive_host)?;
+                post_owned(arguments, &mut host.borrow_mut().webgpu)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -46,7 +64,7 @@ mod tests {
             HostBridge::Document(Weak::new()),
             HostBridge::Worker(Weak::new()),
         ] {
-            for operation in ["webglCommand", "webglReadPixels"] {
+            for operation in ["webglCommand", "webglReadPixels", "webGpuPost"] {
                 let mut args = [
                     JsValue::from(operation.to_owned()),
                     JsValue::from(1),

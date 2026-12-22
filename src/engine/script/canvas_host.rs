@@ -40,6 +40,7 @@ mod svg_path;
 #[cfg(windows)]
 pub(in crate::engine::script) mod text;
 pub(crate) mod webgl;
+pub(crate) mod webgpu;
 
 use crate::limits::MAX_CANVAS_PIXELS;
 const MAX_ENCODED_BYTES: usize = 24 * 1024 * 1024;

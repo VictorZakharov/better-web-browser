@@ -39,6 +39,9 @@ pub(super) fn dispatch(
     if let Some(value) = canvas_host::webgl::dispatch(operation, args, &mut state.webgl)? {
         return Ok(Some(value));
     }
+    if let Some(value) = canvas_host::webgpu::dispatch(operation, args, &mut state.webgpu)? {
+        return Ok(Some(value));
+    }
     if let Some(value) = image_frames::dispatch(operation, args, &mut state.image_frames)? {
         return Ok(Some(value));
     }

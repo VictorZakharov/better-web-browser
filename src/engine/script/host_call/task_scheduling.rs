@@ -38,6 +38,18 @@ pub(super) fn dispatch(
             state.timer_handles.insert(id, handle);
             JsValue::from(id)
         }
+        "webGpuTaskSchedule" => {
+            let id = argument_id(args, 1);
+            if id == 0 {
+                return Err(JsNativeError::range()
+                    .with_message("task identifiers must be positive integers")
+                    .into());
+            }
+            let delay = argument_duration(args, 2);
+            let handle = state.timers.queue_task(TaskSource::WebGpu, delay, id);
+            state.timer_handles.insert(id, handle);
+            JsValue::from(id)
+        }
         "resizeObserverSchedule" => {
             state.resize_observers_pending = true;
             JsValue::undefined()

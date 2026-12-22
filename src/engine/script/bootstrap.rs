@@ -1,6 +1,7 @@
 // core.js through tasks.js share one root IIFE, with nested private helpers. The DOMException
 // prefix and subsequent network/worker extensions own independent IIFEs. V8 compiles the result.
 include!("webgl_bootstrap.rs");
+include!("webgpu_bootstrap.rs");
 
 pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     // The browser's native bridge is captured only by bootstrap closures. A
@@ -205,6 +206,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/detached_images.js"),
     include_str!("bootstrap/timers.js"),
     include_str!("bootstrap/animation_frames.js"),
+    webgpu_bootstrap!("windowObject.navigator"),
     include_str!("bootstrap/tasks.js"),
     include_str!("bootstrap/web_audio_base.js"),
     include_str!("bootstrap/web_audio_buffer.js"),

@@ -71,6 +71,13 @@
     // Extension draws use private context brands and are not methods of the
     // WebGLRenderingContext prototype. They still schedule the same paint checkpoint.
     dirtyWebGlCanvas = context => dirtyCanvas(webGlState(context).canvas);
+    // Tells WebGPU whether a paint checkpoint will end the canvas's frame.
+    dirtyWebGpuCanvas = surface => {
+        dirtyCanvas(surface);
+        const canvas = surface instanceof OffscreenCanvas
+            ? canvasPrivateWeakGet(placeholderOwners, surface) : surface;
+        return !!canvas && canvasPrivateSetHas(presentedCanvases, canvas) && canvas.isConnected;
+    };
     for (const name of ['clearRect', 'fillRect', 'strokeRect', 'putImageData',
         'fill', 'stroke', 'drawImage', 'fillText', 'strokeText', 'drawFocusIfNeeded', 'reset'])
         paintMethod(CanvasRenderingContext2D.prototype, name);
@@ -172,8 +179,10 @@
             // A dirty native WebGL frame needs no JavaScript pixel cache for
             // painting. The embedder owns this bounded transfer until the hook
             // returns; public bitmap/export consumers still snapshot independently.
-            const transfer = !canvasOffscreenDetached(placeholder) && width && height &&
-                output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
+            const paintable = !canvasOffscreenDetached(placeholder) && width && height;
+            const transfer = paintable && output.mode === 'webgpu'
+                ? webGpuCanvas.paint(output, nodeId(canvas), gpuFallback)
+                : paintable && output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
                     canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu) : null;
             if (transfer) {
                 const asynchronous = transfer.length > 4;
@@ -210,6 +219,7 @@
                 continue;
             }
             if (output.mode === 'webgl') synchronizeWebGlCanvas(output);
+            else if (output.mode === 'webgpu') webGpuCanvas.synchronize(output);
             let pixels = output.pixels;
             if (canvasOffscreenDetached(placeholder) || !output.width || !output.height ||
                 !width || !height || !pixels)

@@ -23,6 +23,11 @@ pub(super) fn dispatch(
         return Ok(Some(value));
     }
     if let Some(value) =
+        super::super::canvas_host::webgpu::dispatch(operation, args, &mut state.webgpu)?
+    {
+        return Ok(Some(value));
+    }
+    if let Some(value) =
         super::super::fullscreen_host::fullscreen_host_call(operation, args, state)?
     {
         return Ok(Some(value));

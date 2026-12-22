@@ -13,4 +13,6 @@ pub enum TaskSource {
     Lifecycle,
     DomManipulation,
     Rendering,
+    /// <https://gpuweb.github.io/gpuweb/#-webgpu-task-source>
+    WebGpu,
 }

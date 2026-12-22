@@ -210,6 +210,7 @@ impl ScriptRuntime {
         host.media_recorders = Default::default();
         host.audio_codecs.cancel_all();
         host.webgl.clear();
+        host.webgpu.clear();
         host.canvas_poll.clear();
         host.video_codecs.cancel_all();
         host.pending_sensor_actions.clear();

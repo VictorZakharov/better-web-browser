@@ -91,6 +91,12 @@ pub(super) fn dispatch(
         }
         return Some(JsValue::Null);
     }
+    if operation == "canvasWebGpuPaintSnapshot" {
+        #[cfg(windows)]
+        return Some(webgpu_paint_snapshot(args, state));
+        #[cfg(not(windows))]
+        return Some(JsValue::Null);
+    }
     if operation != "canvasPaintDirty" {
         return None;
     }
@@ -101,4 +107,49 @@ pub(super) fn dispatch(
         state.timers.request_surface_repaint();
     }
     Some(JsValue::Boolean(connected))
+}
+
+/// `[width, height, token, gpu, pending, submitted]` for the paint hook, like
+/// the WebGL operation above. The owner presents WebGPU frames asynchronously,
+/// so a frame in flight is `pending` and the last displayed one stays visible.
+#[cfg(windows)]
+fn webgpu_paint_snapshot(args: &[JsValue], state: &mut HostState) -> JsValue {
+    let canvas = u64::from(argument_id(args, 1));
+    let owner = state
+        .node(argument_id(args, 2))
+        .filter(|node| node.tag_name() == Some("canvas") && state.is_connected(node));
+    let Some(owner) = owner else {
+        return JsValue::Null;
+    };
+    if !state.canvas_presentations.available() {
+        if !state.canvas_presentations.active() {
+            return JsValue::Null;
+        }
+        state.defer_canvas_poll();
+        return JsValue::String("[0,0,0,1,true,false]".into());
+    }
+    let repair = args.get(3).and_then(JsValue::as_boolean) == Some(true);
+    if state.gpu_canvas_enabled && !repair {
+        let export = state.webgpu.frame(canvas);
+        if export.supported {
+            let record = export
+                .frame
+                .and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
+            let pending = export.pending;
+            if pending {
+                state.defer_canvas_poll();
+            }
+            let (width, height, token) = record.unwrap_or((0, 0, 0));
+            return JsValue::String(format!("[{width},{height},{token},1,{pending},true]"));
+        }
+    }
+    let bitmap = state
+        .webgpu
+        .snapshot(canvas)
+        .map(|snapshot| (snapshot.width, snapshot.height, snapshot.pixels));
+    bitmap
+        .and_then(|bitmap| state.canvas_presentations.record(owner.id(), bitmap))
+        .map_or(JsValue::Null, |(width, height, token)| {
+            JsValue::String(format!("[{width},{height},{token}]"))
+        })
 }

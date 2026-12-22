@@ -82,6 +82,7 @@ pub(super) struct HostState {
     pub(super) media_images: super::media_host::images::MediaImages,
     pub(super) element_images: super::canvas_host::element_images::ElementImages,
     pub(super) webgl: super::canvas_host::webgl::Contexts,
+    pub(super) webgpu: super::canvas_host::webgpu::WebGpu,
     pub(super) canvas_presentations: canvas_presentation::Transfers,
     pub(super) canvas_poll: canvas_poll::CanvasPoll,
     pub(super) gpu_canvas_enabled: bool,
@@ -200,7 +201,10 @@ impl HostState {
         module_loader: Rc<module_loader::WebModuleLoader>,
     ) -> Self {
         #[cfg(all(test, windows))]
-        crate::engine::webgl::unit_test_backend::select();
+        {
+            crate::engine::webgl::unit_test_backend::select();
+            breeze_webgpu::select_software_for_tests();
+        }
         let inline_transitions = style_cache::inline_transitions::InlineTransitions::new(&document);
         let mut state = Self {
             document,
@@ -245,6 +249,7 @@ impl HostState {
             media_images: Default::default(),
             element_images: Default::default(),
             webgl: Default::default(),
+            webgpu: Default::default(),
             canvas_presentations: Default::default(),
             canvas_poll: Default::default(),
             gpu_canvas_enabled: false,
