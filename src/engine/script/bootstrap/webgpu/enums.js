@@ -10,7 +10,7 @@
     // The language extensions naga accepts in a `requires` directive.
     const gpuWgslFeatures = gpuWords(`readonly_and_readwrite_storage_textures
         packed_4x8_integer_dot_product pointer_composite_access immediate_address_space
-        texture_and_sampler_let`);
+        texture_and_sampler_let texture_formats_tier1`);
     // Formats that exist only with a feature. Using one without it throws.
     // https://gpuweb.github.io/gpuweb/#validate-texture-format-required-features
     const gpuFormatFeatures = gpuCreate(null);
@@ -61,7 +61,7 @@
         ...['uint8', 'sint8', 'unorm8', 'snorm8', 'uint16', 'sint16', 'unorm16', 'snorm16', 'float16']
             .flatMap(type => [type, `${type}x2`, `${type}x4`]),
         ...['float32', 'uint32', 'sint32'].flatMap(type => [type, `${type}x2`, `${type}x3`, `${type}x4`]),
-        'unorm10-10-10-2', 'unorm8x4-bgra' // No "snorm10-10-10-2": Direct3D 12 and wgpu lack it.
+        'unorm10-10-10-2', 'snorm10-10-10-2', 'unorm8x4-bgra'
     ]);
 
     const gpuNamespaces = {

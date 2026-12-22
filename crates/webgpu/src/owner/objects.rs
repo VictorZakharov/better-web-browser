@@ -46,7 +46,6 @@ pub(crate) struct TextureInfo {
     pub(crate) device: Id,
     pub(crate) format: TextureFormat,
     pub(crate) usage: TextureUsages,
-    pub(crate) destroyed: bool,
 }
 
 #[derive(Default)]
@@ -82,12 +81,6 @@ impl Objects {
         render_pipeline: RenderPipeline -> Arc<RenderPipeline>;
         command_buffer: CommandBuffer -> Arc<CommandBuffer>;
         bundle: Bundle -> Arc<RenderBundle>;
-    }
-
-    pub(crate) fn mark_destroyed(&mut self, id: Id) {
-        if let Some(Object::Texture(_, info)) = self.table.get_mut(&id) {
-            info.destroyed = true;
-        }
     }
 
     pub(crate) fn get(&self, id: Id) -> Option<&Object> {

@@ -39,5 +39,9 @@ unknown-registry = "deny"
 unknown-git = "deny"
 required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The lockfile pins the reviewed two-file D3D11 fix until mozangle publishes it.
-allow-git = ["https://github.com/VictorZakharov/mozangle"]
+# The lockfile pins the reviewed fixes until these projects publish them. See
+# docs/mozangle-patch.md and docs/wgpu-patch.md.
+allow-git = [
+    "https://github.com/VictorZakharov/mozangle",
+    "https://github.com/VictorZakharov/wgpu",
+]

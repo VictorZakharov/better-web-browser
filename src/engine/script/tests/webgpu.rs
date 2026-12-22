@@ -11,6 +11,7 @@ mod conformance;
 mod encoding;
 mod errors;
 mod images;
+mod rules;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 

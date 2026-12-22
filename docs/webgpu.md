@@ -61,13 +61,11 @@ FXC refuses some valid HLSL, and the fallback has to accept every page. `crates/
 
 Not exposed, so feature checks see them as unsupported: `timestamp-query`, `shader-f16`, `subgroups`, `texture-formats-tier1`, `texture-formats-tier2`. `shader-f16` and `subgroups` need DXC, and what a page can use should not depend on an optional file; the others need more work on formats and queries.
 
-Differences that come from wgpu, Naga or FXC and are not worked around:
+wgpu and Naga come from a [pinned fork](wgpu-patch.md) that corrects them where the conformance suite or a real page needed it. Differences that remain:
 
 - wgpu-hal compiles without FXC's `D3DCOMPILE_IEEE_STRICTNESS`, so the optimizer may assume that no value is NaN. For example, it removes `max(0, …)` around `pow()`, and a negative base then stays NaN instead of becoming 0.
-- Naga cannot evaluate some built-in functions in constant expressions, such as `const c = pack4x8unorm(v);`. The same call works in a function body outside a `const`.
-- Two passes that write the same texels of a write-only storage texture, with no other use between them, are not ordered. wgpu-hal 31 inserts that barrier only for read-write storage textures.
-- Binding a destroyed resource is an error when the bind group is created. The specification reports it at `submit()`.
-- The `snorm10-10-10-2` vertex format is a `TypeError`.
+- Naga accepts some programs that WGSL rejects. It does not report derivatives under non-uniform control flow, or function arguments that alias the same private variable. An overflow in an expression that mixes overrides with a `let` counts as a pipeline error.
+- 2D canvases are sRGB only, so a `display-p3` WebGPU canvas cannot be copied into a `display-p3` 2D canvas.
 
 A canvas transferred to a worker renders, but the page does not show the worker's frames. The same is true of 2D and WebGL canvases in workers.
 

@@ -272,7 +272,6 @@ impl Owner {
         if let Some(previous) = self.canvases.remove(&id) {
             if let Some(current) = previous.current {
                 current.destroy();
-                self.objects.mark_destroyed(previous.current_id);
             }
             // Same-device surfaces survive reconfiguration and resizing, so the
             // compositor keeps the last frame until a new one is ready.
@@ -317,7 +316,6 @@ impl Owner {
             device: canvas.device.id,
             format: canvas.desc.format,
             usage: canvas.author_usage(),
-            destroyed: false,
         };
         self.objects.insert(id, Object::Texture(texture, info));
         Ok(())
@@ -330,7 +328,6 @@ impl Owner {
             .ok_or("presentation of an unconfigured canvas")?;
         let device = canvas.device.clone();
         let settled = canvas.expire_current();
-        self.objects.mark_destroyed(canvas.current_id);
         let finish = settled
             .and_then(|()| canvas.export())
             .unwrap_or(super::export::Submitted::Nothing);

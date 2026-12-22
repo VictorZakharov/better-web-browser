@@ -52,7 +52,6 @@ impl Owner {
             device: desc.device,
             format: desc.format,
             usage: native.usage,
-            destroyed: false,
         };
         self.objects.insert(desc.id, Object::Texture(texture, info));
         Ok(())
@@ -83,15 +82,8 @@ impl Owner {
             },
             swizzle,
         };
-        let info = self.objects.texture_info(desc.texture)?;
-        // Viewing a destroyed texture is no error yet; only using the view is.
-        let view = if info.destroyed {
-            let device = self.objects.device(info.device)?;
-            device.silently(|| texture.create_view(&native))
-        } else {
-            texture.create_view(&native)
-        };
-        self.objects.insert(desc.id, Object::View(view));
+        self.objects
+            .insert(desc.id, Object::View(texture.create_view(&native)));
         Ok(())
     }
 

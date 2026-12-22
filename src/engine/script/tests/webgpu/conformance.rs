@@ -110,8 +110,8 @@ fn views_queries_bundles_and_reflection_follow_the_specification() {
         texture.destroy();let view;
         equal(await scoped(device,()=>{view=texture.createView()}),null,'destroyed view');
         const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:4,texture:{}}]});
-        assert(await scoped(device,()=>device.createBindGroup({layout,entries:[{binding:0,resource:view}]}))
-            instanceof GPUValidationError,'destroyed binding');
+        equal(await scoped(device,()=>device.createBindGroup({layout,entries:[{binding:0,resource:view}]})),
+            null,'destroyed binding');
         equal(device.createQuerySet({type:'occlusion',count:0}).count,0,'empty query set');
         for(const bad of [{colorFormats:[]},{colorFormats:[null]},{colorFormats:[],depthStencilFormat:'r8unorm'}])
             assert(await scoped(device,()=>device.createRenderBundleEncoder(bad)) instanceof GPUValidationError,'bundle');

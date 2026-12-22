@@ -3,7 +3,7 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `3738623d1826b5ddbe632108aa2c98f9be35d46f29a27c9d2d9730e830cd0b8f`
+- Cargo.lock SHA-256: `36af18bca3ccc7646eb742033d05494a3518e0d381512f47cddd0d2f9c9de278`
 - Third-party packages: 344
 
 | Package | Version | License expression | Source |
@@ -357,6 +357,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 
 - `usvg` 0.48.1 (MIT OR Apache-2.0), already used through `resvg`, is vendored with a documented SVG text-length layout correction. Its pinned package checksum, upstream revision, retained licenses, modified-file inventory and compatibility limits are recorded in `vendor/usvg/BREEZE_PATCHES.md`. Imported upstream lines are reported separately from original Breeze work. Filesystem font/image loaders remain disabled or replaced with bounded browser-owned resolvers.
 - `mozangle` 0.7.1 (BSD-3-Clause) is fetched from a pinned Git fork of upstream tag `v0.7.1` with a two-file D3D11 input-layout correction recorded in `docs/mozangle-patch.md`. Its pinned `UPSTREAM` revision, native ANGLE license, Chromium BSD notice, and original bundled third-party notice-bearing text are retained in release archives. `libz-sys` statically builds stock zlib (Zlib license), whose native notice is retained separately from its Rust wrapper. See `docs/webgl-backend.md` for scope, limits, build policy, and provenance.
+- The wgpu 31.0.1 family (`naga`, `wgpu-core`, `wgpu-hal`, `wgpu-types` and their helper crates; MIT OR Apache-2.0) is fetched from a pinned Git fork of upstream tag `v31.0.1` with the WebGPU and WGSL corrections listed in `docs/wgpu-patch.md`.
 - `dxcompiler.dll` is Microsoft's unmodified DirectX Shader Compiler (University of Illinois/NCSA with LLVM exceptions, MIT, and Microsoft's binary terms). It is not part of the Cargo graph: `scripts/prepare-dxc.ps1` downloads a pinned official release, checks its SHA-256, and places it beside the executable. Its license files are retained in release archives under `licenses/DirectXShaderCompiler/`. WebGPU falls back to the FXC compiler in Windows when the file is absent.
 - `psl2` embeds a compact Mozilla Public Suffix List snapshot. The crate is MIT OR Apache-2.0; the list data is MPL-2.0. The crate and list versions are pinned by `Cargo.lock` and `psl2::psl_version()`.
 - The AccessKit crates are MIT OR Apache-2.0 and contain portions derived from Chromium under a BSD license. The required upstream notice is preserved at `third_party/accesskit/LICENSE.chromium` and copied beside every AccessKit package notice in release archives.

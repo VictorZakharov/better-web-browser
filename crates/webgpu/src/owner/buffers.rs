@@ -135,7 +135,6 @@ impl Owner {
             }
             _ => return Err(format!("WebGPU object {id} cannot be destroyed")),
         }
-        self.objects.mark_destroyed(id);
         Ok(())
     }
 }

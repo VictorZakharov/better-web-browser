@@ -76,6 +76,7 @@ impl Owner {
                     "length": location.as_ref().map_or(0, |at| at.length),
                 })
             })
+            .chain(rules::unknown_diagnostic_rules(code))
             .collect();
         self.events.resolve(request, Value::Array(messages));
         Ok(())
@@ -133,7 +134,9 @@ impl Owner {
                 _ => "",
             }
         });
-        if let Err(error) = rules::alpha_to_coverage(&desc, fragment_code) {
+        if let Err(error) =
+            rules::alpha_to_coverage(&desc, *device.native.features(), fragment_code)
+        {
             match desc.request {
                 Some(request) if !device.is_lost() => {
                     self.events

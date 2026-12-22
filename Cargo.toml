@@ -173,6 +173,15 @@ mozangle = { git = "https://github.com/VictorZakharov/mozangle", rev = "3bd11ac7
 paste = { path = "vendor/paste-complete" }
 # Pinned usvg with a documented descendant textLength layout correction.
 usvg = { path = "vendor/usvg" }
+# wgpu 31.0.1 with specification fixes. Provenance: docs/wgpu-patch.md.
+naga = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+naga-types = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-core = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-core-deps-windows = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-hal = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-naga-bridge = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-sync = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-types = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
 
 [lib]
 name = "better_web_browser"
