@@ -122,7 +122,8 @@
                 width: right - left, height: bottom - top, left, top, rule,
                 parts: geometry ? [] : path.subpaths.map(part => ({points: part.points, closed: !!part.closed}))
             });
-            if (canvasPaintNativePath(context,state,'fill',request,style,left,top,right,bottom,geometry)) return;
+            if (canvasPaintNativePath(context,state,'fill',request,style,left,top,right,bottom,geometry,
+                canvasPathIsCertain(canvasDrawingState(context),path,true))) return;
             const nativeFill = geometry ? canvasRasterHost('canvasFillMask', request, geometry) :
                 canvasRasterHost('canvasFillMask', request);
             if (nativeFill) {
@@ -168,7 +169,8 @@
         const strokePath = transformCanvasPath(path, paintInverse);
         const geometry = canvasPackGeometry(strokePath);
         const request = canvasNativeStrokeRequest(context, strokePath, maskWidth, bottom-top, left, top, !!geometry);
-        if (canvasPaintNativePath(context,state,'stroke',request,style,left,top,right,bottom,geometry)) return;
+        if (canvasPaintNativePath(context,state,'stroke',request,style,left,top,right,bottom,geometry,
+            canvasPathIsCertain(canvasDrawingState(context),strokePath,false))) return;
         const nativeCoverage = geometry ? canvasRasterHost('canvasStrokeMask', request, geometry) :
             canvasRasterHost('canvasStrokeMask', request);
         const coverage = nativeCoverage || new canvasPrivateByteArray(maskWidth * (bottom - top));

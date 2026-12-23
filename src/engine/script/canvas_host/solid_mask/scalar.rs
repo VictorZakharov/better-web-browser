@@ -6,7 +6,7 @@ pub(crate) fn source_over(pixel: &mut [u8], color: [f64; 4], opacity: f64) {
         // same round() conversion as the scalar equation (including fractional
         // channels), without its redundant destination load/divisions.
         for channel in 0..3 {
-            pixel[channel] = color[channel].round() as u8;
+            pixel[channel] = byte(color[channel]);
         }
         pixel[3] = 255;
         return;
@@ -17,11 +17,30 @@ pub(crate) fn source_over(pixel: &mut [u8], color: [f64; 4], opacity: f64) {
         pixel.fill(0);
     } else if source_alpha != 0.0 {
         for channel in 0..3 {
-            pixel[channel] = ((source_alpha * color[channel]
-                + backdrop_weight * f64::from(pixel[channel]))
-                / output_alpha)
-                .round() as u8;
+            pixel[channel] = byte(
+                (source_alpha * color[channel] + backdrop_weight * f64::from(pixel[channel]))
+                    / output_alpha,
+            );
         }
-        pixel[3] = (output_alpha * 255.0).round() as u8;
+        pixel[3] = byte(output_alpha * 255.0);
+    }
+}
+
+/// `value.round() as u8` for the values above, none of which is negative. Without SSE4.1 `round`
+/// is a call into the C library, and it took a sixth of a filled rectangle's time.
+#[inline]
+pub(crate) fn byte(value: f64) -> u8 {
+    let whole = value as i32;
+    // The subtraction is exact, so a half still rounds up and anything below it down.
+    (whole + i32::from(value - f64::from(whole) >= 0.5)).clamp(0, 255) as u8
+}
+
+#[test]
+fn bytes_are_rounded_like_the_library_does() {
+    for step in 0..=256 * 64 {
+        let value = f64::from(step) / 64.0;
+        for value in [value, value.next_down().max(0.0), value.next_up()] {
+            assert_eq!(byte(value), value.round() as u8, "{value}");
+        }
     }
 }

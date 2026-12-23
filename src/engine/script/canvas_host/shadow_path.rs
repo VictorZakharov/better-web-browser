@@ -32,6 +32,18 @@ pub(super) fn paint_owned(args: &mut [JsValue]) -> JsValue {
     render_destination(args, Cow::Owned(destination)).map_or(JsValue::Null, JsValue::Bytes)
 }
 
+/// Whether painting this shadow can only fail for the path.
+pub(super) fn is_certain(args: &[JsValue]) -> bool {
+    let number = |index| args.get(index).and_then(JsValue::as_number);
+    let Some(JsValue::String(request)) = args.get(2) else {
+        return false;
+    };
+    request.len() <= 1024 * 1024
+        && matches!((number(7), number(8), number(9)), (Some(blur), Some(x), Some(y))
+            if serde_json::from_str::<Region>(request)
+                .is_ok_and(|region| super::shadow::fits([region.width, region.height], blur, [x, y])))
+}
+
 fn render_destination(args: &[JsValue], destination: Cow<'_, [u8]>) -> Option<Vec<u8>> {
     let JsValue::String(request) = args.get(2)? else {
         return None;

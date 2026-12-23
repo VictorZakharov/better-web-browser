@@ -61,11 +61,11 @@
         let state = canvasPrivateWeakGet(canvasStates, canvas);
         if (!state) {
             state = { width: -1, height: -1, inputWidth: -1, inputHeight: -1,
-                context: null, mode: 'none', placeholder: null, bitmap: null,
-                // Waiting paths are painted before anything sees or replaces
-                // the bitmap. Only the path queue itself uses `bitmap`.
-                get pixels() { canvasFlushPaths(); return this.bitmap; },
-                set pixels(value) { canvasFlushPaths(); this.bitmap = value; } };
+                context: null, mode: 'none', placeholder: null, bitmap: null, queued: 0,
+                // Waiting paints are done before anything sees or replaces the
+                // bitmap. Only code that queues them, or needs no pixel, uses `bitmap`.
+                get pixels() { canvasSettle(this); return this.bitmap; },
+                set pixels(value) { canvasSettle(this); this.bitmap = value; } };
             canvasPrivateWeakSet(canvasStates, canvas, state);
         }
         // bitmaprenderer owns its transferred bitmap's natural dimensions,
@@ -239,7 +239,7 @@
         __paintRect(x, y, width, height, style) {
             const rect = normalizedRectangle(x, y, width, height);
             const state = stateForCanvas(this.canvas);
-            if (!rect || !rect.width || !rect.height || !state.pixels) return;
+            if (!rect || !rect.width || !rect.height || !state.bitmap) return;
             paintTransformedCanvasRect(this, state, rect, style);
         }
         createImageData(widthOrImageData, height, settings) {

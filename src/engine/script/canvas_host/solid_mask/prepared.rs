@@ -29,12 +29,16 @@ impl Sample {
     }
 }
 
-pub(super) struct Paint {
+pub(in crate::engine::script::canvas_host) struct Paint {
     samples: [Sample; 256],
 }
 
 impl Paint {
-    pub(super) fn shared(color: [f64; 4], opacity: f64, masked: bool) -> std::sync::Arc<Self> {
+    pub(in crate::engine::script::canvas_host) fn shared(
+        color: [f64; 4],
+        opacity: f64,
+        masked: bool,
+    ) -> std::sync::Arc<Self> {
         cache::get(color, opacity, masked)
     }
 
@@ -56,7 +60,7 @@ impl Paint {
         }
     }
 
-    pub(super) fn apply(&self, pixel: &mut [u8], coverage: u8) {
+    pub(in crate::engine::script::canvas_host) fn apply(&self, pixel: &mut [u8], coverage: u8) {
         let sample = &self.samples[usize::from(coverage)];
         if sample.alpha == 1.0 || pixel[3] == 0 {
             pixel.copy_from_slice(&sample.transparent);
@@ -68,9 +72,9 @@ impl Paint {
             pixel.fill(0);
         } else if sample.alpha != 0.0 {
             for (index, value) in pixel[..3].iter_mut().enumerate() {
-                *value = ((sample.rgb[index] + backdrop * f64::from(*value)) / alpha).round() as u8;
+                *value = super::byte((sample.rgb[index] + backdrop * f64::from(*value)) / alpha);
             }
-            pixel[3] = (alpha * 255.0).round() as u8;
+            pixel[3] = super::byte(alpha * 255.0);
         }
     }
 }

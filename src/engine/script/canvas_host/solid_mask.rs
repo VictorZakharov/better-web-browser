@@ -6,7 +6,8 @@ use super::*;
 use std::borrow::Cow;
 mod prepared;
 mod scalar;
-pub(super) use scalar::source_over;
+pub(super) use prepared::Paint;
+pub(super) use scalar::{byte, source_over};
 
 #[cfg(test)]
 mod compact_tests;

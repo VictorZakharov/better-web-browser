@@ -60,11 +60,23 @@ fn finish(args: &[JsValue], destination: Cow<'_, [u8]>) -> JsValue {
         .map_or(JsValue::Null, JsValue::Bytes)
 }
 
-fn render(
-    request: &Request,
-    destination: Cow<'_, [u8]>,
-    clip: Option<&super::raster_clip::Clip<'_>>,
-) -> Option<Vec<u8>> {
+/// Whether nothing about this rectangle can be declined. A turned one can, pixel by pixel.
+pub(super) fn is_certain(args: &[JsValue]) -> bool {
+    let Some(JsValue::String(encoded)) = args.get(1) else {
+        return false;
+    };
+    encoded.len() <= 2048
+        && serde_json::from_str::<Request>(encoded)
+            .is_ok_and(|request| prepare(&request).is_some_and(|shape| shape.aligned))
+}
+
+struct Shape {
+    inverse: [f64; 6],
+    polygon: [[f64; 2]; 4],
+    aligned: bool,
+}
+
+fn prepare(request: &Request) -> Option<Shape> {
     let pixels = (request.width as usize).checked_mul(request.height as usize)?;
     if pixels == 0
         || pixels > MAX_CANVAS_PIXELS
@@ -72,7 +84,6 @@ fn render(
         || request.height > 16384
         || request.left.checked_add(request.width)? > 16384
         || request.top.checked_add(request.height)? > 16384
-        || destination.len() != pixels.checked_mul(4)?
         || !request.opacity.is_finite()
         || !(0.0..=1.0).contains(&request.opacity)
         || request
@@ -87,7 +98,6 @@ fn render(
                 .iter()
                 .any(|v| !v.is_finite() || !(0.0..=255.0).contains(v))
         })
-        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
     {
         return None;
     }
@@ -115,13 +125,35 @@ fn render(
     {
         return None;
     }
-    let [min_x, min_y, max_x, max_y] = geometry::bounds(&polygon);
     let aligned = b == 0.0 && c == 0.0 || a == 0.0 && d == 0.0;
     // Bound convex clipping work independently of the bitmap memory limit.
     // Oversized affine paints keep the interruptible scalar fallback.
     if request.color.is_some() && !aligned && pixels > 1024 * 1024 {
         return None;
     }
+    Some(Shape {
+        inverse,
+        polygon,
+        aligned,
+    })
+}
+
+fn render(
+    request: &Request,
+    destination: Cow<'_, [u8]>,
+    clip: Option<&super::raster_clip::Clip<'_>>,
+) -> Option<Vec<u8>> {
+    let Shape {
+        inverse,
+        polygon,
+        aligned,
+    } = prepare(request)?;
+    if destination.len() != request.width as usize * request.height as usize * 4
+        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
+    {
+        return None;
+    }
+    let [min_x, min_y, max_x, max_y] = geometry::bounds(&polygon);
     let [ia, ib, ic, id, ie, iff] = inverse;
     let [rx, ry, rw, rh] = request.rect;
     // Validate options before mutating the Rust-owned bridge allocation. If

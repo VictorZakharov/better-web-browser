@@ -113,18 +113,22 @@ fn render(request: &Request, destination: &[u8], mask: Option<&[u8]>) -> Option<
     render_clipped(request, Cow::Borrowed(destination), mask, None)
 }
 
-fn render_clipped(
-    request: &Request,
-    destination: Cow<'_, [u8]>,
-    mask: super::shader_mask::Samples<'_>,
-    clip: Option<&super::raster_clip::Clip<'_>>,
-) -> Option<Vec<u8>> {
+/// Whether painting this gradient through a path can only fail for the path.
+pub(super) fn is_certain(args: &[JsValue]) -> bool {
+    let Some(JsValue::String(source)) = args.get(1) else {
+        return false;
+    };
+    source.len() <= MAX_REQUEST_BYTES
+        && serde_json::from_str::<Request>(source)
+            .is_ok_and(|request| admitted_shader(&request).is_some())
+}
+
+fn admitted_shader(request: &Request) -> Option<Shader<'static>> {
     let pixels = (request.width as usize).checked_mul(request.height as usize)?;
     if pixels == 0
         || pixels > MAX_CANVAS_PIXELS
         || request.width > 16384
         || request.height > 16384
-        || destination.len() != pixels.checked_mul(4)?
         || pixels.checked_mul(request.stops.len().checked_add(2)?)? > MAX_SHADER_WORK
         || request.left.unsigned_abs() > 16384
         || request.top.unsigned_abs() > 16384
@@ -139,6 +143,17 @@ fn render_clipped(
         // Preserve the scalar implementation rather than silently flatten it.
         return None;
     }
+    Some(shader)
+}
+
+fn render_clipped(
+    request: &Request,
+    destination: Cow<'_, [u8]>,
+    mask: super::shader_mask::Samples<'_>,
+    clip: Option<&super::raster_clip::Clip<'_>>,
+) -> Option<Vec<u8>> {
+    let shader = admitted_shader(request)?;
+    // `render` checks the destination's length against the region.
     super::shader_mask::render(
         request.width,
         request.height,

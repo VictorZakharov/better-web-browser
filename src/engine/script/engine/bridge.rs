@@ -206,7 +206,10 @@ fn host_call_callback(
 ) {
     let operation = operation::Operation::read(scope, arguments.get(0));
     let operation: &str = &operation;
-    if matches!(operation, "canvasPaintPaths" | "canvasArcPointsDirect") {
+    if matches!(
+        operation,
+        "canvasPaintPaths" | "canvasPaintLater" | "canvasSettle" | "canvasArcPointsDirect"
+    ) {
         canvas_direct::dispatch(scope, operation, arguments, return_value);
         return;
     }

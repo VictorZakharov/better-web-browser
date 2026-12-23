@@ -171,6 +171,6 @@ fn malformed_batches_leave_the_bitmap_unchanged() {
     refuse(&|values| values[8] = 1.5, &clips, size);
     refuse(&|values| values[9] = 2.0, &clips, size);
     refuse(&|values| values[10] = 4096.0, &clips, size);
-    refuse(&|values| values[11] = 3.0, &clips, size);
+    refuse(&|values| values[11] = 5.0, &clips, size);
     refuse(&|values| values[14] = 9.0, &clips, size);
 }

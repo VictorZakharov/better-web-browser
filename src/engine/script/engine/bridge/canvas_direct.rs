@@ -1,7 +1,9 @@
-//! Canvas operations that read and write the engine's own typed arrays during
-//! one synchronous call, so a small stroke does not copy whole bitmap regions.
+//! Canvas operations that read and write the engine's own typed arrays, so a
+//! small stroke does not copy whole bitmap regions. Paints wait on a tape: the
+//! script settles a bitmap before it looks at it, see `canvas_later.js`.
 use super::*;
-use crate::engine::script::canvas_host::{curves, path_batch};
+use crate::engine::script::canvas_host::{curves, later::Later, path_batch, tape::Tape};
+use std::rc::Rc;
 
 pub(super) fn dispatch(
     scope: &mut v8::PinScope,
@@ -26,11 +28,76 @@ pub(super) fn dispatch(
         let count = arc(scope, &arguments);
         bridge.profile_bridge(operation, started);
         output.set_int32(count);
-    } else {
-        let painted = paint(scope, &arguments).is_some();
-        bridge.profile_bridge(operation, started);
-        output.set_bool(painted);
+        return;
     }
+    let number = match operation {
+        "canvasPaintPaths" => paint(scope, &arguments),
+        "canvasPaintLater" => paint_later(scope, &arguments),
+        _ => settle(scope, &arguments),
+    };
+    bridge.profile_bridge(operation, started);
+    // Zero: nothing was queued.
+    output.set_double(number.unwrap_or(0) as f64);
+}
+
+/// The agent's tape. Isolate slots are dropped before the isolate, and dropping
+/// the tape waits for its helper, so no paint outlives the bitmaps' owner.
+fn tape(scope: &mut v8::PinScope) -> Rc<Tape> {
+    if let Some(tape) = scope.get_slot::<Rc<Tape>>() {
+        return tape.clone();
+    }
+    let tape = Rc::new(Tape::default());
+    scope.set_slot(tape.clone());
+    tape
+}
+
+fn settle(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
+    let number = args.get(1).number_value(scope)?;
+    if let Some(tape) = scope.get_slot::<Rc<Tape>>() {
+        tape.settle(number as u64);
+    }
+    None
+}
+
+/// Arguments: bitmap, its width and height, the region's left, top, right and
+/// bottom, the operator, whether the bitmap is opaque, then those of the
+/// painter with null for the pixels.
+fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
+    if !args.get(1).is_uint8_clamped_array() {
+        return None;
+    }
+    let mut numbers = [0; 6];
+    for (index, number) in (2..).zip(&mut numbers) {
+        *number = count(scope, args, index)?;
+    }
+    let [width, height, left, top, right, bottom] = numbers;
+    let operator = args.get(8).to_rust_string_lossy(scope);
+    let opaque = args.get(9).is_true();
+    let mut values = Vec::with_capacity(16);
+    for index in 10..args.length() {
+        values.push(values::value_from_v8(scope, args.get(index)).ok()?);
+    }
+    let region = [left, top, right, bottom];
+    let later = Later::new(values, &operator, opaque, [width, height], region)?;
+    let bitmap = Span::of(scope, args.get(1))?;
+    if bitmap.length != width.checked_mul(height)?.checked_mul(4)? {
+        return None;
+    }
+    Some(tape(scope).post(later.pixels(), move || {
+        // SAFETY: the span keeps the storage alive, and the script settles this
+        // paint before it reads, writes or hands over the bitmap.
+        let painted = later.paint(unsafe { bitmap.bytes_mut() });
+        debug_assert!(painted.is_some(), "an admitted canvas paint was declined");
+    }))
+}
+
+fn count(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    index: i32,
+) -> Option<usize> {
+    let value = args.get(index).integer_value(scope)?;
+    usize::try_from(value).ok().filter(|value| *value <= 65536)
 }
 
 /// Reads the arc from the first numbers of the array and writes its points over
@@ -68,7 +135,7 @@ fn arc(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> i32 {
 
 /// Arguments: bitmap, its width and height, path numbers, path count, geometry,
 /// geometry length, then the clips the paths refer to.
-fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<()> {
+fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
     if args.length() < 8
         || !args.get(1).is_uint8_clamped_array()
         || !args.get(4).is_float64_array()
@@ -76,11 +143,8 @@ fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Opti
     {
         return None;
     }
-    let count = |index| {
-        let value = args.get(index).integer_value(scope)?;
-        usize::try_from(value).ok().filter(|value| *value <= 65536)
-    };
-    let (width, height, paths, geometry_length) = (count(2)?, count(3)?, count(5)?, count(7)?);
+    let [width, height] = [count(scope, args, 2)?, count(scope, args, 3)?];
+    let [paths, geometry_length] = [count(scope, args, 5)?, count(scope, args, 7)?];
     let numbers = Span::of(scope, args.get(4))?.numbers(paths * path_batch::NUMBERS)?;
     let geometry = Span::of(scope, args.get(6))?.numbers(geometry_length)?;
     let bitmap = Span::of(scope, args.get(1))?;
@@ -95,16 +159,20 @@ fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Opti
         }
         clips.push(clip);
     }
-    // SAFETY: the spans keep their fixed, unshared storage alive, and no clip
-    // shares bytes with the bitmap. The painter calls neither script nor V8, and
-    // its threads end before it returns.
-    let clips: Vec<&[u8]> = clips.iter().map(|clip| unsafe { clip.bytes() }).collect();
-    let bitmap = unsafe { bitmap.bytes_mut() };
-    path_batch::paint(bitmap, &numbers, &geometry, &clips, [width, height])
+    let pixels = path_batch::pixels(&numbers);
+    Some(tape(scope).post(pixels, move || {
+        // SAFETY: the spans keep their fixed, unshared storage alive, and no clip
+        // shares bytes with the bitmap. Clips never change once made, and the
+        // script settles this paint before it touches the bitmap. The painter
+        // calls neither script nor V8.
+        let clips: Vec<&[u8]> = clips.iter().map(|clip| unsafe { clip.bytes() }).collect();
+        let bitmap = unsafe { bitmap.bytes_mut() };
+        path_batch::paint(bitmap, &numbers, &geometry, &clips, [width, height]);
+    }))
 }
 
-/// A typed array's bytes in storage that script cannot resize, share or detach
-/// while this synchronous call runs.
+/// A typed array's bytes in storage that script cannot resize or share. Detaching
+/// moves the storage's ownership; the span keeps its own.
 struct Span {
     storage: v8::SharedRef<v8::BackingStore>,
     offset: usize,

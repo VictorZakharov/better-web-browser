@@ -51,6 +51,6 @@
         const path = canvasPathArgument(this, pathOrRule);
         const fillRule = canvasFillRule(canvasPathData.has(pathOrRule) ? rule : pathOrRule);
         const state = stateForCanvas(this.canvas);
-        if (!state.pixels) return;
+        if (!state.bitmap) return;
         canvasDrawingState(this).clipBits = canvasRasterClip(path, fillRule, state, canvasDrawingState(this).clipBits);
     };

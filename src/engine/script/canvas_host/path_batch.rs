@@ -1,4 +1,4 @@
-//! Solid source-over paths painted together inside the canvas bitmap.
+//! Solid source-over paths and rectangles painted together inside the canvas bitmap.
 //!
 //! The general painter takes one JSON request plus copies of the affected pixels
 //! and returns new pixels. A texture made of thousands of short strokes spends
@@ -15,17 +15,19 @@ use super::coverage::Region;
 use super::coverage_storage::Coverage;
 use super::mask_cache::{self, Kind};
 use super::path::Part;
+use super::pool;
 use super::raster_clip::Clip;
+use super::solid_mask::{Paint, byte};
 use super::*;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Numbers of one path, in the order the script writes them.
 pub(in crate::engine::script) const NUMBERS: usize = 22;
 pub(in crate::engine::script) const MAX_PATHS: usize = 256;
 pub(in crate::engine::script) const MAX_GEOMETRY: usize = 32768;
-/// Threads cost more to start than a few small shapes cost to rasterize.
-const PATHS_PER_THREAD: usize = 16;
+/// Waking a thread costs more than a few small shapes cost to rasterize.
+const PATHS_PER_THREAD: usize = 4;
 /// A long batch is a texture being drawn once, so its shapes are not looked up
 /// or kept; an animated drawing repeats a few and finds them in the cache.
 const MAX_CACHED_BATCH: usize = 64;
@@ -45,7 +47,25 @@ struct Item<'a> {
     color: [f64; 4],
     opacity: f64,
     clip: Option<Clip<'a>>,
-    kind: Kind,
+    shape: Shape,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Path(Kind),
+    /// Every pixel of the region, painted source-over.
+    Full,
+    /// Every pixel of the region takes the colour's bytes.
+    Replace,
+}
+
+/// The painted area, which stands for the work of a batch.
+pub(in crate::engine::script) fn pixels(numbers: &[f64]) -> usize {
+    let (entries, _) = numbers.as_chunks::<NUMBERS>();
+    entries
+        .iter()
+        .map(|entry| (entry[2] * entry[3]) as usize)
+        .sum()
 }
 
 /// Returns `None`, with no pixel changed, for a malformed batch.
@@ -77,10 +97,21 @@ pub(in crate::engine::script) fn paint(
     }
     let masks = coverages(&items);
     for (item, mask) in items.iter().zip(&masks) {
+        let [left, top, width, height] = item.place;
+        if !matches!(item.shape, Shape::Path(_)) {
+            for (row, pixels) in bitmap
+                .chunks_exact_mut(bitmap_width * 4)
+                .skip(top)
+                .take(height)
+                .enumerate()
+            {
+                item.fill(row * width, &mut pixels[left * 4..][..width * 4]);
+            }
+            continue;
+        }
         // The script admits only paths with coverage; an unexpected refusal
         // paints nothing rather than failing the paths around it.
         let Some(mask) = mask else { continue };
-        let [left, top, width, _] = item.place;
         super::solid_mask::composite_coverage_in_bitmap(
             mask,
             bitmap,
@@ -124,12 +155,14 @@ impl<'a> Item<'a> {
         };
         let (own, rest) = geometry.split_at_checked(length)?;
         *geometry = rest;
-        let kind = match numbers[11] {
-            0.0 | 1.0 => Kind::Fill,
+        let shape = match numbers[11] {
+            0.0 | 1.0 => Shape::Path(Kind::Fill),
             2.0 => {
                 pen(numbers)?;
-                Kind::Stroke
+                Shape::Path(Kind::Stroke)
             }
+            3.0 => Shape::Full,
+            4.0 => Shape::Replace,
             _ => return None,
         };
         Some(Self {
@@ -139,8 +172,28 @@ impl<'a> Item<'a> {
             color,
             opacity,
             clip,
-            kind,
+            shape,
         })
+    }
+
+    /// Paints one row of a rectangle, whose first pixel is `start` in its region.
+    fn fill(&self, start: usize, row: &mut [u8]) {
+        let paint = Paint::shared(self.color, self.opacity, false);
+        let bytes = self.color.map(byte);
+        for (index, pixel) in row.chunks_exact_mut(4).enumerate() {
+            if self
+                .clip
+                .as_ref()
+                .is_some_and(|clip| !clip.allows(start + index))
+            {
+                continue;
+            }
+            if self.shape == Shape::Replace {
+                pixel.copy_from_slice(&bytes);
+            } else {
+                paint.apply(pixel, 255);
+            }
+        }
     }
 
     fn rasterize(&self) -> Option<Vec<u8>> {
@@ -153,9 +206,14 @@ impl<'a> Item<'a> {
             antialias: true,
         };
         let parts = parts(self.geometry)?;
-        match self.kind {
-            Kind::Fill => super::fill::rasterize_fill(region, self.numbers[11] == 1.0, parts),
-            Kind::Stroke => super::path::rasterize_stroke(region, pen(self.numbers)?, parts),
+        match self.shape {
+            Shape::Path(Kind::Fill) => {
+                super::fill::rasterize_fill(region, self.numbers[11] == 1.0, parts)
+            }
+            Shape::Path(Kind::Stroke) => {
+                super::path::rasterize_stroke(region, pen(self.numbers)?, parts)
+            }
+            Shape::Full | Shape::Replace => None,
         }
     }
 
@@ -171,30 +229,42 @@ impl<'a> Item<'a> {
 }
 
 fn coverages(items: &[Item<'_>]) -> Vec<Option<Arc<Coverage>>> {
-    if items.len() > MAX_CACHED_BATCH {
-        let threads = (items.len() / PATHS_PER_THREAD).min(bands::available_threads());
-        return rasterize(&items.iter().collect::<Vec<_>>(), threads);
+    let paths = (0..items.len())
+        .filter_map(|index| match items[index].shape {
+            Shape::Path(kind) => Some((index, kind)),
+            Shape::Full | Shape::Replace => None,
+        })
+        .collect::<Vec<_>>();
+    let mut masks = vec![None; items.len()];
+    let cached = paths.len() <= MAX_CACHED_BATCH;
+    let mut missing = Vec::with_capacity(paths.len());
+    for (index, kind) in paths {
+        let key = if cached {
+            items[index].key()
+        } else {
+            Vec::new()
+        };
+        if cached {
+            masks[index] = mask_cache::find_packed(kind, "batch", &key);
+        }
+        if masks[index].is_none() {
+            missing.push((index, kind, key));
+        }
     }
-    let keys = items.iter().map(Item::key).collect::<Vec<_>>();
-    let mut masks = std::iter::zip(items, &keys)
-        .map(|(item, key)| mask_cache::find_packed(item.kind, "batch", key))
-        .collect::<Vec<_>>();
-    let missing = (0..items.len())
-        .filter(|&index| masks[index].is_none())
-        .collect::<Vec<_>>();
     // A few shapes are worth several threads when they are large.
     let pixels = missing
         .iter()
-        .map(|&index| items[index].place[2] * items[index].place[3])
+        .map(|(index, ..)| items[*index].place[2] * items[*index].place[3])
         .sum();
-    let threads = bands::threads_for(pixels).min(missing.len());
+    let many = (missing.len() / PATHS_PER_THREAD).min(pool::available_threads());
+    let threads = bands::threads_for(pixels).max(many).min(missing.len());
     let wanted = missing
         .iter()
-        .map(|&index| &items[index])
+        .map(|(index, ..)| &items[*index])
         .collect::<Vec<_>>();
-    for (index, mask) in missing.into_iter().zip(rasterize(&wanted, threads)) {
-        if let Some(mask) = &mask {
-            mask_cache::keep_packed(items[index].kind, "batch", &keys[index], mask);
+    for ((index, kind, key), mask) in missing.into_iter().zip(rasterize(&wanted, threads)) {
+        if cached && let Some(mask) = &mask {
+            mask_cache::keep_packed(kind, "batch", &key, mask);
         }
         masks[index] = mask;
     }
@@ -207,38 +277,18 @@ fn rasterize(items: &[&Item<'_>], threads: usize) -> Vec<Option<Arc<Coverage>>> 
         return items.iter().map(|item| coverage(item)).collect();
     }
     let next = AtomicUsize::new(0);
-    let run = || {
-        let mut done = Vec::new();
+    let masks = items.iter().map(|_| OnceLock::new()).collect::<Vec<_>>();
+    pool::run(threads, &|| {
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(index) else {
-                return done;
-            };
-            done.push((index, coverage(item)));
-        }
-    };
-    let mut masks = vec![None; items.len()];
-    std::thread::scope(|scope| {
-        // The calling thread works too. If another thread cannot start or fails,
-        // the paths it did not finish are done below.
-        let helpers: Vec<_> = (1..threads)
-            .map_while(|_| {
-                std::thread::Builder::new()
-                    .name("breeze-canvas-raster".into())
-                    .spawn_scoped(scope, run)
-                    .ok()
-            })
-            .collect();
-        for (index, mask) in run().into_iter().chain(
-            helpers
-                .into_iter()
-                .filter_map(|helper| helper.join().ok())
-                .flatten(),
-        ) {
-            masks[index] = mask;
+            let Some(item) = items.get(index) else { return };
+            let _ = masks[index].set(coverage(item));
         }
     });
-    masks
+    // A thread that failed left its path undone.
+    std::iter::zip(items, masks)
+        .map(|(item, mask)| mask.into_inner().unwrap_or_else(|| coverage(item)))
+        .collect()
 }
 
 fn parts(geometry: &[f64]) -> Option<Vec<Part>> {
