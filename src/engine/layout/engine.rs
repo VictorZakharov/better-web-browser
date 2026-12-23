@@ -121,17 +121,23 @@ fn layout_page_for_output<M: TextMeasurer>(
         &computed_styles
     };
     // Top-layer boxes are still suppressed by display:none ancestry (CSS Position 4 §3.1).
-    let fullscreen_root = Node::shadow_including_descendants(&page.dom.document).find(|node| {
-        node.is_fullscreen()
-            && std::iter::successors(Some(node.clone()), |node| node.shadow_including_parent())
-                .filter(|node| node.element().is_some())
-                .all(|node| {
-                    styles
-                        .styles
-                        .get(&node.id())
-                        .is_some_and(|style| style.display != Display::None)
-                })
-    });
+    let fullscreen_root = Node::any_fullscreen_elements()
+        .then(|| Node::shadow_including_descendants(&page.dom.document))
+        .and_then(|mut nodes| {
+            nodes.find(|node| {
+                node.is_fullscreen()
+                    && std::iter::successors(Some(node.clone()), |node| {
+                        node.shadow_including_parent()
+                    })
+                    .filter(|node| node.element().is_some())
+                    .all(|node| {
+                        styles
+                            .styles
+                            .get(&node.id())
+                            .is_some_and(|style| style.display != Display::None)
+                    })
+            })
+        });
     let mut root = request
         .root
         .clone()
