@@ -90,11 +90,11 @@ fn render_and_read(fallback: bool) -> Option<Vec<u8>> {
     let commands = encoder.finish(&Default::default());
     unsafe { queue.clone().as_hal::<Dx12>() }
         .unwrap()
-        .add_signal_fence(bridge.fence12.clone(), 1);
+        .add_signal_fence(bridge.rendered.fence12.clone(), 1);
     queue.submit(&[commands]);
     let _keep: Arc<_> = texture;
     unsafe {
-        bridge.context.Wait(&bridge.fence11, 1).unwrap();
+        bridge.context.Wait(&bridge.rendered.fence11, 1).unwrap();
         let mut description = D3D11_TEXTURE2D_DESC::default();
         shared.native11.GetDesc(&mut description);
         description.Usage = D3D11_USAGE_STAGING;
@@ -135,4 +135,31 @@ fn hardware_frames_cross_to_direct3d_11_after_the_fence() {
 #[test]
 fn software_probe() {
     println!("{:?}", render_and_read(true));
+}
+
+/// Direct3D 12 can be frames ahead of the copies, whose numbers must not take it back.
+#[test]
+fn a_late_copy_does_not_undo_a_rendered_frame() {
+    let adapter = backend::instance()
+        .request_adapters(&wgt::RequestAdapterOptions::default(), wgt::Backends::DX12)
+        .unwrap()
+        .into_iter()
+        .find(|adapter| adapter.get_info().device_type == wgt::DeviceType::Cpu)
+        .unwrap();
+    let (device, _queue) = adapter
+        .request_device(&wgt::DeviceDescriptor::default())
+        .unwrap();
+    let raw = unsafe { device.clone().as_hal::<Dx12>() }
+        .unwrap()
+        .raw_device()
+        .clone();
+    let bridge = Bridge::new(&raw).unwrap();
+    unsafe {
+        bridge.rendered.fence12.Signal(3).unwrap();
+        bridge.context.Wait(&bridge.rendered.fence11, 3).unwrap();
+        bridge.context.Signal(&bridge.copied.fence11, 1).unwrap();
+        bridge.context.Flush();
+    }
+    assert!(bridge.copied.finish(1));
+    assert_eq!((bridge.rendered.reached(), bridge.copied.reached()), (3, 1));
 }

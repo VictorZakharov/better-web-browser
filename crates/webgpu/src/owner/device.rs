@@ -331,6 +331,12 @@ impl Owner {
         self.waiter.wait(fence, value, Work::FrameReady(canvas))
     }
 
+    /// The other waiter may be blocked on a frame that finishes later than this copy.
+    pub(crate) fn wait_copy(&self, fence: ID3D12Fence, value: u64, canvas: Id) {
+        self.copy_waiter
+            .wait(fence, value, Work::RetryFrame(canvas));
+    }
+
     pub(super) fn destroy_device(&mut self, id: Id) -> Handled {
         let device = self.objects.device(id)?;
         device.native.destroy();
