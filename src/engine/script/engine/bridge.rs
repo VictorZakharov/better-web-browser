@@ -8,6 +8,7 @@ mod errors;
 use errors::{allocation_error, throw_error};
 mod canvas_direct;
 mod canvas_inspect;
+mod direct;
 #[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
@@ -207,6 +208,9 @@ fn host_call_callback(
 ) {
     let operation = operation::Operation::read(scope, arguments.get(0));
     let operation: &str = &operation;
+    if direct::answer(scope, operation, &arguments, &mut return_value) {
+        return;
+    }
     if matches!(
         operation,
         "canvasPaintPaths" | "canvasPaintLater" | "canvasSettle" | "canvasArcPointsDirect"
