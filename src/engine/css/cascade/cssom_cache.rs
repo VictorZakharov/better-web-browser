@@ -22,7 +22,21 @@ impl StyleSet {
     /// `node`'s style, computed with its uncached composed ancestors when needed. Pseudo-element
     /// styles are computed by the query that asks for one.
     pub(crate) fn computed_style_for_node(&mut self, node: &NodeRef) -> Option<&ComputedStyle> {
-        if !self.styles.contains_key(&node_id(node)) {
+        self.style_through_ancestors(node, false)
+    }
+
+    /// `computed_style_for_node`, or `None` when `node` or an ancestor has `display: none`.
+    /// Nothing below that ancestor is styled: closed menus can hold most of a document.
+    pub(crate) fn rendered_style_for_node(&mut self, node: &NodeRef) -> Option<&ComputedStyle> {
+        self.style_through_ancestors(node, true)
+    }
+
+    fn style_through_ancestors(
+        &mut self,
+        node: &NodeRef,
+        rendered_only: bool,
+    ) -> Option<&ComputedStyle> {
+        if rendered_only || !self.styles.contains_key(&node_id(node)) {
             let mut ancestors = std::iter::successors(Some(node.clone()), Node::composed_parent)
                 .collect::<Vec<_>>();
             ancestors.reverse();
@@ -35,8 +49,7 @@ impl StyleSet {
                 let style = match self.styles.get(&id) {
                     Some(style) => Arc::clone(style),
                     None => {
-                        let style =
-                            Arc::new(self.compute_style(&ancestor, parent_style.as_deref()));
+                        let style = self.compute_style(&ancestor, parent_style.as_ref());
                         self.layout_generations.mark(&ancestor);
                         self.styles.insert(id, Arc::clone(&style));
                         self.style_log.record(id);
@@ -46,6 +59,9 @@ impl StyleSet {
                         style
                     }
                 };
+                if rendered_only && style.display == Display::None {
+                    return None;
+                }
                 parent_style = Some(style);
             }
         }
@@ -142,7 +158,7 @@ impl StyleSet {
         };
         let parent = Node::composed_parent(element);
         let parent = parent.and_then(|parent| self.styles.get(&node_id(&parent)).cloned());
-        if self.compute_style(element, parent.as_deref()) == *previous {
+        if self.compute_style(element, parent.as_ref()) == previous {
             // The rules of its pseudo-elements may still match differently.
             self.remove_generated_pseudos(&HashSet::from([id]));
         } else {
@@ -171,6 +187,7 @@ impl StyleSet {
 
     fn forget_style(&mut self, id: NodeId) {
         self.animation_candidates.remove(&id);
+        self.remembered.borrow_mut().forget(id);
         if self.styles.remove(&id).is_some() {
             self.layout_generations.forget(id);
             self.remove_generated_pseudos(&HashSet::from([id]));

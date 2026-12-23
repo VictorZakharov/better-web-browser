@@ -14,6 +14,7 @@ mod parts;
 mod presentational;
 mod pseudo;
 mod refresh;
+mod remembered;
 mod revert_origin;
 mod root_units;
 mod scope;
@@ -72,6 +73,7 @@ pub struct StyleSet {
     generated_styles: NodeMap<NodeId, Arc<ComputedStyle>>,
     compiled: std::rc::Rc<sheets::CompiledRules>,
     ancestor_filters: std::cell::RefCell<super::selector_match::AncestorFilterCache>,
+    remembered: std::cell::RefCell<remembered::RememberedStyles>,
     // A shared inherited variable map is inspected by every descendant with var() rules.
     revert_layer_variables: std::cell::RefCell<InheritedLayerRevertCache>,
     revert_variables: std::cell::RefCell<InheritedLayerRevertCache>,
@@ -246,6 +248,7 @@ impl StyleSet {
             generated_styles: NodeMap::default(),
             compiled,
             ancestor_filters: std::cell::RefCell::default(),
+            remembered: Default::default(),
             revert_layer_variables: std::cell::RefCell::default(),
             revert_variables: std::cell::RefCell::default(),
             revert_placeholder: Default::default(),

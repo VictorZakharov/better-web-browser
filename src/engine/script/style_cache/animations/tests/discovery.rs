@@ -62,3 +62,21 @@ fn ancestor_changes_start_and_remove_candidates_without_a_frame_delay() {
         assert_eq!(snapshot_len(&mut state), count, "{classes}");
     }
 }
+
+#[test]
+fn candidates_inside_a_closed_menu_are_not_cascaded() {
+    let markup = format!(
+        "<style>@keyframes fade{{to{{opacity:.5}}}} .glow{{animation:fade 1s}} .closed{{display:none}}</style><aside class=closed>{}</aside><b class=glow></b>",
+        "<i class=glow></i>".repeat(500)
+    );
+    let mut state = host(&markup);
+    assert_eq!(snapshot_len(&mut state), 1);
+    assert!(state.computed_styles.as_ref().unwrap().1.styles.len() < 10);
+    let menu = Node::descendants(&state.document)
+        .find(|node| node.tag_name() == Some("aside"))
+        .unwrap();
+    menu.set_attr("class", "");
+    state.record_mutation(Some(&menu), MutationKind::Attribute("class"));
+    // The snapshot is bounded at 64 targets.
+    assert_eq!(snapshot_len(&mut state), 64);
+}

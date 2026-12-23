@@ -119,7 +119,7 @@ impl StyleSet {
         &self,
         cache: &mut SharingCache,
         node: &NodeRef,
-        parent: Option<&ComputedStyle>,
+        parent: Option<&Arc<ComputedStyle>>,
         parent_group: ShareGroup,
     ) -> (Arc<ComputedStyle>, ShareGroup, Option<NodeRef>) {
         let eligible = self.sharing_eligible(node);
@@ -129,13 +129,13 @@ impl StyleSet {
             #[cfg(debug_assertions)]
             assert_eq!(
                 *style,
-                self.compute_style(node, parent),
+                self.cascade_style(node, parent.map(Arc::as_ref)),
                 "shared style differs from a full cascade for {:?}",
                 node.tag_name()
             );
             return (style, group, Some(source));
         }
-        let style = Arc::new(self.compute_style(node, parent));
+        let style = self.compute_style(node, parent);
         let group = cache.new_group();
         if eligible {
             cache.insert(node, parent_group, group);
@@ -159,14 +159,14 @@ impl StyleSet {
             })
             && Node::assigned_slot(node).is_none();
         if !shareable {
-            return Arc::new(self.compute_style(node, Some(parent)));
+            return self.compute_style(node, Some(parent));
         }
         if let Some((_, style)) = cache.text.get(&Arc::as_ptr(parent)) {
             #[cfg(debug_assertions)]
-            assert_eq!(**style, self.compute_style(node, Some(parent)));
+            assert_eq!(**style, self.cascade_style(node, Some(parent)));
             return Arc::clone(style);
         }
-        let style = Arc::new(self.compute_style(node, Some(parent)));
+        let style = self.compute_style(node, Some(parent));
         cache.text.insert(
             Arc::as_ptr(parent),
             (Arc::clone(parent), Arc::clone(&style)),

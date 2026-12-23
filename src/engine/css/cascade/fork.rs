@@ -45,6 +45,7 @@ impl StyleSet {
             generated_styles,
             compiled: std::rc::Rc::clone(&self.compiled),
             ancestor_filters: Default::default(),
+            remembered: Default::default(),
             revert_layer_variables: Default::default(),
             revert_variables: Default::default(),
             revert_placeholder: self.revert_placeholder.clone(),

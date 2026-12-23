@@ -113,6 +113,7 @@ impl StyleSet {
         // Disconnected nodes' former ancestors carry new DOM versions; their generations go.
         for node in &disconnected {
             self.layout_generations.forget(*node);
+            self.remembered.borrow_mut().forget(*node);
         }
         // Anchors evaluated while choosing roots supersede what their recalculation recorded.
         self.has_results
@@ -130,7 +131,7 @@ impl StyleSet {
         stats
     }
 
-    pub(super) fn compute_subtree(&mut self, node: &NodeRef, parent: Option<&ComputedStyle>) {
+    pub(super) fn compute_subtree(&mut self, node: &NodeRef, parent: Option<&Arc<ComputedStyle>>) {
         let root = node_id(node);
         let mut cache = sharing::SharingCache::default();
         let mut pending = vec![(node.clone(), cache.new_group())];
@@ -172,7 +173,7 @@ impl StyleSet {
     pub(super) fn recompute_subtree(
         &mut self,
         node: &NodeRef,
-        parent: Option<&ComputedStyle>,
+        parent: Option<&Arc<ComputedStyle>>,
         stats: &mut StyleRefreshStats,
     ) {
         self.recompute_tree(node, parent, stats, |_, _| true);
@@ -183,7 +184,7 @@ impl StyleSet {
     pub(super) fn recompute_tree(
         &mut self,
         node: &NodeRef,
-        parent: Option<&ComputedStyle>,
+        parent: Option<&Arc<ComputedStyle>>,
         stats: &mut StyleRefreshStats,
         mut descend: impl FnMut(&NodeRef, bool) -> bool,
     ) {

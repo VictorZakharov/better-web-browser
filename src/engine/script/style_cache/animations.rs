@@ -56,18 +56,7 @@ fn frames(
 impl HostState {
     pub(in crate::engine::script) fn css_animation_rendered(&mut self, node: &NodeRef) -> bool {
         let (version, mut styles) = self.take_computed_styles();
-        let mut current = Some(node.clone());
-        let mut rendered = self.is_connected(node);
-        while let Some(ancestor) = current {
-            if styles
-                .computed_style_for_node(&ancestor)
-                .is_some_and(|style| style.display == crate::engine::css::Display::None)
-            {
-                rendered = false;
-                break;
-            }
-            current = Node::composed_parent(&ancestor);
-        }
+        let rendered = self.is_connected(node) && styles.rendered_style_for_node(node).is_some();
         self.computed_styles = Some((version, styles));
         rendered
     }
@@ -168,26 +157,11 @@ impl HostState {
                 continue;
             }
             let Some(settings) = styles
-                .computed_style_for_node(&node)
+                .rendered_style_for_node(&node)
                 .map(|style| Arc::clone(&style.animation))
             else {
                 continue;
             };
-            let mut current = Some(node.clone());
-            let mut rendered = true;
-            while let Some(ancestor) = current {
-                if styles
-                    .computed_style_for_node(&ancestor)
-                    .is_some_and(|style| style.display == crate::engine::css::Display::None)
-                {
-                    rendered = false;
-                    break;
-                }
-                current = Node::composed_parent(&ancestor);
-            }
-            if !rendered {
-                continue;
-            }
             // Discovery is synchronous: no author callback can change the
             // cascade between this target's blocks or animation names. A new
             // snapshot creates new inputs, including inherited parent effects.
