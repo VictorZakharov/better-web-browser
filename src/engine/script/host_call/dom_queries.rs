@@ -40,6 +40,39 @@ pub(in crate::engine::script) fn version(state: &HostState, id: u32) -> f64 {
         .map_or(0.0, |node| node.own_mutation_version() as f64)
 }
 
+/// The first child of the document's `<html>` element with one of these names, which is how
+/// HTML defines both `document.head` and `document.body`.
+/// https://html.spec.whatwg.org/multipage/dom.html#the-body-element-2
+fn html_child(state: &mut HostState, document: u32, names: [&str; 2]) -> u32 {
+    let is_html = |node: &NodeRef, names: [&str; 2]| {
+        node.element().is_some_and(|element| {
+            element.name.ns == html5ever::ns!(html) && names.contains(&&*element.name.local)
+        })
+    };
+    let found = state.node(document).and_then(|document| {
+        let root = document
+            .children
+            .borrow()
+            .iter()
+            .find(|node| node.element().is_some())
+            .cloned()?;
+        if !is_html(&root, ["html"; 2]) {
+            return None;
+        }
+        let children = root.children.borrow();
+        children.iter().find(|node| is_html(node, names)).cloned()
+    });
+    found.map(|node| state.id_for(&node)).unwrap_or_default()
+}
+
+pub(in crate::engine::script) fn document_head(state: &mut HostState, document: u32) -> u32 {
+    html_child(state, document, ["head"; 2])
+}
+
+pub(in crate::engine::script) fn document_body(state: &mut HostState, document: u32) -> u32 {
+    html_child(state, document, ["body", "frameset"])
+}
+
 pub(super) fn dispatch(
     operation: &str,
     args: &[JsValue],
@@ -70,6 +103,8 @@ pub(super) fn dispatch(
             let id = argument_id(args, 1);
             JsValue::from(parent(state, id))
         }
+        "documentHead" => JsValue::from(document_head(state, argument_id(args, 1))),
+        "documentBody" => JsValue::from(document_body(state, argument_id(args, 1))),
         "isInclusiveAncestor" => {
             let (ancestor, node) = (argument_id(args, 1), argument_id(args, 2));
             JsValue::Boolean(is_inclusive_ancestor(state, ancestor, node))
