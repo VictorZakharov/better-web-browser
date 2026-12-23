@@ -136,6 +136,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/canvas_context_bindings.js"),
     webgl_bootstrap!(),
     include_str!("bootstrap/canvas_presentation.js"),
+    include_str!("bootstrap/webgl_direct_calls.js"),
     include_str!("bootstrap/traversal.js"),
     include_str!("bootstrap/traversal_iterator.js"),
     include_str!("bootstrap/dom_implementation.js"),

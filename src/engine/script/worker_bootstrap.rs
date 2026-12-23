@@ -113,6 +113,7 @@ pub(super) const WORKER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/canvas_text_shadow.js"),
     include_str!("bootstrap/canvas_context_bindings.js"),
     super::bootstrap::webgl_bootstrap!(),
+    include_str!("bootstrap/webgl_direct_calls.js"),
     super::bootstrap::webgpu_bootstrap!("globalThis.navigator"),
     include_str!("bootstrap/geometry_matrix.js"),
     include_str!("bootstrap/geometry_matrix_dictionary.js"),

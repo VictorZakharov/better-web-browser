@@ -42,7 +42,8 @@ fn typed_uniform_detachment_checks_do_not_allocate_temporary_views() {
                 r#"{PROGRAM}
             temporaryViews=0;
             const data=new Float32Array([.25,.5,.75,1]);
-            for(let i=0;i<3;i++)gl.uniform4fv(color,data);
+            // An explicit range keeps the general method, which admits detached lists.
+            for(let i=0;i<3;i++)gl.uniform4fv(color,data,0,0);
             assert(temporaryViews==={expected},'temporary view admission count');
             assert(String(gl.getUniform(p,color))==='0.25,0.5,0.75,1','actual native uniform');
             structuredClone(data.buffer,{{transfer:[data.buffer]}});
