@@ -68,6 +68,9 @@ pub struct FrameWriter<W> {
     next_sequence: u64,
 }
 
+/// Payloads up to this size are copied behind their header instead of written separately.
+const JOINED_PAYLOAD: usize = 4096;
+
 impl<W: Write> FrameWriter<W> {
     pub fn new(inner: W, session: RendererSessionId) -> Self {
         Self {
@@ -112,15 +115,25 @@ impl<W: Write> FrameWriter<W> {
         put_u32(&mut header[12..16], payload.len() as u32);
         put_u64(&mut header[16..24], self.session.get());
         put_u64(&mut header[24..32], sequence);
-        self.inner.write_all(&header)?;
-        self.inner.write_all(payload)?;
+        if payload.len() <= JOINED_PAYLOAD {
+            // One pipe write, and one wake-up of the reader, for the many small messages.
+            let mut frame = [0_u8; HEADER_LENGTH + JOINED_PAYLOAD];
+            frame[..HEADER_LENGTH].copy_from_slice(&header);
+            frame[HEADER_LENGTH..][..payload.len()].copy_from_slice(payload);
+            self.inner
+                .write_all(&frame[..HEADER_LENGTH + payload.len()])?;
+        } else {
+            self.inner.write_all(&header)?;
+            self.inner.write_all(payload)?;
+        }
         self.inner.flush()?;
         Ok(())
     }
 }
 
 pub struct FrameReader<R> {
-    inner: R,
+    /// Holds a small message's header and payload after one read of the pipe.
+    inner: std::io::BufReader<R>,
     session: RendererSessionId,
     next_sequence: u64,
     max_payload: usize,
@@ -129,7 +142,7 @@ pub struct FrameReader<R> {
 impl<R: Read> FrameReader<R> {
     pub fn new(inner: R, session: RendererSessionId) -> Self {
         Self {
-            inner,
+            inner: std::io::BufReader::new(inner),
             session,
             next_sequence: 1,
             max_payload: MAX_FRAME_PAYLOAD.max(crate::limits::MAX_STORAGE_SYNC_FRAME_BYTES),
@@ -150,10 +163,6 @@ impl<R: Read> FrameReader<R> {
     pub fn read_renderer(&mut self) -> Result<RendererMessage, ProtocolError> {
         let (kind, payload) = self.read_frame(Direction::Renderer)?;
         decode_renderer(kind, &payload)
-    }
-
-    pub fn into_inner(self) -> R {
-        self.inner
     }
 
     fn read_frame(&mut self, direction: Direction) -> Result<(u16, Vec<u8>), ProtocolError> {
