@@ -13,6 +13,7 @@ use std::rc::Rc;
 mod comments;
 mod declarations;
 pub(crate) mod font_faces;
+mod log;
 pub(super) use comments::strip_comments;
 pub(crate) mod keyframes;
 mod nesting;
@@ -21,6 +22,7 @@ mod scope;
 mod shadow_selectors;
 mod style_selectors;
 pub(super) use declarations::parse_declarations;
+pub(super) use log::{ParseLog, RuleBlocks};
 pub(super) use scope::CssScope;
 pub(crate) use scope::import_scope_prelude;
 pub(crate) use scope::scope_boundary_text;
@@ -60,6 +62,10 @@ impl Rule {
     /// Identifies a parsed rule payload shared between compiled cascades.
     pub(super) fn data_ptr(&self) -> *const RuleData {
         Rc::as_ptr(&self.data)
+    }
+
+    pub(super) fn payload(&self) -> Rc<RuleData> {
+        Rc::clone(&self.data)
     }
 }
 
@@ -128,7 +134,7 @@ pub(super) fn parse_stylesheet_with_rule_budget(
     scope: RuleScope,
     rule_budget: usize,
 ) {
-    let mut events = Vec::new();
+    let mut log = ParseLog::default();
     parse_stylesheet_with_layer_events(
         css,
         base_url,
@@ -139,7 +145,7 @@ pub(super) fn parse_stylesheet_with_rule_budget(
         rule_budget,
         None,
         &[],
-        &mut events,
+        &mut log,
     );
 }
 
@@ -154,13 +160,14 @@ pub(super) fn parse_stylesheet_with_layer_events(
     rule_budget: usize,
     implicit_scope_root: Option<NodeId>,
     import_scope_prefixes: &[String],
-    events: &mut Vec<LayerEvent>,
+    log: &mut ParseLog<'_>,
 ) {
     if output.len() >= MAX_PAGE_CSS_RULES || rule_budget == 0 {
         return;
     }
     let (css, _) = bounded_utf8_prefix(css, MAX_CSS_SOURCE_BYTES);
     let css = strip_comments(css);
+    log.begin(&css);
     let rule_limit = output
         .len()
         .saturating_add(MAX_CSS_RULES_PER_STYLESHEET.min(rule_budget))
@@ -192,7 +199,7 @@ pub(super) fn parse_stylesheet_with_layer_events(
         false,
         implicit_scope_root,
         &mut next_anonymous,
-        events,
+        log,
     );
 }
 
@@ -211,7 +218,7 @@ fn parse_rule_list(
     relative_scope_selectors: bool,
     implicit_scope_root: Option<NodeId>,
     next_anonymous: &mut u64,
-    events: &mut Vec<LayerEvent>,
+    log: &mut ParseLog<'_>,
 ) {
     if nesting_depth >= MAX_CSS_NESTING_DEPTH || output.len() >= rule_limit {
         return;
@@ -234,7 +241,7 @@ fn parse_rule_list(
                 for name in paths {
                     let mut path = current_layer.to_vec();
                     path.extend(name);
-                    events.push(LayerEvent::Declare(path));
+                    log.push(LayerEvent::Declare(path));
                 }
             }
             cursor = semicolon + 1;
@@ -264,7 +271,7 @@ fn parse_rule_list(
                     relative_scope_selectors,
                     implicit_scope_root,
                     next_anonymous,
-                    events,
+                    log,
                 );
             }
         } else if at_rule_prelude(prelude, "supports").is_some() {
@@ -283,7 +290,7 @@ fn parse_rule_list(
                     relative_scope_selectors,
                     implicit_scope_root,
                     next_anonymous,
-                    events,
+                    log,
                 );
             }
         } else if let Some(name) = layer_prelude(prelude) {
@@ -297,7 +304,7 @@ fn parse_rule_list(
                 cursor = close + 1;
                 continue;
             }
-            events.push(LayerEvent::Declare(path.clone()));
+            log.push(LayerEvent::Declare(path.clone()));
             parse_rule_list(
                 body,
                 base_url,
@@ -312,7 +319,7 @@ fn parse_rule_list(
                 relative_scope_selectors,
                 implicit_scope_root,
                 next_anonymous,
-                events,
+                log,
             );
         } else if let Some(boundaries) = at_rule_prelude(prelude, "scope") {
             if let Some(boundary) =
@@ -335,11 +342,20 @@ fn parse_rule_list(
                         implicit_scope_root,
                         rule_limit,
                         next_anonymous,
-                        events,
+                        log,
                     },
                 );
             }
         } else if !prelude.starts_with('@') {
+            let scoped = relative_scope_selectors || !css_scopes.is_empty();
+            let offset = log.offset(prelude, body, scoped);
+            if offset.is_some_and(|offset| {
+                log.repeat(offset, current_layer, next_order, output, rule_limit)
+            }) {
+                cursor = close + 1;
+                continue;
+            }
+            let start = output.len();
             nesting::parse_style_rule(
                 prelude,
                 body,
@@ -357,9 +373,12 @@ fn parse_rule_list(
                     implicit_scope_root,
                     rule_limit,
                     next_anonymous,
-                    events,
+                    log,
                 },
             );
+            if let Some(offset) = offset {
+                log.parsed(offset, start, output.len(), rule_limit);
+            }
         }
         cursor = close + 1;
     }

@@ -2,7 +2,7 @@
 use super::style_selectors::{StyleSelector, parse_style_selectors};
 use super::*;
 
-pub(super) struct Context<'a> {
+pub(super) struct Context<'a, 'log> {
     pub(super) base_url: &'a str,
     pub(super) environment: MediaEnvironment,
     pub(super) next_order: &'a mut u32,
@@ -13,7 +13,7 @@ pub(super) struct Context<'a> {
     pub(super) implicit_scope_root: Option<NodeId>,
     pub(super) rule_limit: usize,
     pub(super) next_anonymous: &'a mut u64,
-    pub(super) events: &'a mut Vec<LayerEvent>,
+    pub(super) log: &'a mut ParseLog<'log>,
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +34,7 @@ pub(super) fn parse_style_rule(
     depth: usize,
     layer: &[LayerSegment],
     parent: Option<&[StyleSelector]>,
-    context: &mut Context<'_>,
+    context: &mut Context<'_, '_>,
 ) {
     if depth >= MAX_CSS_NESTING_DEPTH || context.output.len() >= context.rule_limit {
         return;
@@ -56,7 +56,7 @@ fn parse_style_contents(
     layer: &[LayerSegment],
     selectors: &[StyleSelector],
     emit_empty_initial: bool,
-    context: &mut Context<'_>,
+    context: &mut Context<'_, '_>,
 ) {
     if depth >= MAX_CSS_NESTING_DEPTH {
         return;
@@ -91,7 +91,7 @@ fn parse_style_contents(
                     for path in paths {
                         let mut complete = layer.to_vec();
                         complete.extend(path);
-                        context.events.push(LayerEvent::Declare(complete));
+                        context.log.push(LayerEvent::Declare(complete));
                     }
                 }
             }
@@ -118,7 +118,7 @@ fn parse_style_contents(
                     } else {
                         continue;
                     }
-                    context.events.push(LayerEvent::Declare(path.clone()));
+                    context.log.push(LayerEvent::Declare(path.clone()));
                     parse_style_contents(body, depth + 1, &path, selectors, false, context);
                 } else if let Some(boundaries) = at_rule_prelude(prelude, "scope") {
                     let parents = selectors
@@ -148,7 +148,7 @@ fn parse_style_contents(
                                 implicit_scope_root: context.implicit_scope_root,
                                 rule_limit: context.rule_limit,
                                 next_anonymous: &mut *context.next_anonymous,
-                                events: &mut *context.events,
+                                log: &mut *context.log,
                             },
                         );
                     }
@@ -167,7 +167,7 @@ fn emit_rules(
     selectors: &[StyleSelector],
     declarations: Vec<Declaration>,
     layer: &[LayerSegment],
-    context: &mut Context<'_>,
+    context: &mut Context<'_, '_>,
 ) {
     for parsed in selectors {
         if context.output.len() >= context.rule_limit {
@@ -191,9 +191,7 @@ fn emit_rules(
                 css_scopes: context.css_scopes.to_vec(),
             }),
         });
-        context
-            .events
-            .push(LayerEvent::Rule(context.output.len() - 1));
+        context.log.push(LayerEvent::Rule(context.output.len() - 1));
         *context.next_order = context.next_order.wrapping_add(1);
     }
 }
@@ -202,7 +200,7 @@ fn emit_rules(
 pub(super) fn emit_scoped_declarations(
     text: &str,
     layer: &[LayerSegment],
-    context: &mut Context<'_>,
+    context: &mut Context<'_, '_>,
 ) {
     let declarations = parse_declarations(text);
     if declarations.is_empty() {

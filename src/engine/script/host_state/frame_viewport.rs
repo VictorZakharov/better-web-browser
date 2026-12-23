@@ -52,12 +52,9 @@ impl HostState {
         {
             return;
         }
-        self.media_environment = environment;
         self.layout_viewport_width = width;
         self.layout_viewport_height = height;
-        self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
-        self.computed_styles = None;
-        self.offset_parent_styles = None;
+        self.change_media_environment(environment);
         self.layout_geometry_initialized = false;
         self.pending_invalidation
             .record(&self.document, None, MutationKind::Viewport);

@@ -10,7 +10,8 @@ impl StyleSet {
     /// Generated pseudo-element boxes are detached nodes owned by one set, so the copy creates
     /// its own. Layout generations carry over, so the snapshot's script geometry can replay the
     /// page's retained layouts, except above generated content, whose layouts refer to one
-    /// set's boxes (see `LayoutGenerations::forked`). Caches derived from matching start empty.
+    /// set's boxes (see `LayoutGenerations::forked`). Other caches derived
+    /// from matching start empty.
     pub(crate) fn fork(&self) -> Self {
         let mut generated_nodes =
             NodeMap::with_capacity_and_hasher(self.generated_nodes.len(), Default::default());
@@ -45,7 +46,7 @@ impl StyleSet {
             generated_styles,
             compiled: std::rc::Rc::clone(&self.compiled),
             ancestor_filters: Default::default(),
-            remembered: Default::default(),
+            remembered: std::rc::Rc::clone(&self.remembered),
             revert_layer_variables: Default::default(),
             revert_variables: Default::default(),
             revert_placeholder: self.revert_placeholder.clone(),

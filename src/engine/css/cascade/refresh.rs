@@ -166,6 +166,7 @@ impl StyleSet {
                 pending.extend(children.map(|child| (child, group)));
             }
         }
+        self.remembered.borrow_mut().finish_traversal();
         #[cfg(test)]
         sharing::LAST_STATS.with(|stats| stats.set(cache.stats));
     }
@@ -279,6 +280,7 @@ impl StyleSet {
                 stats.removed_styles += self.forget_deferred_styles(&node, false);
             }
         }
+        self.remembered.borrow_mut().finish_traversal();
         #[cfg(test)]
         sharing::LAST_STATS.with(|stats| stats.set(cache.stats));
     }

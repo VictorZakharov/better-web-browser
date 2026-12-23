@@ -51,7 +51,7 @@ pub(super) fn parse_scope_contents(
     body: &str,
     depth: usize,
     layer: &[LayerSegment],
-    context: &mut nesting::Context<'_>,
+    context: &mut nesting::Context<'_, '_>,
 ) {
     if depth >= MAX_CSS_NESTING_DEPTH {
         return;
@@ -79,7 +79,7 @@ pub(super) fn parse_scope_contents(
                     context.relative_scope_selectors,
                     context.implicit_scope_root,
                     context.next_anonymous,
-                    context.events,
+                    context.log,
                 );
             }
             nesting::BlockItem::Statement(text) => {
@@ -87,7 +87,7 @@ pub(super) fn parse_scope_contents(
                     for name in paths {
                         let mut path = layer.to_vec();
                         path.extend(name);
-                        context.events.push(LayerEvent::Declare(path));
+                        context.log.push(LayerEvent::Declare(path));
                     }
                 }
             }
