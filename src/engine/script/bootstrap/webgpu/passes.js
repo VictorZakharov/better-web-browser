@@ -98,10 +98,20 @@
 
     const gpuRenderCommands = (prototype, type) => {
         gpuSetPipeline(prototype, type, 'GPURenderPipeline');
-        gpuMethod(prototype, type, 'setIndexBuffer', 2, (encoder, buffer, format, offset = 0, size = undefined) => {
+        gpuHot(prototype, 'setIndexBuffer', 2, function(buffer, format, offset = 0, size = undefined) {
+            const encoder = gpuRecord(this, type);
+            gpuNeed(arguments.length, 2, 'setIndexBuffer');
             const id = gpuUse(encoder, buffer, 'GPUBuffer');
             format = gpuIndexFormat(format, 'indexFormat') === 'uint16' ? 16 : 32;
-            gpuRecordCommand(encoder, gpuOps.setIndexBuffer, [id, format, gpuU64(offset, 'offset'), gpuOptional(size, 'size')]);
+            offset = gpuU64(offset, 'offset');
+            size = gpuOptional(size, 'size');
+            const packet = gpuBegin(encoder, gpuOps.setIndexBuffer, 4);
+            if (!packet) return;
+            const words = packet.words;
+            words[packet.length++] = id;
+            words[packet.length++] = format;
+            words[packet.length++] = offset;
+            words[packet.length++] = size;
         });
         gpuHot(prototype, 'setVertexBuffer', 2, function(slot, buffer, offset = 0, size = undefined) {
             const encoder = gpuRecord(this, type);

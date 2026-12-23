@@ -24,7 +24,8 @@
             size === undefined ? undefined : gpuU64(size, 'size'), 'data');
         if (canvasPrivateByteLength(source) % 4 !== 0)
             throw new GpuDOMException('writeBuffer needs a multiple of 4 bytes', 'OperationError');
-        gpuPost({op:'writeBuffer', device:queue.device.id, buffer:id, offset:bufferOffset}, source);
+        // Written out because a frame may make hundreds of these.
+        gpuPostText(`{"op":"writeBuffer","device":${queue.device.id},"buffer":${id},"offset":${bufferOffset}}`, source);
     });
     const gpuDataLayout = gpuDictionary('GPUTexelCopyBufferLayout',
         [['offset', gpuU64, 0], ['bytesPerRow', gpuU32], ['rowsPerImage', gpuU32]]);

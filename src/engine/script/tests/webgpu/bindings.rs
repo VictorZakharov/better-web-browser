@@ -93,3 +93,37 @@ fn replacing_a_document_ends_its_devices() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn sequences_read_arrays_in_order_and_never_reach_author_prototypes() {
+    run(r#"
+        const device=await newDevice(),done=await clean(device);
+        const buffer=device.createBuffer({size:1024,usage:GPUBufferUsage.UNIFORM});
+        const layout=device.createBindGroupLayout({entries:[{binding:0,visibility:1,buffer:{hasDynamicOffset:true}}]});
+        const group=device.createBindGroup({layout,entries:[{binding:0,resource:{buffer,size:16}}]});
+        const target=device.createTexture({size:[4,4],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT}).createView();
+        const pass=offsets=>{const encoder=device.createCommandEncoder();
+            const pass=encoder.beginRenderPass({colorAttachments:[{view:target,loadOp:'clear',storeOp:'store'}]});
+            pass.setBindGroup(0,group,offsets);pass.end();device.queue.submit([encoder.finish()])};
+        // Items are read and converted one after another, and what is added meanwhile counts too.
+        const seen=[],offsets=[];
+        for(const index of [0,1])Object.defineProperty(offsets,index,{enumerable:true,configurable:true,
+            get(){seen.push('get'+index);return {valueOf(){seen.push('read'+index);return 0}}}});
+        assert(await scoped(device,()=>pass(offsets)),'two offsets for one binding');
+        equal(seen,['get0','read0','get1','read1'],'order');
+        const growing=[{valueOf(){growing.push(256);return 0}}];
+        assert(await scoped(device,()=>pass(growing)),'an added offset');
+        assert(await scoped(device,()=>pass(new Array(12).fill(0))),'twelve offsets');
+        assert(await scoped(device,()=>pass([]))!==null,'no offset');
+        const leaked=[];
+        for(const index of [0,1,2])Object.defineProperty(Array.prototype,index,{configurable:true,
+            get(){return undefined},set(value){leaked.push(value)}});
+        try{pass([256]);pass(new Set([512]))}finally{for(const index of [0,1,2])delete Array.prototype[index]}
+        equal(leaked.length,0,'leaked');
+        const next=Object.getPrototypeOf([][Symbol.iterator]()),original=next.next;let calls=0;
+        next.next=function(){calls++;return original.call(this)};
+        try{pass([256])}finally{next.next=original}
+        assert(calls>=2,'a replaced iterator is used');
+        await done();
+        "#);
+}

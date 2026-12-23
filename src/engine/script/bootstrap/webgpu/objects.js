@@ -69,9 +69,10 @@
     const gpuLabel = (prototype, type) => gpuGetter(prototype, type, 'label', record => record.label,
         (record, value) => { record.label = gpuUsv(value); });
 
-    const gpuPost = (message, bytes = null) => {
-        if (bytes === null) host('webGpuPost', gpuStringify(message));
-        else host('webGpuPost', gpuStringify(message), bytes);
+    const gpuPost = (message, bytes = null) => gpuPostText(gpuStringify(message), bytes);
+    const gpuPostText = (text, bytes) => {
+        if (bytes === null) host('webGpuPost', text);
+        else host('webGpuPost', text, bytes);
         gpuWatch();
     };
 
@@ -111,7 +112,7 @@
     let gpuRetained = null;
     const gpuReference = type => value => {
         const record = gpuRecord(value, type);
-        if (gpuRetained !== null) gpuPush(gpuRetained, value);
+        if (gpuRetained !== null) gpuRetain(gpuRetained, value);
         return record.id;
     };
     const gpuTextureOrView = value => gpuReference(gpuIs(value, 'GPUTexture') ? 'GPUTexture' : 'GPUTextureView')(value);

@@ -7,7 +7,7 @@
     const gpuOps = gpuCreate(null);
     for (const name of Object.keys(webGpuOperations)) gpuOps[name] = webGpuOperations[name];
     const GpuDoubles = Float64Array;
-    const gpuPacket = () => ({words:new GpuDoubles(64), length:0, strings:[], retained:[], current:0, passes:0,
+    const gpuPacket = () => ({words:new GpuDoubles(64), length:0, strings:[], retained:null, current:0, passes:0,
         finished:false});
     const gpuReserve = (packet, count) => {
         const needed = packet.length + count;
@@ -43,10 +43,12 @@
         const packet = gpuBegin(encoder, operation, values.length);
         if (packet) for (let index = 0; index < values.length; index++) packet.words[packet.length++] = values[index];
     };
+    /// Keep an object alive with its packet. Frames name thousands, and a linked list needs neither
+    /// an author's `Array.prototype` nor a property definition for each.
     const gpuRetain = (packet, value) => {
         // Consecutive calls usually repeat the same few objects.
-        const list = packet.retained, count = list.length;
-        if (count === 0 || list[count - 1] !== value) gpuPush(list, value);
+        const last = packet.retained;
+        if (last === null || last.value !== value) packet.retained = {value, before:last};
     };
     const gpuUse = (encoder, value, type) => {
         const record = gpuRecord(value, type);
@@ -56,7 +58,7 @@
     /// Convert a descriptor while keeping every object it names alive.
     const gpuConvertRetained = (encoder, convert, value) => {
         const outer = gpuRetained;
-        gpuRetained = encoder.packet.retained;
+        gpuRetained = encoder.packet;
         try { return convert(value); } finally { gpuRetained = outer; }
     };
     const gpuOptional = (value, path) => value === undefined ? NaN : gpuU64(value, path);
