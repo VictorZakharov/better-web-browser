@@ -123,9 +123,25 @@ fn html_css_and_javascript_produce_a_real_renderer_presentation() {
                 }), "HTML text and CSS color missing: {:?}", presentation.layout.items);
                 break;
             }
-            RendererEvent::Presentation(_) | RendererEvent::Diagnostic { .. } => {}
+            // The parser yields after a few milliseconds, so a busy machine may present the page
+            // before its script. Like the browser, continue it when its next timer is due.
+            RendererEvent::Presentation(presentation) => {
+                resume(&session, document, presentation.next_timer_micros);
+            }
+            RendererEvent::RuntimeUpdate(update) => {
+                resume(&session, document, update.next_timer_micros);
+            }
+            RendererEvent::Diagnostic { .. } => {}
             event => panic!("unexpected event in renderer smoke: {event:?}"),
         }
     }
     session.shutdown().expect("clean shutdown");
+}
+
+fn resume(session: &RendererSession, document: DocumentId, next_timer_micros: Option<u64>) {
+    let due = Duration::from_micros(next_timer_micros.expect("an unfinished page has a timer"));
+    std::thread::sleep(due);
+    session
+        .advance_time(document, due, 64)
+        .expect("advance the page clock");
 }
