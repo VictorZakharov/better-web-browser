@@ -15,6 +15,9 @@ pub(super) struct Budget {
     source_work: usize,
     serialization_work: usize,
     pub(super) exhausted: bool,
+    /// The custom properties looked up so far, present or not. Together with the source text
+    /// they decide the result.
+    pub(super) read: Vec<String>,
 }
 
 impl Budget {
