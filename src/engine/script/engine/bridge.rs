@@ -16,6 +16,7 @@ mod gpu_numeric;
 mod gpu_numeric_tests;
 #[cfg(windows)]
 mod gpu_packet;
+mod image_decode;
 mod operation;
 mod paint;
 mod values;
@@ -211,6 +212,10 @@ fn host_call_callback(
         "canvasPaintPaths" | "canvasPaintLater" | "canvasSettle" | "canvasArcPointsDirect"
     ) {
         canvas_direct::dispatch(scope, operation, arguments, return_value);
+        return;
+    }
+    if matches!(operation, "canvasDecodeStart" | "canvasDecodeTake") {
+        image_decode::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if operation == "canvasBitmapHasHiddenRgb" {

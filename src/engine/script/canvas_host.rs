@@ -12,6 +12,7 @@ mod composite_layer;
 mod coverage;
 mod coverage_storage;
 pub(in crate::engine::script) mod curves;
+pub(in crate::engine::script) mod decode_task;
 pub(in crate::engine::script) mod element_images;
 mod fill;
 mod filter_color;
@@ -143,30 +144,12 @@ pub(super) fn canvas_host_call(operation: &str, args: &[JsValue]) -> JsResult<Op
         return Ok(Some(value));
     }
     if operation == "canvasDecode" {
-        let Some(bytes) = args.get(1).and_then(JsValue::as_bytes) else {
+        let Some(request) = decode_task::Request::read(args) else {
             return Err(JsNativeError::typ()
                 .with_message("ImageBitmap decoding requires an image byte array")
                 .into());
         };
-        let options = crate::engine::image_decode::DecodeOptions {
-            ignore_orientation: matches!(args.get(2), Some(JsValue::Boolean(true))),
-            ignore_color_profile: matches!(args.get(3), Some(JsValue::Boolean(true))),
-        };
-        let precise = matches!(args.get(4), Some(JsValue::Boolean(true)));
-        return Ok(Some(match decode_raster(bytes, options, precise) {
-            Some(image) => JsValue::Array(vec![
-                JsValue::from(f64::from(image.width)),
-                JsValue::from(f64::from(image.height)),
-                JsValue::Bytes(image.rgba),
-                image
-                    .rgba16
-                    .map(|words| {
-                        JsValue::Bytes(words.into_iter().flat_map(u16::to_le_bytes).collect())
-                    })
-                    .unwrap_or(JsValue::Null),
-            ]),
-            None => JsValue::Null,
-        }));
+        return Ok(Some(request.decode()));
     }
     if operation != "canvasEncode" {
         return Ok(None);

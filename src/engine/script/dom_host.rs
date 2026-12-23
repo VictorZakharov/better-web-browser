@@ -366,7 +366,7 @@ pub(super) fn dom_host_call(
                 .flatten()
                 .and_then(|root| {
                     Node::descendants(&root)
-                        .find(|node| node.attr("id").as_deref() == Some(wanted.as_str()))
+                        .find(|node| node.attr_ref("id").is_some_and(|id| *id == *wanted))
                 });
             JsValue::from(node.map(|node| state.id_for(&node)).unwrap_or_default())
         }

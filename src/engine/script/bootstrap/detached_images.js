@@ -53,7 +53,8 @@
             });
             bytesForImage.then(bytes => {
                 if (detachedImageLoads.get(element) !== state) throw imageDecodeError();
-                const decoded = host('canvasDecode', bytes, false, false, true);
+                return decodeBitmapBytes(bytes, false, false, true);
+            }).then(decoded => {
                 if (!decoded) throw imageDecodeError();
                 return decoded;
             }).then(decoded => {

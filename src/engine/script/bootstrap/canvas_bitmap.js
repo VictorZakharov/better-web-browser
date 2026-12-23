@@ -117,6 +117,21 @@
         }
         return { width, height, pixels:pixels16?narrowBitmapWords(pixels16):pixels, pixels16 };
     };
+    // Resolves to what `canvasDecode` returns. A small picture takes less time than a task.
+    const decodeBitmapBytes = (bytes, ...options) => {
+        const inPlace = () => host('canvasDecode', bytes, ...options);
+        if (canvasPrivateByteLength(bytes) < 4096) return Promise.resolve().then(inPlace);
+        const number = host('canvasDecodeStart', bytes, ...options);
+        if (!number) return Promise.resolve().then(inPlace);
+        return new Promise(resolve => {
+            const poll = () => {
+                const decoded = host('canvasDecodeTake', number);
+                if (decoded === false) queueWebGpuTask(poll, 4);
+                else resolve(decoded);
+            };
+            queueWebGpuTask(poll, 4);
+        });
+    };
     globalThis.createImageBitmap = function createImageBitmap(source, ...arguments_) {
         if (arguments.length === 0) throw new TypeError('createImageBitmap requires an image source');
         const cropped = arguments_.length >= 4;
@@ -140,9 +155,8 @@
                     output.pixels16?new preciseBitmapWords(output.pixels16):null, snapshot.originClean !== false);
             };
             const bytes = readImageBitmapBlob(source);
-            if (bytes) return Promise.resolve().then(() => {
-                const decoded = host('canvasDecode', bytes,
-                    options.imageOrientation !== 'from-image', options.colorSpaceConversion === 'none', true);
+            if (bytes) return decodeBitmapBytes(bytes, options.imageOrientation !== 'from-image',
+                options.colorSpaceConversion === 'none', true).then(decoded => {
                 if (!decoded) throw new DOMException('Image could not be decoded', 'InvalidStateError');
                 return finish({ width: decoded[0], height: decoded[1], pixels: decoded[2],
                     pixels16:decodedBitmapWords(decoded[3]) });
