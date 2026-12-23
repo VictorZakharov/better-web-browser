@@ -92,7 +92,7 @@ fn owned_pixel_readback_validates_size_before_any_native_write() {
             Err(gl::INVALID_VALUE)
         ));
         assert!(matches!(
-            context.read_pixels_data(&command(4096, 4096, 64), None),
+            context.read_pixels_data(&command(4096, 4097, 64), None),
             Err(gl::OUT_OF_MEMORY)
         ));
         assert_eq!(call(&mut context, "getError", &[], ""), json!(0));

@@ -10,8 +10,8 @@ reached 2,092,449,792 bytes of private commit and still refused render-target
 storage after driver cleanup, so it became 3 GiB. WebGPU moved native devices and
 their video memory into the same process: a game with 50 workers, 6,900 GPU
 buffers and 430 MiB of textures held 3.8 GiB in its first town, 1.4 GiB of it on
-the GPU. The limit is therefore 6 GiB. WebGL's 1280 MiB storage ledger is
-unchanged, and WebGPU has its own of 2 GiB. The default stays 1 GiB with 512 MiB
+the GPU. The limit is therefore 6 GiB. WebGL's storage ledger, which
+counts two copies, is 2560 MiB, and WebGPU's is 2 GiB. The default stays 1 GiB with 512 MiB
 for either API.
 
 Two measures keep long-lived worker pools small. The allocator commits a page

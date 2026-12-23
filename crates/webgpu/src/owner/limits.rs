@@ -106,7 +106,7 @@ pub(super) fn values(limits: &wgt::Limits) -> Map<String, Value> {
         return Map::new();
     };
     // Larger single buffers than the whole budget could never be allocated.
-    let budget = breeze_platform::renderer_budget::current().gpu_owner_bytes() as u64;
+    let budget = breeze_platform::renderer_budget::current().webgpu_bytes() as u64;
     for name in ["maxBufferSize", "maxStorageBufferBindingSize"] {
         if let Some(value) = all.get_mut(name)
             && value.as_u64().is_some_and(|value| value > budget)

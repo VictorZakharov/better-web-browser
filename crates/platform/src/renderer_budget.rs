@@ -44,10 +44,10 @@ impl RendererBudget {
     pub const fn gpu_context_bytes(self) -> usize {
         match self {
             Self::Standard => 256 * 1024 * 1024,
-            // Storage reservations count two copies and lifetime high-water
-            // capacities. Permit HiDPI render targets without enlarging the
-            // selected Job or bypassing the independent private-headroom guard.
-            Self::Graphics => 1280 * 1024 * 1024,
+            // Storage reservations count two copies and lifetime high-water capacities, so this
+            // is 1.25 GiB of storage. A measured WebGL 2 game at High used 1280 MiB before its
+            // last meshes and shaders were in. The private-headroom guard still applies.
+            Self::Graphics => 2560 * 1024 * 1024,
         }
     }
 

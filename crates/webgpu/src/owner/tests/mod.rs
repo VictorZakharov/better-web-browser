@@ -81,7 +81,13 @@ impl Gpu {
     }
 
     fn send_with(&mut self, message: Value, bytes: Vec<u8>) {
-        self.host.post(message.to_string(), bytes);
+        // The bindings write the operation first, and the host reads it there.
+        let mut fields = message.as_object().unwrap().clone();
+        let op = fields.remove("op").unwrap();
+        let rest = Value::Object(fields).to_string();
+        let comma = if rest == "{}" { "" } else { "," };
+        self.host
+            .post(format!("{{\"op\":{op}{comma}{}", &rest[1..]), bytes);
     }
 
     fn wait(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> (Value, Option<Vec<u8>>) {
