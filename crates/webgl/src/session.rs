@@ -18,6 +18,8 @@ type Bitmap = (u32, u32, Vec<u8>);
 enum Operation {
     Create(u32, u32, String, Weak<()>, bool),
     Command(u32, String, Option<Vec<u8>>),
+    /// A query whose asker may stop waiting for the answer.
+    Poll(u32, String),
     Batch(Vec<(u32, super::command_batch::Entry)>),
     Pixels(u32, String, Option<Vec<u8>>),
     Snapshot(u32, bool),
@@ -131,6 +133,9 @@ fn run(incoming: mpsc::Receiver<Request>) {
                 Reply::Command(backend.execute_owned(id, &command, bytes)),
                 Some(id),
             ),
+            Operation::Poll(id, command) => {
+                (Reply::Command(backend.execute(id, &command, None)), None)
+            }
             Operation::Batch(commands) => (Reply::Batch(backend.execute_batch(commands)), None),
             Operation::Snapshot(id, straight_alpha) => (
                 Reply::Snapshot(if straight_alpha {

@@ -36,10 +36,7 @@ impl Contexts {
 
     /// Queue an operation whose reply only names lost contexts.
     pub(super) fn send(&mut self, operation: Operation, ids: HashSet<u32>, upload_bytes: usize) {
-        while !self.inflight.is_empty()
-            && (self.inflight.len() >= MAX_FLIGHTS
-                || self.uploads_in_flight() + upload_bytes > MAX_FLYING_BYTES)
-        {
+        while !self.admits(upload_bytes) {
             self.wait_for_first();
         }
         let frame = match operation {
@@ -55,6 +52,17 @@ impl Contexts {
             }),
             None => self.apply_batch_reply(None, ids),
         }
+    }
+
+    /// Whether the waiting commands can be sent without waiting for earlier ones.
+    pub(super) fn has_room(&self) -> bool {
+        self.admits(self.pending.upload_bytes())
+    }
+
+    fn admits(&self, upload_bytes: usize) -> bool {
+        self.inflight.is_empty()
+            || (self.inflight.len() < MAX_FLIGHTS
+                && self.uploads_in_flight() + upload_bytes <= MAX_FLYING_BYTES)
     }
 
     fn uploads_in_flight(&self) -> usize {

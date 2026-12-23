@@ -30,6 +30,7 @@
     };
     const webGlResultMethods = new Set(['getAttribLocation','getUniformLocation',
         'checkFramebufferStatus','isEnabled','getVertexAttribOffset']);
+    let webGlBuilds = 0;
     const webGlMethod = (name, implementation) => {
         const arity = webGlArities[name];
         if (arity === undefined) throw new Error('Missing WebGL IDL signature: ' + name);
@@ -95,6 +96,7 @@
             const id = webGlHandle(this, value, 'WebGL' + type, name === 'useProgram');
             if (id < 0) return null;
             const result = webGlCall(this, name, [id]);
+            if (name === 'compileShader' || name === 'linkProgram') webGlObjects.get(value).build = ++webGlBuilds;
             return name === 'getAttachedShaders' ? result?.map(id => webGlObject(this, 'WebGLShader', id)) ?? null : result;
         });
     }
@@ -108,7 +110,17 @@
     });
     for (const type of ['Shader', 'Program']) webGlMethod('get' + type + 'Parameter', function(object, pname) {
         const id = webGlHandle(this, object, 'WebGL' + type);
-        return id < 0 ? null : webGlCall(this, 'get' + type + 'Parameter', [id, webGlUnsigned(pname)]);
+        if (id < 0) return null;
+        pname = webGlUnsigned(pname);
+        // Naming the build asks for an answer without waiting for the graphics thread. A build
+        // that was seen to end is over, and one that never began has nothing to wait for.
+        const own = webGlObjects.get(object), build = own.build;
+        const polls = pname === 0x91b1 && build !== undefined &&
+            webGlState(this).extensions.has('khr_parallel_shader_compile');
+        if (polls && build === 0) return true;
+        const result = webGlCall(this, 'get' + type + 'Parameter', polls ? [id, pname, build] : [id, pname]);
+        if (build && (polls ? result === true : pname === (type === 'Shader' ? 0x8b81 : 0x8b82))) own.build = 0;
+        return result;
     });
     webGlMethod('getAttribLocation', function(program, name) {
         const id = webGlHandle(this, program, 'WebGLProgram');

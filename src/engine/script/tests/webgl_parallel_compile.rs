@@ -77,3 +77,37 @@ fn completion_polling_terminates_after_loss_and_requires_readmission_after_resto
         "#,
     );
 }
+
+#[test]
+fn completion_polls_follow_each_build_and_other_queries_settle_them() {
+    super::webgl_lifecycle::run(
+        r#"
+        const canvas=document.querySelector('canvas'),gl=canvas.getContext('webgl2');
+        const ext=gl.getExtension('KHR_parallel_shader_compile');
+        const assert=(value,label)=>{if(!value)throw Error(label)};
+        const program=gl.createProgram();
+        const attach=(type,body)=>{const shader=gl.createShader(type);
+            gl.shaderSource(shader,'#version 300 es\nprecision highp float;'+body);
+            gl.compileShader(shader);gl.attachShader(program,shader);return shader};
+        const vertex=attach(gl.VERTEX_SHADER,'void main(){gl_Position=vec4(0.);}');
+        const fragment=attach(gl.FRAGMENT_SHADER,'out vec4 c;void main(){c=vec4(1.);}');
+        gl.linkProgram(program);
+        const until=(done,next)=>{const step=()=>done()?next():setTimeout(step,5);step()};
+        const complete=()=>{const value=gl.getProgramParameter(program,0x91b1);
+            assert(typeof value==='boolean','boolean while building');return value};
+        if(!ext){canvas.dataset.result='pass';}else until(complete,()=>{
+            assert(gl.getProgramParameter(program,gl.LINK_STATUS)===true,'linked');
+            assert(complete(),'stays complete');
+            gl.linkProgram(program);complete();
+            assert(gl.getProgramParameter(program,gl.LINK_STATUS)===true,'linked again');
+            assert(complete(),'the waiting query settled the second build');
+            gl.compileShader(vertex);
+            assert(gl.getShaderParameter(vertex,gl.COMPILE_STATUS)===true,'compiled');
+            assert(gl.getShaderParameter(vertex,0x91b1)===true,'shader complete');
+            assert(gl.getShaderParameter(fragment,gl.COMPILE_STATUS)===true,'other shader');
+            assert(gl.getError()===gl.NO_ERROR,'clean');
+            canvas.dataset.result='pass';
+        });
+        "#,
+    );
+}

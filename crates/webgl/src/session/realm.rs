@@ -1,6 +1,7 @@
 //! Realm registry, leases and ordered submission; native objects remain on the owner.
 use super::*;
 use crate::{ApiVersion, Options, command_batch, sync_reply_cache};
+mod build_polls;
 mod frames;
 mod local_replies;
 pub(crate) use local_replies::FenceNews;
@@ -20,6 +21,7 @@ pub struct Contexts {
     pending: command_batch::Pending,
     inflight: VecDeque<Flight>,
     fences: local_replies::Fences,
+    polls: build_polls::BuildPolls,
     frames: frames::Frames,
     profiling: bool,
 }
@@ -97,6 +99,7 @@ impl Contexts {
             self.leases.remove(&id);
             self.asynchronous.remove(&id);
             self.fences.remove(id);
+            self.polls.remove(id);
             self.frames.forget(id);
             retire(std::iter::once(id));
         }
@@ -106,6 +109,7 @@ impl Contexts {
         self.inflight.clear();
         self.sync_replies.clear();
         self.fences.clear();
+        self.polls.clear();
         self.frames.clear();
         if self.live.is_empty() {
             return;
@@ -228,7 +232,9 @@ impl Contexts {
             };
         }
         if bytes.is_none()
-            && let Some(value) = self.answer_locally(id, command)
+            && let Some(value) = self
+                .answer_locally(id, command)
+                .or_else(|| self.poll_build(id, command))
         {
             return value;
         }
