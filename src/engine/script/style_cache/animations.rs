@@ -385,6 +385,11 @@ mod tests {
                 reads_text,
                 "{rule}"
             );
+            // `:empty` cannot tell one text from another.
+            state.css_animation_snapshot();
+            let revision = state.css_animation_revision;
+            state.record_refilled_text(Some(&text));
+            assert_eq!(state.css_animation_revision, revision, "{rule}");
         }
     }
 

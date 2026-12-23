@@ -47,7 +47,15 @@ pub(super) fn set(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> 
         for removed in &removed {
             state.record_removed_subtree(removed);
         }
-        state.record_mutation(node.as_ref(), kind);
+        let filled = |text: &str| !text.trim().is_empty();
+        if kind == MutationKind::TextChildren
+            && filled(&contents)
+            && removed.iter().any(|node| filled(&node.text_content()))
+        {
+            state.record_refilled_text(node.as_ref());
+        } else {
+            state.record_mutation(node.as_ref(), kind);
+        }
         if let Some(node) = node {
             state.diagnose(format!("set textContent on {}", node_label(&node)));
         }

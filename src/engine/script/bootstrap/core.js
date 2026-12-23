@@ -63,6 +63,7 @@
     let resetAttributeNameMode = () => {};
     let transitionBeforeAttributeChange = () => null;
     let syncCssAnimations = () => {};
+    let resumeParkedAnimations = () => {};
     let transitionAfterAttributeChange = () => {};
     let invalidateMutationAncestors = () => {};
     let replaceElementInnerHtml = () => {};

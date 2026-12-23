@@ -11,6 +11,17 @@ impl HostState {
         self.record_mutation_with_render(target, kind, requires_render);
     }
 
+    /// A text change of an element that had text and still has.
+    pub(in crate::engine::script) fn record_refilled_text(&mut self, target: Option<&NodeRef>) {
+        let kind = MutationKind::TextChildren;
+        let revision = self.css_animation_revision;
+        let kept = self.keeps_every_style(target, kind, true);
+        self.record_mutation(target, kind);
+        if kept {
+            self.css_animation_revision = revision;
+        }
+    }
+
     pub(in crate::engine::script) fn record_mutation_with_render(
         &mut self,
         target: Option<&NodeRef>,
@@ -26,7 +37,7 @@ impl HostState {
         }
         self.invalidate_style_rules_for_mutation(target, kind);
         if requires_render {
-            if !self.keeps_every_style(target, kind) {
+            if !self.keeps_every_style(target, kind, false) {
                 self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
             }
             if let Some(target) = target

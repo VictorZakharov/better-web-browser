@@ -60,6 +60,13 @@
         }
         for (const target of changed) applyAnimationStyles(target);
     };
+    const parkedAnimationTargets = new Set();
+    resumeParkedAnimations = () => {
+        for (const target of parkedAnimationTargets) if (host('isConnected', nodeId(target))) {
+            parkedAnimationTargets.delete(target);
+            applyAnimationStyles(target);
+        }
+    };
     const scheduleAnimationTick = () => {
         if (animationFrameHandle !== null || ![...documentAnimations].some(animation =>
             animation.playState === 'running' && animation.playbackRate !== 0 &&
@@ -84,7 +91,12 @@
                 if (group) group.push(animation);
                 else byTarget.set(target, [animation]);
             }
-            for (const target of targets) applyAnimationStyles(target, byTarget.get(target) ?? []);
+            // Nothing shows an element outside the document, so its style waits until it is back.
+            parkedAnimationTargets.clear();
+            for (const target of targets) {
+                if (target && !host('isConnected', nodeId(target))) parkedAnimationTargets.add(target);
+                else applyAnimationStyles(target, byTarget.get(target) ?? []);
+            }
             scheduleAnimationTick();
         });
     };

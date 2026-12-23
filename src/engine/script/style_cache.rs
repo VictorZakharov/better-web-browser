@@ -40,12 +40,13 @@ impl HostState {
         &self,
         target: Option<&NodeRef>,
         kind: MutationKind<'_>,
+        stays_filled: bool,
     ) -> bool {
         !render_invalidation::rebuilds_style_rules(target, kind)
             && self
                 .computed_styles
                 .as_ref()
-                .is_some_and(|(_, styles)| !styles.mutation_can_affect_style(kind))
+                .is_some_and(|(_, styles)| !styles.mutation_can_affect_style(kind, stays_filled))
     }
 
     pub(super) fn style_rules_identity(&mut self) -> crate::engine::css::cascade::RulesIdentity {
