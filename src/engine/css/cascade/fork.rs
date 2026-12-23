@@ -45,6 +45,7 @@ impl StyleSet {
             generated_nodes,
             generated_styles,
             compiled: std::rc::Rc::clone(&self.compiled),
+            other_size: self.other_size.clone(),
             ancestor_filters: Default::default(),
             remembered: std::rc::Rc::clone(&self.remembered),
             revert_layer_variables: Default::default(),

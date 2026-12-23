@@ -24,7 +24,7 @@ impl StyleSet {
         self.viewport_width = environment.viewport_width;
         self.viewport_height = environment.viewport_height;
         self.resolution_dppx = environment.resolution_dppx;
-        let previous = std::mem::replace(&mut self.compiled, compiled);
+        let previous = self.use_rules(compiled);
         if !kept || !self.keep_styles(document, &previous, resized) {
             self.clear_computed_styles();
         }

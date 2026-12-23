@@ -73,6 +73,8 @@ pub struct StyleSet {
     generated_nodes: NodeMap<(NodeId, PseudoElement), NodeRef>,
     generated_styles: NodeMap<NodeId, Arc<ComputedStyle>>,
     compiled: std::rc::Rc<sheets::CompiledRules>,
+    /// The rules the same sheets had at the window size before (see `use_rules`).
+    other_size: Option<std::rc::Rc<sheets::CompiledRules>>,
     ancestor_filters: std::cell::RefCell<super::selector_match::AncestorFilterCache>,
     /// Shared with forks, which style the same elements from the same inputs.
     remembered: std::rc::Rc<std::cell::RefCell<remembered::RememberedStyles>>,
@@ -249,6 +251,7 @@ impl StyleSet {
             generated_nodes: NodeMap::default(),
             generated_styles: NodeMap::default(),
             compiled,
+            other_size: None,
             ancestor_filters: std::cell::RefCell::default(),
             remembered: Default::default(),
             revert_layer_variables: std::cell::RefCell::default(),

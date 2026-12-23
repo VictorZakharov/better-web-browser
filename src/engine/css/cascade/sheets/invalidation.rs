@@ -91,7 +91,7 @@ impl StyleSet {
                 &mut roots,
                 &mut elements,
             );
-            self.compiled = compiled;
+            self.use_rules(compiled);
             let mut fallbacks = outgoing.saturating_add(self.resolve_attribute_changes(
                 dom,
                 &invalidation.attribute_changes,

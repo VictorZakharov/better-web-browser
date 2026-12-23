@@ -144,3 +144,34 @@ fn a_rule_change_with_a_body_insertion_restyles_only_the_insertion_and_rule_subj
     assert!(stats.recomputed_styles < 20, "{stats:?}");
     assert_eq!(styles.styles, StyleSet::from_dom(&dom, &[], 800.0).styles);
 }
+
+#[test]
+fn going_back_to_the_other_window_size_reads_no_sheet_again() {
+    let dom = dom::parse(
+        "<style>@media (max-width:900px){p{color:red}} @keyframes a{to{color:blue}}</style><p>x",
+    );
+    let mut styles = StyleSet::from_dom(&dom, &[], 800.0);
+    let narrow = std::rc::Rc::downgrade(&styles.compiled);
+    let mut wide_environment = environment();
+    wide_environment.viewport_width = 1000.0;
+    let resize = RenderInvalidation {
+        rebuild_style_rules: true,
+        ..Default::default()
+    };
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &resize);
+    let wide = std::rc::Rc::downgrade(&styles.compiled);
+    assert!(!narrow.ptr_eq(&wide));
+
+    styles.refresh_rules_after_invalidation(&dom, "", &[], environment(), &resize);
+    assert!(narrow.ptr_eq(&std::rc::Rc::downgrade(&styles.compiled)));
+    assert_eq!(styles.styles, StyleSet::from_dom(&dom, &[], 800.0).styles);
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &resize);
+    assert!(wide.ptr_eq(&std::rc::Rc::downgrade(&styles.compiled)));
+
+    // Changed sheets make the kept rules useless, so they are let go.
+    let style = dom.elements_named("style").next().unwrap();
+    Node::set_text_content(&style, "p{color:green}");
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &dirty(&style));
+    assert!(styles.other_size.is_none());
+    assert!(narrow.upgrade().is_none() && wide.upgrade().is_none());
+}

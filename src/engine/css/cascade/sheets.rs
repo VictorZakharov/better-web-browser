@@ -86,6 +86,18 @@ impl CompiledRules {
 }
 
 impl StyleSet {
+    /// Replaces the rules and returns the ones they replace. A window that enters and leaves full
+    /// screen goes back and forth between two sizes; when they answer media queries differently,
+    /// keeping the last rules of the other size saves reading every sheet again each time.
+    fn use_rules(&mut self, compiled: Rc<CompiledRules>) -> Rc<CompiledRules> {
+        let previous = std::mem::replace(&mut self.compiled, compiled);
+        if !Rc::ptr_eq(&previous, &self.compiled) {
+            self.other_size =
+                (previous.inputs == self.compiled.inputs).then(|| Rc::clone(&previous));
+        }
+        previous
+    }
+
     fn is_for_viewport(&self, environment: MediaEnvironment) -> bool {
         self.viewport_width == environment.viewport_width
             && self.viewport_height == environment.viewport_height
@@ -104,7 +116,12 @@ impl StyleSet {
     ) -> StyleRefreshStats {
         let viewport_changed = !self.is_for_viewport(environment);
         let (removed_styles, removed_generated) = self.prune_uncomposed_styles(dom);
-        self.compiled = collect(&dom.document, base_url, external_stylesheets, environment);
+        self.use_rules(collect(
+            &dom.document,
+            base_url,
+            external_stylesheets,
+            environment,
+        ));
         // Remembered results follow the previous rules' anchor order.
         self.has_results.clear();
         self.document_base_url = base_url.to_string();
