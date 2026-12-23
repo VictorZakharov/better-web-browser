@@ -83,11 +83,25 @@ impl Length {
         }
     }
 
+    /// Whether this length itself, not one inside a math function, has viewport units.
+    fn has_viewport_units(&self) -> bool {
+        match self {
+            Self::Vw(_) | Self::Vh(_) | Self::Vmin(_) | Self::Vmax(_) => true,
+            Self::Calc {
+                vw, vh, vmin, vmax, ..
+            } => [vw, vh, vmin, vmax].iter().any(|value| **value != 0.0),
+            _ => false,
+        }
+    }
+
     pub(crate) fn resolve_viewport_units(self, width: f32, height: f32) -> Self {
         let width = width.max(1.0);
         let height = height.max(1.0);
         let minimum = width.min(height);
         let maximum = width.max(height);
+        if self.has_viewport_units() {
+            crate::engine::css::cascade::style_reads::note_viewport();
+        }
         match self {
             Self::Math(value) => value
                 .map_lengths(&|length| length.clone().resolve_viewport_units(width, height))

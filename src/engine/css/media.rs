@@ -5,6 +5,7 @@
 //! future media features from accidentally matching.
 //! https://drafts.csswg.org/mediaqueries-4/#mq-syntax
 
+pub(crate) mod answers;
 mod feature;
 mod lexer;
 mod parser;
@@ -75,6 +76,12 @@ impl MediaEnvironment {
 }
 
 pub(crate) fn media_matches_for_environment(prelude: &str, environment: MediaEnvironment) -> bool {
+    let answer = matches(prelude, environment);
+    answers::record(prelude, answer);
+    answer
+}
+
+fn matches(prelude: &str, environment: MediaEnvironment) -> bool {
     let input = prelude.trim();
     let queries = super::at_rule_prelude(input, "media").unwrap_or(input);
     let list = parse_list(queries);

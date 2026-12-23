@@ -38,6 +38,9 @@ pub(super) fn apply_css_wide_keyword(
     };
     let initial = ComputedStyle::initial();
     let unset = (property == "all").then(|| ComputedStyle::inherit_from(parent));
+    if keyword == CssWideKeyword::Inherit && !is_inherited_property(property) {
+        cascade::style_reads::note_parent();
+    }
     let source = match keyword {
         CssWideKeyword::Inherit => parent.unwrap_or(&initial),
         CssWideKeyword::Initial => &initial,

@@ -17,6 +17,29 @@ impl StyleSet {
         self.generated_nodes.clear();
         self.detached_styles.clear();
         self.animation_candidates.clear();
+        self.remembered.borrow_mut().finish_traversal();
+    }
+
+    /// Continues in another media environment, such as a resized window. The styles that the
+    /// change leaves alone are found again instead of computed.
+    pub(crate) fn change_environment(
+        &mut self,
+        document: &NodeRef,
+        document_base_url: &str,
+        external_stylesheets: &[StylesheetSource],
+        environment: MediaEnvironment,
+    ) {
+        self.compiled = sheets::collect(
+            document,
+            document_base_url,
+            external_stylesheets,
+            environment,
+        );
+        self.document_base_url = document_base_url.to_string();
+        self.viewport_width = environment.viewport_width;
+        self.viewport_height = environment.viewport_height;
+        self.resolution_dppx = environment.resolution_dppx;
+        self.clear_computed_styles();
     }
 
     /// `node`'s style, computed with its uncached composed ancestors when needed. Pseudo-element

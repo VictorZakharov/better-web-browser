@@ -106,12 +106,12 @@ impl StyleSet {
                     #[cfg(debug_assertions)]
                     assert_eq!(
                         style.as_deref(),
-                        self.generated_pseudo_style(origin, pseudo).as_ref(),
+                        self.generated_pseudo_style(origin, pseudo).as_deref(),
                         "shared {pseudo:?} style differs from a full cascade"
                     );
                     style
                 }
-                None => self.generated_pseudo_style(origin, pseudo).map(Arc::new),
+                None => self.generated_pseudo_style(origin, pseudo),
             };
             match style {
                 Some(style) => self.install_pseudo(origin, pseudo, style),
@@ -144,15 +144,17 @@ impl StyleSet {
         &self,
         origin: &NodeRef,
         pseudo: PseudoElement,
-    ) -> Option<ComputedStyle> {
+    ) -> Option<Arc<ComputedStyle>> {
         let matching = self.matching_rules(origin, Some(pseudo));
         (!matching.is_empty()).then(|| {
-            self.compute_pseudo_style_from_rules(
-                origin,
-                pseudo,
-                &self.styles[&origin.id()],
-                &matching,
-            )
+            let parent = &self.styles[&origin.id()];
+            let cascade =
+                || self.compute_pseudo_style_from_rules(origin, pseudo, parent, &matching);
+            if self.is_rememberable(origin) {
+                self.remembered_style(origin, Some(pseudo), parent, &matching, cascade)
+            } else {
+                Arc::new(cascade())
+            }
         })
     }
 

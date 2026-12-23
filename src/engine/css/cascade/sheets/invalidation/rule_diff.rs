@@ -151,7 +151,9 @@ pub(super) fn changed_rule_subjects(
     new: &CompiledRules,
     document: &NodeRef,
 ) -> Option<RuleDiff> {
-    if old.environment != new.environment
+    if !new
+        .environment
+        .is_some_and(|environment| old.serves(environment))
         || old.cross_tree_or_scoped
         || new.cross_tree_or_scoped
         || old.font_faces != new.font_faces

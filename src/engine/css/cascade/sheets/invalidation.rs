@@ -17,10 +17,13 @@ impl StyleSet {
     ) -> StyleRefreshStats {
         let compiled = collect(&dom.document, base_url, sources, environment);
         // Sharing requires exact source text, source order, URLs, shadow scope and media
-        // environment. Inline declarations also resolve URLs against the document base.
+        // answers. Values can still use the viewport, so a new one restyles below. Inline
+        // declarations also resolve URLs against the document base.
         // An identical rule set does not make DOM changes a no-op: refresh every dirty
         // subtree, including inheritance, structural selectors and generated content.
-        if Rc::ptr_eq(&compiled, &self.compiled)
+        let same_viewport = self.is_for_viewport(environment);
+        if same_viewport
+            && Rc::ptr_eq(&compiled, &self.compiled)
             && self.document_base_url == base_url
             && !invalidation.is_empty()
             && !invalidation.roots.contains(&dom.document.id())
@@ -57,7 +60,8 @@ impl StyleSet {
         }
         // A changed rule set whose difference is whole, keyed rules restyles only the subjects
         // of those rules plus the mutation roots. A document root still means everything.
-        if self.document_base_url == base_url
+        if same_viewport
+            && self.document_base_url == base_url
             && !invalidation.roots.contains(&dom.document.id())
             && let Some(diff) =
                 rule_diff::changed_rule_subjects(&self.compiled, &compiled, &dom.document)

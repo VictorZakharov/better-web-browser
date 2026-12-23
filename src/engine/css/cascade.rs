@@ -21,6 +21,7 @@ mod scope;
 mod sharing;
 mod sheets;
 mod sources;
+pub(super) mod style_reads;
 mod svg_presentation;
 pub use fallbacks::InvalidationFallbacks;
 pub(crate) use sheets::{AppendedChildDependencies, RulesIdentity};
@@ -73,7 +74,8 @@ pub struct StyleSet {
     generated_styles: NodeMap<NodeId, Arc<ComputedStyle>>,
     compiled: std::rc::Rc<sheets::CompiledRules>,
     ancestor_filters: std::cell::RefCell<super::selector_match::AncestorFilterCache>,
-    remembered: std::cell::RefCell<remembered::RememberedStyles>,
+    /// Shared with forks, which style the same elements from the same inputs.
+    remembered: std::rc::Rc<std::cell::RefCell<remembered::RememberedStyles>>,
     // A shared inherited variable map is inspected by every descendant with var() rules.
     revert_layer_variables: std::cell::RefCell<InheritedLayerRevertCache>,
     revert_variables: std::cell::RefCell<InheritedLayerRevertCache>,

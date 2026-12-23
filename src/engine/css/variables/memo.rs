@@ -7,6 +7,7 @@
 // reuses every declaration that does not refer to that colour.
 // https://drafts.csswg.org/css-variables-1/#substitute-a-var
 use super::*;
+use crate::engine::css::cascade::style_reads::{ReadVariables, note_variables};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Weak;
@@ -31,7 +32,7 @@ struct Remembered {
     // different map while this entry exists.
     properties: Weak<CustomProperties>,
     /// The referenced properties with their values, or `None` for too many of them.
-    read: Option<Box<[(String, Option<String>)]>>,
+    read: Option<ReadVariables>,
     outcome: Substitution,
 }
 
@@ -48,10 +49,7 @@ impl Remembered {
     }
 }
 
-fn referenced(
-    names: Vec<String>,
-    properties: &CustomProperties,
-) -> Option<Box<[(String, Option<String>)]>> {
+fn referenced(names: Vec<String>, properties: &CustomProperties) -> Option<ReadVariables> {
     let bytes = |name: &String| name.len() + properties.get(name).map_or(0, String::len);
     (names.len() <= MAX_REFERENCES
         && names.iter().map(bytes).sum::<usize>() <= MAX_REFERENCED_BYTES)
@@ -84,11 +82,13 @@ impl Declaration {
     pub(super) fn substitute(&self, properties: &Arc<CustomProperties>) -> Substitution {
         let mut recent = self.substitution.recent.borrow_mut();
         if let Some(known) = recent.iter().find(|known| known.is_for(properties)) {
+            note_variables(known.read.as_ref());
             return known.outcome.clone();
         }
         if let Some(index) = recent.iter().position(|known| known.holds_for(properties)) {
             recent[..=index].rotate_right(1);
             recent[0].properties = Arc::downgrade(properties);
+            note_variables(recent[0].read.as_ref());
             return recent[0].outcome.clone();
         }
         let (value, names) = substitute_and_report(&self.value, properties);
@@ -107,12 +107,14 @@ impl Declaration {
             }
             Some(value) => Substitution::Valid(value.into()),
         };
+        let read = referenced(names, properties);
+        note_variables(read.as_ref());
         recent.truncate(MAX_REMEMBERED - 1);
         recent.insert(
             0,
             Remembered {
                 properties: Arc::downgrade(properties),
-                read: referenced(names, properties),
+                read,
                 outcome: outcome.clone(),
             },
         );
