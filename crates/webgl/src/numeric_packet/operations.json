@@ -21,5 +21,5 @@
   "stencilOp", "stencilOpSeparate", "pixelStorei", "texParameteri", "texParameterf",
   "enableVertexAttribArray", "disableVertexAttribArray", "vertexAttribPointer",
   "vertexAttribIPointer", "vertexAttribDivisor", "vertexAttribDivisorANGLE",
-  "bindVertexArray", "bindVertexArrayOES", "bridgeError"
+  "bindVertexArray", "bindVertexArrayOES", "bridgeError", "bindSampler", "samplerParameteri", "samplerParameterf", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi"
 ]

@@ -145,6 +145,13 @@ impl Pending {
                 | "pauseTransformFeedback"
                 | "resumeTransformFeedback"
                 | "bindTransformFeedback"
+                | "bindSampler"
+                | "samplerParameteri"
+                | "samplerParameterf"
+                | "clearBufferfv"
+                | "clearBufferiv"
+                | "clearBufferuiv"
+                | "clearBufferfi"
                 | "deleteBuffer"
                 | "deleteTexture"
                 | "deleteFramebuffer"
@@ -210,6 +217,9 @@ mod tests {
             "uniformMatrix4fv",
             "uniformMatrix2x3fv",
             "uniform4uiv",
+            "bindSampler",
+            "samplerParameterf",
+            "clearBufferfv",
         ] {
             assert!(Pending::candidate(&format!(
                 r#"{{"op":"{op}","i":[],"f":[],"text":""}}"#
