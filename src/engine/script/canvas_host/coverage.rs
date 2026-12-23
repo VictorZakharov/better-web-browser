@@ -126,8 +126,11 @@ struct Row<'a> {
     index: usize,
     /// More than the pixels: an edge on the right border puts its remainder there.
     cells: Vec<f32>,
-    touched: std::ops::Range<usize>,
+    /// The first cell written and the end of the last one; the first is larger when none was.
+    touched: (usize, usize),
 }
+
+const UNTOUCHED: (usize, usize) = (usize::MAX, 0);
 
 impl<'a> Row<'a> {
     fn new(output: &'a mut [u8], width: usize) -> Self {
@@ -136,7 +139,7 @@ impl<'a> Row<'a> {
             width,
             index: 0,
             cells: vec![0.0; width + 2],
-            touched: usize::MAX..0,
+            touched: UNTOUCHED,
         }
     }
 
@@ -149,17 +152,14 @@ impl<'a> Row<'a> {
 
     /// Turns the cells into the row's coverage and clears them.
     fn finish(&mut self) {
-        let touched = std::mem::replace(&mut self.touched, usize::MAX..0);
-        if touched.start >= touched.end {
+        let (start, end) = std::mem::replace(&mut self.touched, UNTOUCHED);
+        if start >= end {
             return;
         }
         let output = &mut self.output[self.index * self.width..][..self.width];
-        let cells = &mut self.cells[touched.clone()];
+        let cells = &mut self.cells[start..end];
         let mut covered = 0.0f32;
-        for (output, cell) in output[touched.start.min(self.width)..]
-            .iter_mut()
-            .zip(&*cells)
-        {
+        for (output, cell) in output[start.min(self.width)..].iter_mut().zip(&*cells) {
             covered += cell;
             *output = (covered.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
@@ -194,7 +194,7 @@ impl<'a> Row<'a> {
     fn cross(&mut self, height: f64, left: f64, right: f64) {
         let first = left as usize;
         let last = (right.ceil() as usize).max(first + 1);
-        self.touched = self.touched.start.min(first)..self.touched.end.max(last + 1);
+        self.touched = (self.touched.0.min(first), self.touched.1.max(last + 1));
         let cells = &mut self.cells[first..=last];
         if let [cell, after] = cells {
             let share = height * ((left + right) / 2.0 - first as f64);

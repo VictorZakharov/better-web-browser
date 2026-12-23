@@ -156,7 +156,6 @@ impl DocumentRuntime {
             .chain(
                 self.parser_scripts
                     .resources()
-                    .into_iter()
                     .filter(|resource| !self.loaded_resources.contains(resource)),
             )
             .filter(|resource| {

@@ -164,7 +164,7 @@ fn batch_lookup_finds_what_single_lookups_find_in_requested_order() {
     assert_eq!(ordered, [last.id(), in_template.id(), in_shadow.id()]);
     // Nodes found before may have left the tree or come back since.
     Node::remove_from_parent(&last);
-    assert!(dom.find_nodes(&wanted).get(&last.id()).is_none());
+    assert!(!dom.find_nodes(&wanted).contains_key(&last.id()));
     let main = dom.elements_named("main").next().unwrap();
     assert!(Node::append_child(&main, last.clone()));
     assert_eq!(dom.find_nodes(&wanted).len(), 3);

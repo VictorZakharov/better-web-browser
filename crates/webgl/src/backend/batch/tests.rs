@@ -30,14 +30,7 @@ fn inline_packet_records_do_not_leak_scratch_arguments_between_contexts() {
         let packet = |id, op: &str, i: &[i64], f: &[f64]| {
             (
                 id,
-                Entry::Numeric(
-                    NumericCommand::new(
-                        op.into(),
-                        i.iter().copied().collect(),
-                        f.iter().copied().collect(),
-                    )
-                    .unwrap(),
-                ),
+                Entry::Numeric(NumericCommand::new(op.into(), i.to_vec(), f.to_vec()).unwrap()),
             )
         };
         assert!(

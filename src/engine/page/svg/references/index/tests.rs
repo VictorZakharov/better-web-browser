@@ -116,9 +116,7 @@ fn reference_free_svg_does_not_build_an_unused_document_index() {
     );
     let svg = page.dom.elements_named("svg").next().unwrap();
     let mut cache = IndexCache::default();
-    serialize::source_with_index(&svg, None, &mut cache)
-        .unwrap()
-        .0;
+    serialize::source_with_index(&svg, None, &mut cache).unwrap();
     assert_eq!(cache.builds, 0);
 }
 

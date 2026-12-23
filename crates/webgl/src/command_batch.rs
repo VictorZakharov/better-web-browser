@@ -21,7 +21,7 @@ pub(super) enum Entry {
 }
 
 /// Every context `entry` of context `id` belongs to.
-pub(super) fn contexts<'a>((id, entry): &'a (u32, Entry)) -> &'a [u32] {
+pub(super) fn contexts((id, entry): &(u32, Entry)) -> &[u32] {
     match entry {
         Entry::Packet(packet) => packet.contexts(),
         _ => std::slice::from_ref(id),
