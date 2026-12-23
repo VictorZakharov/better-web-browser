@@ -6,7 +6,9 @@ mod memo;
 mod substitution;
 use memo::Substitution;
 pub(super) use memo::SubstitutionMemo;
-use substitution::{substitute_component_values, substitute_variable_references};
+use substitution::{
+    substitute_and_report, substitute_component_values, substitute_variable_references,
+};
 
 const MAX_CACHED_LITERAL_BYTES: usize = 4 * 1024;
 
