@@ -6,12 +6,19 @@ use super::static_position;
 #[path = "positioned_tests.rs"]
 mod tests;
 
-pub(super) fn containing_box(style: &ComputedStyle, padding_box: RectF, inherited: RectF) -> RectF {
-    if establishes_containing_block(style) {
-        padding_box
-    } else {
-        // Static boxes without a transform do not establish a containing block.
-        inherited
+impl ContainingBlock {
+    /// The one `style`'s absolutely positioned children use: its padding box, once it is laid
+    /// out, or this one from around it. Static boxes without a transform establish none.
+    pub(super) fn or_own(self, style: &ComputedStyle, padding_box: RectF) -> Self {
+        if establishes_containing_block(style) {
+            Self {
+                rect: padding_box,
+                viewport: ViewportReads::default(),
+                ..self
+            }
+        } else {
+            self
+        }
     }
 }
 
@@ -26,6 +33,16 @@ fn establishes_containing_block(style: &ComputedStyle) -> bool {
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::engine::layout) struct AbsoluteScope {
     block: Option<RectF>,
+    /// What of the viewport `block` was taken from.
+    viewport: ViewportReads,
+    depth: usize,
+}
+
+/// A box that absolutely positioned descendants resolve against.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine::layout) struct ContainingBlock {
+    pub(super) rect: RectF,
+    viewport: ViewportReads,
     depth: usize,
 }
 
@@ -44,11 +61,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         &mut self,
         style: &ComputedStyle,
         padding_box: RectF,
+        viewport: ViewportReads,
     ) -> AbsoluteScope {
         let previous = self.absolute_scope;
         if establishes_containing_block(style) {
             self.absolute_scope = AbsoluteScope {
                 block: Some(padding_box),
+                viewport,
                 depth: previous.depth + 1,
             };
         }
@@ -58,10 +77,18 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     /// Restores the enclosing scope. Returns its containing block, and the depth of the one this
     /// box's absolutely positioned children resolve against: the innermost scope, whether this
     /// box established it or not.
-    pub(super) fn exit_absolute_scope(&mut self, previous: AbsoluteScope) -> (RectF, usize) {
+    pub(super) fn exit_absolute_scope(&mut self, previous: AbsoluteScope) -> ContainingBlock {
         let depth = self.absolute_scope.depth;
         self.absolute_scope = previous;
-        (previous.block.unwrap_or(self.viewport), depth)
+        let (rect, viewport) = match previous.block {
+            Some(rect) => (rect, previous.viewport),
+            None => (self.viewport.unread(), ViewportReads::BOTH),
+        };
+        ContainingBlock {
+            rect,
+            viewport,
+            depth,
+        }
     }
 
     pub(super) fn finish_positioned_flow_scope(
@@ -87,12 +114,11 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
     }
 
-    /// Lays out `node`'s absolutely positioned children against `containing_block`, the scope
-    /// at the given depth (`AbsoluteScope`).
+    /// Lays out `node`'s absolutely positioned children against `positioning`.
     pub(in crate::engine::layout) fn layout_positioned_children(
         &mut self,
         node: &NodeRef,
-        (containing_block, containing_depth): (RectF, usize),
+        positioning: ContainingBlock,
         content_box: RectF,
         in_flow_paint_start: usize,
         in_flow_node_start: usize,
@@ -130,10 +156,11 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 let item_start = self.output.items.len();
                 let node_start = self.output.node_paint_order.len();
                 let containing_block = if child_style.position == Position::Fixed {
-                    self.viewport
+                    self.viewport.rect()
                 } else {
-                    self.note_containing_block(containing_depth);
-                    containing_block
+                    self.note_containing_block(positioning.depth);
+                    self.viewport.note(positioning.viewport);
+                    positioning.rect
                 };
                 let metrics = self.layout_block(
                     &child,
@@ -283,18 +310,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let (positioning_x, positioning_y, positioning_width, positioning_height) =
                 if style.position == Position::Fixed {
-                    (
-                        self.viewport.x,
-                        self.viewport.y,
-                        self.viewport.width,
-                        self.viewport.height,
-                    )
+                    let viewport = self.viewport.rect();
+                    (viewport.x, viewport.y, viewport.width, viewport.height)
                 } else {
                     (
                         containing_x,
                         y,
                         containing_width,
-                        containing_height.unwrap_or(self.viewport.height),
+                        containing_height.unwrap_or_else(|| self.viewport.height()),
                     )
                 };
             let left = style.left.resolve(positioning_width, style.font_size);
@@ -322,9 +345,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             } else if let Some(right) = style.right.resolve(containing_width, style.font_size) {
                 x -= right;
             }
-            if let Some(top) = style.top.resolve(self.viewport.height, style.font_size) {
+            if let Some(top) = self
+                .viewport
+                .resolve_against_height(&style.top, style.font_size)
+            {
                 border_y += top;
-            } else if let Some(bottom) = style.bottom.resolve(self.viewport.height, style.font_size)
+            } else if let Some(bottom) = self
+                .viewport
+                .resolve_against_height(&style.bottom, style.font_size)
             {
                 border_y -= bottom;
             }

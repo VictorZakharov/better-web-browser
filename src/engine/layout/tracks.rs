@@ -126,15 +126,20 @@ pub(super) fn parse_grid_tracks(input: &str) -> Vec<GridTrack> {
     layout_grid_track_listing(input).unwrap_or_default()
 }
 
-pub(super) fn zoom_grid_tracks(tracks: &mut [GridTrack], style: &ComputedStyle, viewport: RectF) {
+pub(super) fn zoom_grid_tracks(
+    tracks: &mut [GridTrack],
+    style: &ComputedStyle,
+    viewport: &LayoutViewport,
+) {
     for track in tracks {
         match track {
             GridTrack::Fixed(value) => {
                 *value = crate::engine::css::zoom::length(
-                    &value
-                        .clone()
-                        .resolve_root_font_units(style.root_font_size / style.effective_zoom)
-                        .resolve_viewport_units(viewport.width, viewport.height),
+                    &viewport.resolve_units(
+                        value
+                            .clone()
+                            .resolve_root_font_units(style.root_font_size / style.effective_zoom),
+                    ),
                     style.effective_zoom,
                 )
             }
@@ -147,19 +152,26 @@ pub(super) fn zoom_grid_tracks(tracks: &mut [GridTrack], style: &ComputedStyle, 
     }
 }
 
-pub(super) fn resolve_grid_row_minimum(track: &GridTrack, basis: f32, font_size: f32) -> f32 {
+pub(super) fn resolve_grid_row_minimum(
+    track: &GridTrack,
+    viewport: &LayoutViewport,
+    font_size: f32,
+) -> f32 {
     match track {
         GridTrack::Auto
         | GridTrack::MinContent
         | GridTrack::MaxContent
         | GridTrack::Fraction(_) => 0.0,
-        GridTrack::Fixed(length) => length.resolve(basis, font_size).unwrap_or(0.0).max(0.0),
+        GridTrack::Fixed(length) => viewport
+            .resolve_against_height(length, font_size)
+            .unwrap_or(0.0)
+            .max(0.0),
         GridTrack::MinMax(minimum, maximum) => match maximum.as_ref() {
-            GridTrack::Fixed(length) => length
-                .resolve(basis, font_size)
+            GridTrack::Fixed(length) => viewport
+                .resolve_against_height(length, font_size)
                 .unwrap_or(0.0)
-                .max(resolve_grid_row_minimum(minimum, basis, font_size)),
-            _ => resolve_grid_row_minimum(minimum, basis, font_size),
+                .max(resolve_grid_row_minimum(minimum, viewport, font_size)),
+            _ => resolve_grid_row_minimum(minimum, viewport, font_size),
         },
     }
 }

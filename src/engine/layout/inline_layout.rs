@@ -358,7 +358,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut border_box_height = resolve_content_height(
             style.height.clone(),
             None,
-            self.viewport,
+            &self.viewport,
             style.font_size,
             vertical_insets,
             style.box_sizing,
@@ -368,7 +368,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if let Some(minimum) = resolve_content_height(
             style.min_height.clone(),
             None,
-            self.viewport,
+            &self.viewport,
             style.font_size,
             vertical_insets,
             style.box_sizing,
@@ -378,7 +378,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if let Some(maximum) = resolve_content_height(
             style.max_height.clone(),
             None,
-            self.viewport,
+            &self.viewport,
             style.font_size,
             vertical_insets,
             style.box_sizing,

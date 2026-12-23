@@ -57,7 +57,7 @@ pub(super) fn resolve_outer_size(
 pub(super) fn resolve_content_height(
     length: Length,
     percentage_basis: Option<f32>,
-    viewport: RectF,
+    viewport: &LayoutViewport,
     font_size: f32,
     insets: f32,
     box_sizing: BoxSizing,
@@ -72,26 +72,22 @@ pub(super) fn resolve_content_height(
 pub(super) fn resolve_height_value(
     length: Length,
     percentage_basis: Option<f32>,
-    viewport: RectF,
+    viewport: &LayoutViewport,
     font_size: f32,
 ) -> Option<f32> {
     match length {
         Length::Math(value) => value
-            .map_lengths(&|length| {
-                length
-                    .clone()
-                    .resolve_viewport_units(viewport.width, viewport.height)
-            })
+            .map_lengths(&|length| viewport.resolve_units(length.clone()))
             .resolve(percentage_basis, font_size),
         Length::Auto => None,
         Length::Percent(value) => percentage_basis.map(|basis| basis * value / 100.0),
         Length::Px(value) => Some(value),
         Length::Em(value) => Some(value * font_size),
         Length::Rem(value) => Some(value * 16.0),
-        Length::Vh(value) => Some(viewport.height * value / 100.0),
-        Length::Vw(value) => Some(viewport.width * value / 100.0),
-        Length::Vmin(value) => Some(viewport.width.min(viewport.height) * value / 100.0),
-        Length::Vmax(value) => Some(viewport.width.max(viewport.height) * value / 100.0),
+        Length::Vw(value) => Some(viewport.units(value, 0.0, 0.0, 0.0)),
+        Length::Vh(value) => Some(viewport.units(0.0, value, 0.0, 0.0)),
+        Length::Vmin(value) => Some(viewport.units(0.0, 0.0, value, 0.0)),
+        Length::Vmax(value) => Some(viewport.units(0.0, 0.0, 0.0, value)),
         Length::Calc {
             px,
             percent,
@@ -101,14 +97,9 @@ pub(super) fn resolve_height_value(
             vh,
             vmin,
             vmax,
-        } if percent.abs() <= f32::EPSILON => Some(
-            px + font_size * em
-                + 16.0 * rem
-                + viewport.width * vw / 100.0
-                + viewport.height * vh / 100.0
-                + viewport.width.min(viewport.height) * vmin / 100.0
-                + viewport.width.max(viewport.height) * vmax / 100.0,
-        ),
+        } if percent.abs() <= f32::EPSILON => {
+            Some(px + font_size * em + 16.0 * rem + viewport.units(vw, vh, vmin, vmax))
+        }
         Length::Calc {
             px,
             percent,
@@ -122,15 +113,12 @@ pub(super) fn resolve_height_value(
             px + basis * percent / 100.0
                 + font_size * em
                 + 16.0 * rem
-                + viewport.width * vw / 100.0
-                + viewport.height * vh / 100.0
-                + viewport.width.min(viewport.height) * vmin / 100.0
-                + viewport.width.max(viewport.height) * vmax / 100.0
+                + viewport.units(vw, vh, vmin, vmax)
         }),
     }
 }
 
-pub(super) fn style_collapses_overflow(style: &ComputedStyle, viewport: RectF) -> bool {
+pub(super) fn style_collapses_overflow(style: &ComputedStyle, viewport: &LayoutViewport) -> bool {
     if !style.overflow_hidden {
         return false;
     }
@@ -140,9 +128,8 @@ pub(super) fn style_collapses_overflow(style: &ComputedStyle, viewport: RectF) -
         return true;
     }
     matches!(style.position, Position::Absolute | Position::Fixed)
-        && style
-            .width
-            .resolve(viewport.width, style.font_size)
+        && viewport
+            .resolve_against_width(&style.width, style.font_size)
             .is_some_and(|width| width <= 1.0)
         && resolve_height_value(style.height.clone(), None, viewport, style.font_size)
             .is_some_and(|height| height <= 1.0)

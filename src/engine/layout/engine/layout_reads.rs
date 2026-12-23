@@ -3,7 +3,7 @@
 //
 // For an unchanged DOM and style, these inputs are: which URL an element shows
 // (`Page::image_url`), the natural dimensions of a decoded image or inline SVG, a scroll
-// container's offset, and two values read from ancestors outside a subtree: the link a promoted
+// container's offset, the viewport's width or height, and two values read from ancestors outside a subtree: the link a promoted
 // inline formatting root inherits and the backdrop a form control composites.
 //
 // Every result that a cache may return later is computed inside a frame. Reads land in one log
@@ -57,6 +57,8 @@ pub(in crate::engine::layout) enum LayoutRead {
     ScrollOffset(ReadNode, (u32, u32)),
     InheritedLink(ReadNode, Option<(Rc<str>, NodeId)>),
     Backdrop(ReadNode, (u8, u8, u8, u8)),
+    ViewportWidth(u32),
+    ViewportHeight(u32),
 }
 
 /// Reads of one node or URL in one pass almost always agree, so its value is left out of the hash.
@@ -69,6 +71,7 @@ impl std::hash::Hash for LayoutRead {
             | Self::InheritedLink(node, _)
             | Self::Backdrop(node, _) => node.hash(state),
             Self::DecodedSize(url, _) | Self::LayoutDimensions(url, _) => url.hash(state),
+            Self::ViewportWidth(_) | Self::ViewportHeight(_) => {}
         }
     }
 }
@@ -79,9 +82,11 @@ impl LayoutRead {
         matches!(self, Self::InheritedLink(..))
     }
 
-    /// Whether `page` and `styles` would still answer this read the same way.
-    fn holds(&self, page: &Page, styles: &StyleSet) -> bool {
+    /// Whether `page`, `styles` and the viewport would still answer this read the same way.
+    fn holds(&self, page: &Page, styles: &StyleSet, viewport: (u32, u32)) -> bool {
         match self {
+            Self::ViewportWidth(width) => *width == viewport.0,
+            Self::ViewportHeight(height) => *height == viewport.1,
             Self::ScrollOffset(node, offset) => node
                 .get(page)
                 .is_some_and(|node| scroll_offset_bits(&node) == *offset),
@@ -129,19 +134,12 @@ fn document_stamp(page: &Page) -> DocumentStamp {
     )
 }
 
-/// Reads confirmed to hold during one layout pass. Layout does not change the document, so a
-/// read that holds once holds for the rest of the pass. Nested cached results record the same
-/// reads (a grid's probe and the retained content inside it each hold every read of that
-/// content), and after any document change each read is otherwise rechecked, walking its
-/// node's ancestors, once per result that recorded it.
-pub(in crate::engine::layout) type HeldReads = HashSet<LayoutRead>;
-
 impl LayoutReads {
     pub(in crate::engine::layout) fn hold(
         &self,
         page: &Page,
         styles: &StyleSet,
-        held: &mut HeldReads,
+        held: &mut viewport::HeldReads,
     ) -> bool {
         let Some(set) = self.0.as_deref() else {
             return true;
@@ -150,8 +148,8 @@ impl LayoutReads {
         let document_held = set.document_held.get() == document;
         let hold = set.reads.iter().all(|read| {
             (document_held && read.depends_only_on_document())
-                || held.contains(read)
-                || (read.holds(page, styles) && held.insert(read.clone()))
+                || held.reads.contains(read)
+                || (read.holds(page, styles, held.viewport) && held.reads.insert(read.clone()))
         });
         if hold {
             set.document_held.set(document);
@@ -179,6 +177,8 @@ struct OpenFrame {
     /// The shallowest containing block an absolutely positioned box inside the frame resolved
     /// against.
     shallowest: usize,
+    /// What the enclosing frame had read of the viewport when this one opened.
+    enclosing_viewport: ViewportReads,
 }
 
 /// A closed frame; its reads stay readable until the next outermost frame opens.
@@ -290,6 +290,7 @@ impl<'a, M: TextMeasurer> LayoutEngine<'a, M> {
             retained_items: 0,
             depth: self.absolute_scope.depth(),
             shallowest: usize::MAX,
+            enclosing_viewport: self.viewport.take_reads(),
         });
     }
 
@@ -303,6 +304,9 @@ impl<'a, M: TextMeasurer> LayoutEngine<'a, M> {
     pub(in crate::engine::layout) fn close_reads(&self) -> ReadFrame {
         let mut reads = self.reads.borrow_mut();
         let frame = reads.frames.pop().expect("layout read frames are balanced");
+        reads
+            .log
+            .extend(self.viewport.close_frame(frame.enclosing_viewport));
         reads.note_retained(frame.retained_items);
         if let Some(enclosing) = reads.frames.last_mut() {
             enclosing.shallowest = enclosing.shallowest.min(frame.shallowest);

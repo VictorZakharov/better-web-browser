@@ -12,6 +12,7 @@ fn a_closed_frame_leaves_only_its_distinct_reads_to_the_enclosing_frame() {
         retained_items: 0,
         depth: 0,
         shallowest: usize::MAX,
+        enclosing_viewport: ViewportReads::default(),
     });
     frames.record(read("before"));
     for url in ["a", "b", "a", "a"] {

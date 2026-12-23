@@ -84,7 +84,7 @@ impl Length {
     }
 
     /// Whether this length itself, not one inside a math function, has viewport units.
-    fn has_viewport_units(&self) -> bool {
+    pub(crate) fn has_viewport_units(&self) -> bool {
         match self {
             Self::Vw(_) | Self::Vh(_) | Self::Vmin(_) | Self::Vmax(_) => true,
             Self::Calc {

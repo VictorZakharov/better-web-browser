@@ -55,7 +55,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             intrinsic_widths: std::mem::take(&mut self.intrinsic_widths),
             margin_profiles: std::mem::take(&mut self.margin_profiles),
             inline_box_cache: std::mem::take(&mut self.inline_box_cache),
-            viewport: self.viewport,
+            viewport: self.viewport.clone(),
             output: LayoutOutput::default(),
             positioned_flow_scopes: Vec::new(),
             floats: Default::default(),

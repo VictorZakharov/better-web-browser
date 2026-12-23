@@ -60,7 +60,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let horizontal_insets = padding.horizontal() + borders.horizontal();
         let vertical_insets = padding.vertical() + borders.vertical();
         let percentage_height_basis = if style.position == Position::Fixed {
-            Some(self.viewport.height)
+            Some(self.viewport.height())
         } else {
             containing_height
         };
@@ -79,7 +79,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let ratio_width = aspect_ratio::automatic_outer_width(
             &style,
             percentage_height_basis,
-            self.viewport,
+            &self.viewport,
             horizontal_insets,
             vertical_insets,
         )
@@ -159,7 +159,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             &style,
             used_content_height,
             percentage_height_basis,
-            self.viewport,
+            &self.viewport,
             vertical_insets,
             margins,
             node.is_popover_open(),
@@ -199,13 +199,20 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             y: border_y + borders.top,
             width: (border_box_width - borders.horizontal()).max(0.0),
             height: specified_height.map_or_else(
-                || containing_height.unwrap_or(self.viewport.height),
+                || containing_height.unwrap_or(self.viewport.unread().height),
                 |height| height + padding.top + padding.bottom,
             ),
         };
-        let absolute_scope = self.enter_absolute_scope(&style, padding_box);
+        let absolute_scope = self.enter_absolute_scope(
+            &style,
+            padding_box,
+            ViewportReads {
+                width: false,
+                height: specified_height.is_none() && containing_height.is_none(),
+            },
+        );
         let collapsed =
-            style.content_visibility_hidden || style_collapses_overflow(&style, self.viewport);
+            style.content_visibility_hidden || style_collapses_overflow(&style, &self.viewport);
         let content_bottom = if collapsed {
             content_y
         } else if let Some((kind, _)) = block_control.as_ref().filter(|_| !authored_button) {
@@ -304,15 +311,21 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             + padding.bottom
             + borders.bottom
             + gutter_bottom;
+        // Only a positioned box is aligned to the viewport's bottom or center.
+        let viewport_height = |reads| match reads {
+            true => self.viewport.height(),
+            false => self.viewport.unread().height,
+        };
+        let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
         let bottom_shift = positioned::bottom_alignment_shift(
             &style,
-            percentage_height_basis.unwrap_or(self.viewport.height),
+            percentage_height_basis.unwrap_or_else(|| viewport_height(positioned)),
             border_box_height,
             margins.bottom,
         ) + positioned::popover_center_shift(
             node,
             &style,
-            self.viewport.height,
+            viewport_height(style.position == Position::Fixed),
             border_box_height,
         );
         if bottom_shift != 0.0 {
@@ -346,13 +359,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             width: (border_box_width - borders.horizontal() - gutter_right).max(0.0),
             height: padding.top + content_height + padding.bottom,
         };
-        let (ancestor_box, positioning_depth) = self.exit_absolute_scope(absolute_scope);
-        let positioning_box = positioned::containing_box(&style, padding_rect, ancestor_box);
+        let positioning = self
+            .exit_absolute_scope(absolute_scope)
+            .or_own(&style, padding_rect);
         // A replaced element's children (an object's hidden fallback) generate no boxes.
         if block_image.is_none() {
             self.layout_positioned_children(
                 node,
-                (positioning_box, positioning_depth),
+                positioning,
                 RectF {
                     x: content_x,
                     y: content_y,

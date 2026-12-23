@@ -27,7 +27,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let gap = resolve_height_value(
             style.grid_row_gap.clone(),
             height,
-            self.viewport,
+            &self.viewport,
             style.font_size,
         )
         .unwrap_or(0.0)
@@ -173,7 +173,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             resolve_content_height(
                 length,
                 height,
-                self.viewport,
+                &self.viewport,
                 style.font_size,
                 insets,
                 style.box_sizing,

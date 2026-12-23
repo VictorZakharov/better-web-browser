@@ -149,12 +149,7 @@ mod tests {
             intrinsic_widths: Default::default(),
             margin_profiles: Default::default(),
             inline_box_cache: Default::default(),
-            viewport: RectF {
-                x: 0.0,
-                y: 0.0,
-                width: 800.0,
-                height: 600.0,
-            },
+            viewport: LayoutViewport::new(800.0, 600.0),
             output: LayoutOutput::default(),
             positioned_flow_scopes: Vec::new(),
             floats: Default::default(),

@@ -59,12 +59,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> GridStructure {
         let template = parse_grid_template_areas(&style.grid_template_areas);
         let mut column_tracks = parse_grid_tracks(&style.grid_template_columns);
-        zoom_grid_tracks(&mut column_tracks, style, self.viewport);
+        zoom_grid_tracks(&mut column_tracks, style, &self.viewport);
         if let Some(template) = &template {
             column_tracks.resize(template.column_count.min(MAX_GRID_TRACKS), GridTrack::Auto);
         }
         let mut row_tracks = parse_grid_tracks(&style.grid_template_rows);
-        zoom_grid_tracks(&mut row_tracks, style, self.viewport);
+        zoom_grid_tracks(&mut row_tracks, style, &self.viewport);
         if let Some(template) = &template {
             row_tracks.resize(template.row_count.min(MAX_GRID_TRACKS), GridTrack::Auto);
         }
@@ -93,8 +93,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         let mut auto_columns = parse_grid_tracks(&style.grid_auto_columns);
         let mut auto_rows = parse_grid_tracks(&style.grid_auto_rows);
-        zoom_grid_tracks(&mut auto_columns, style, self.viewport);
-        zoom_grid_tracks(&mut auto_rows, style, self.viewport);
+        zoom_grid_tracks(&mut auto_columns, style, &self.viewport);
+        zoom_grid_tracks(&mut auto_rows, style, &self.viewport);
         let column_count = placements
             .iter()
             .map(|item| item.column_end)
@@ -159,7 +159,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let width = aspect_ratio::automatic_outer_width(
             style,
             Some(area_height),
-            self.viewport,
+            &self.viewport,
             padding.horizontal() + border.horizontal(),
             padding.vertical() + border.vertical(),
         )
@@ -242,7 +242,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         for (row, row_height) in row_heights.iter_mut().enumerate() {
             let track_height = row_tracks
                 .get(row)
-                .map(|track| resolve_grid_row_minimum(track, self.viewport.height, style.font_size))
+                .map(|track| resolve_grid_row_minimum(track, &self.viewport, style.font_size))
                 .unwrap_or(0.0);
             let mut natural_height = contributions
                 .iter()

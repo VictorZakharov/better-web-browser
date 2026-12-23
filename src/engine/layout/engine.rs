@@ -18,6 +18,8 @@ mod stats;
 pub use stats::LayoutStats;
 pub(crate) mod reuse;
 mod subtree_replay;
+mod viewport;
+pub(in crate::engine::layout) use viewport::{LayoutViewport, ViewportReads};
 pub(in crate::engine::layout) mod width_cache;
 
 #[cfg(test)]
@@ -181,20 +183,16 @@ fn layout_page_for_output<M: TextMeasurer>(
     clock.restart();
     let box_tree = box_tree::BoxTree::retained(&root, styles, &page.layout_box_tree, !partial);
     pass.box_tree_micros = clock.lap();
-    page.layout_reuse
-        .borrow_mut()
-        .begin_pass(
-            measurer
-                .layout_cache_epoch()
-                .map(|measurer_epoch| reuse::ReuseEnvironment {
-                    viewport: (viewport_width, viewport_height),
-                    style_viewport_width,
-                    scrollbar: page.scrollbar_thickness(),
-                    canvas_replaced: page.canvas_is_replaced(),
-                    fullscreen: root.is_fullscreen().then(|| root.id()),
-                    measurer_epoch,
-                }),
-        );
+    page.layout_reuse.borrow_mut().begin_pass(
+        measurer
+            .layout_cache_epoch()
+            .map(|measurer_epoch| reuse::ReuseEnvironment {
+                scrollbar: page.scrollbar_thickness(),
+                canvas_replaced: page.canvas_is_replaced(),
+                measurer_epoch,
+            }),
+        (viewport_width, viewport_height),
+    );
     clock.restart();
     let mut engine = LayoutEngine {
         page,
@@ -214,12 +212,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         replayed_roots: Default::default(),
         absolute_scope: Default::default(),
         subgrid_rows: HashMap::new(),
-        viewport: RectF {
-            x: 0.0,
-            y: 0.0,
-            width: viewport_width.max(1.0),
-            height: viewport_height.max(1.0),
-        },
+        viewport: LayoutViewport::new(viewport_width, viewport_height),
         output: LayoutOutput {
             transformed: Default::default(),
             fragments: Default::default(),
@@ -310,7 +303,9 @@ fn layout_page_for_output<M: TextMeasurer>(
         .place_sticky_boxes(page, styles, document, width, height);
     pass.sticky_micros = clock.lap();
     fixed_layers::retain_image_inputs(page, &mut engine.output);
-    if !partial {
+    // An element shown full screen is laid out without the page around it, whose results are
+    // wanted again as soon as it leaves.
+    if !partial && (!root.is_fullscreen() || root.tag_name() == Some("html")) {
         page.layout_reuse.borrow_mut().finish_pass();
     }
     pass.boxes_rebuilt = box_tree.rebuilt as u64;
@@ -337,7 +332,7 @@ pub(super) struct LayoutEngine<'a, M> {
         crate::engine::dom::node::NodeMap<(NodeId, u32), block::margins::MarginProfile>,
     >,
     pub(super) inline_box_cache: crate::engine::dom::node::NodeMap<(usize, u32), InlineBoxMetrics>,
-    pub(super) viewport: RectF,
+    pub(super) viewport: LayoutViewport,
     pub(super) output: LayoutOutput,
     pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintRange>>,
     pub(super) floats: block::floats::FloatContext,

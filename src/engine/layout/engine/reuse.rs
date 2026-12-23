@@ -9,8 +9,8 @@
 //   focus and popover changes) and computed styles (`StyleSet` subtree generation) are
 //   unchanged, as is the parent's own style, which some boxes consult (flex/grid parents,
 //   white-space at the box edges), and the zoom its ancestors apply;
-// - every recorded input (`layout_reads`) reads the same, and the viewport, scrollbar size,
-//   canvas policy, fullscreen root and text measurer epoch match the pass that computed it.
+// - every recorded input (`layout_reads`), the viewport among them, reads the same, and the
+//   scrollbar size, canvas policy and text measurer epoch match the pass that computed it.
 //
 // A script layout snapshot of the page also uses the page's results, read-only: its probes and
 // widths (`lookup_in_source`) and, in geometry passes, its painted subtrees (`subtree_replay::append`).
@@ -25,14 +25,13 @@ use super::*;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-/// Everything outside the DOM, styles and recorded reads that a retained result depends on.
+/// Everything outside the DOM, styles and recorded reads that a retained result depends on. The
+/// viewport is a recorded read (`viewport`), and an element shown full screen changes nothing
+/// inside a box but through its styles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ReuseEnvironment {
-    pub(super) viewport: (f32, f32),
-    pub(super) style_viewport_width: f32,
     pub(super) scrollbar: f32,
     pub(super) canvas_replaced: bool,
-    pub(super) fullscreen: Option<NodeId>,
     pub(super) measurer_epoch: u64,
 }
 
@@ -76,7 +75,7 @@ pub(crate) struct LayoutReuse {
     pub(super) sighted: crate::engine::dom::node::NodeMap<NodeId, subtree_replay::Sighting>,
     pub(super) pass: u64,
     /// Reads already confirmed this pass; see `LayoutReads::hold`.
-    pub(super) held: layout_reads::HeldReads,
+    pub(super) held: viewport::HeldReads,
     /// The results of the page a script layout snapshot copies; see `lookup_in_source`.
     pub(super) source: Weak<RefCell<LayoutReuse>>,
 }
@@ -95,7 +94,11 @@ impl LayoutReuse {
     }
 
     /// Starts a pass; a different environment invalidates every result.
-    pub(super) fn begin_pass(&mut self, environment: Option<ReuseEnvironment>) {
+    pub(super) fn begin_pass(
+        &mut self,
+        environment: Option<ReuseEnvironment>,
+        viewport: (f32, f32),
+    ) {
         if self.environment != environment {
             self.probes.clear();
             self.widths.clear();
@@ -105,7 +108,7 @@ impl LayoutReuse {
         }
         self.used.clear();
         self.measured.clear();
-        self.held.clear();
+        self.held.begin_pass(viewport);
         self.pass += 1;
     }
 
@@ -129,7 +132,7 @@ impl LayoutReuse {
     /// hold for this pass's environment. The lookup validates reads against this pass.
     pub(in crate::engine::layout) fn lookup_in_source<T>(
         &mut self,
-        lookup: impl FnOnce(&Self, &mut layout_reads::HeldReads) -> Option<T>,
+        lookup: impl FnOnce(&Self, &mut viewport::HeldReads) -> Option<T>,
     ) -> Option<T> {
         let source = self.source.upgrade()?;
         let source = source.try_borrow().ok()?;

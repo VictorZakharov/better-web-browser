@@ -35,7 +35,7 @@ use super::css::*;
 use super::dom::{Node, NodeData, NodeId, NodeRef};
 use super::page::{Page, inline_svg_key};
 use crate::navigation::resolve_url;
-use engine::{BlockMetrics, LayoutEngine, UsedInlineSize};
+use engine::{BlockMetrics, LayoutEngine, LayoutViewport, UsedInlineSize, ViewportReads};
 pub use engine::{
     LayoutStats, layout_geometry_with_style_viewport, layout_page, layout_page_with_style_viewport,
 };

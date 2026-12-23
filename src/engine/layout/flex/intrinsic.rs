@@ -44,7 +44,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let child_style = self.styles.get(&child);
             if child_style.display == Display::None
                 || matches!(child_style.position, Position::Absolute | Position::Fixed)
-                || style_collapses_overflow(child_style, self.viewport)
+                || style_collapses_overflow(child_style, &self.viewport)
             {
                 continue;
             }
@@ -186,7 +186,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let child_style = self.styles.get(&child).clone();
             if child_style.display == Display::None
                 || matches!(child_style.position, Position::Absolute | Position::Fixed)
-                || style_collapses_overflow(&child_style, self.viewport)
+                || style_collapses_overflow(&child_style, &self.viewport)
             {
                 continue;
             }
@@ -250,7 +250,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let ratio_width = aspect_ratio::automatic_outer_width(
             style,
             None,
-            self.viewport,
+            &self.viewport,
             insets,
             border.vertical() + padding.vertical(),
         );

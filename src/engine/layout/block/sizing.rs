@@ -28,7 +28,7 @@ pub(super) fn resolve_height_constraints(
     style: &ComputedStyle,
     used_content_height: Option<f32>,
     percentage_basis: Option<f32>,
-    viewport: RectF,
+    viewport: &LayoutViewport,
     vertical_insets: f32,
     margins: ResolvedEdges,
     popover_fit_content: bool,

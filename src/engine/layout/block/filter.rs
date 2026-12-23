@@ -134,7 +134,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if !self.emit_paint || style.filter.is_none() || start >= self.output.items.len() {
             return;
         }
-        let viewport = (self.viewport.width, self.viewport.height);
+        let viewport = (self.viewport.width(), self.viewport.height());
         for step in style.filter.steps(style, viewport) {
             match step {
                 FilterStep::Color(operations) => {
