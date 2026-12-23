@@ -166,6 +166,9 @@ impl BackendContexts {
             .ok_or("GPU Canvas context is unavailable")?;
         let sample = context.execution_profile.start();
         let result = context.poll_gpu_frame();
+        if result.as_ref().is_ok_and(|frame| frame.submitted) {
+            context.presented();
+        }
         context.execution_profile.finish(
             execution_profile::Category::GpuPresentation,
             sample,

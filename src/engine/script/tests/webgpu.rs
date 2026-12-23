@@ -1,7 +1,7 @@
 //! WebGPU bindings against the software adapter, in both realms.
 use super::*;
 use crate::engine::script::WorkerRuntime;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 mod bindings;
@@ -92,11 +92,21 @@ impl Page {
     }
 }
 
+/// GPU memory has one budget per process, so a test that fills it excludes the others.
+static MEMORY: RwLock<()> = RwLock::new(());
+
 fn run(code: &str) {
+    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
+    Page::new("https://example.test/", "", code).finish();
+}
+
+fn run_alone(code: &str) {
+    let _exclusive = MEMORY.write().unwrap_or_else(PoisonError::into_inner);
     Page::new("https://example.test/", "", code).finish();
 }
 
 fn run_worker(code: &str) {
+    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let source = format!(
         "{PRELUDE}(async()=>{{{code}\n}})().then(()=>console.log('worker passed'),error=>console.log('worker failed: '+error+' '+error?.stack))"
     );

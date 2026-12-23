@@ -193,17 +193,18 @@
         webGlCall(state.context, 'resizeCanvas', [native.canvas.width, native.canvas.height]);
         native.dirty = true;
     };
-    const webGlPaintSnapshot = (state, owner, gpuEligible = false, fallbackFrame = false, pending = false) => {
+    const webGlPaintSnapshot = (state, owner, gpuEligible = false, fallbackFrame = false, pending = false, dirty = true) => {
         const native = webGlContexts.get(state.context);
         if (!native || native.lost || (!native.dirty && !pending)) return null;
         flushWebGlCommands();
         if (native.lost) return null;
-        const metadata = host('canvasWebGlPaintSnapshot', native.id, owner, gpuEligible, fallbackFrame);
+        const metadata = host('canvasWebGlPaintSnapshot', native.id, owner, gpuEligible, fallbackFrame, dirty);
         return metadata ? webGlWireParse(metadata) : null;
     };
-    const webGlPresented = state => {
+    /// `published` when the owner has already cleared the buffer behind its frame.
+    const webGlPresented = (state, published = false) => {
         const native = webGlContexts.get(state.context);
         if (!native || native.lost) return;
-        webGlCall(state.context, 'presented');
+        if (!published) webGlCall(state.context, 'presented');
         if (!native.attributes.preserveDrawingBuffer) native.dirty = true;
     };

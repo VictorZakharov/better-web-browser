@@ -14,7 +14,7 @@ impl BackendContexts {
             text: String::new(),
         };
         for (id, entry) in commands {
-            if lost.contains(&id) {
+            if lost.contains(&id) && !matches!(entry, Entry::Packet(_)) {
                 continue;
             }
             let value = match entry {
@@ -27,6 +27,21 @@ impl BackendContexts {
                         self.execute_command_bound(id, &converted, None, current == Some(id));
                     current = Some(id);
                     result
+                }
+                Entry::Packet(packet) => {
+                    packet.run(&mut converted, |id, command| {
+                        if lost.contains(&id) {
+                            return;
+                        }
+                        let value =
+                            self.execute_command_bound(id, command, None, current == Some(id));
+                        current = Some(id);
+                        if value.is_object() {
+                            lost.insert(id);
+                            current = None;
+                        }
+                    });
+                    continue;
                 }
                 Entry::Json(source) => {
                     // Do not infer a binding guarantee from a serialized string.

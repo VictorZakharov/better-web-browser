@@ -5,6 +5,7 @@
 // Observations and task boundaries drain earlier commands regardless of size.
 const MAX_COMMANDS: usize = 128;
 const MAX_COMMAND_BYTES: usize = 1024;
+use crate::numeric_packet::Packet;
 mod numeric;
 mod uploads;
 pub use numeric::{MAX_NUMERIC_VALUES, MAX_UNIFORM_FLOATS, NumericCommand, large_float_uniform};
@@ -13,13 +14,25 @@ pub(super) enum Entry {
     Json(String),
     Numeric(NumericCommand),
     Upload(String, Vec<u8>),
+    /// A page's own batch, still packed.
+    Packet(Packet),
     /// Makes an object under a name the caller has already handed out.
     Named(u32, String),
+}
+
+/// Every context `entry` of context `id` belongs to.
+pub(super) fn contexts<'a>((id, entry): &'a (u32, Entry)) -> &'a [u32] {
+    match entry {
+        Entry::Packet(packet) => packet.contexts(),
+        _ => std::slice::from_ref(id),
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Pending {
     commands: Vec<(u32, Entry)>,
+    /// Commands within the packets above, less one for each packet.
+    packed: usize,
     upload_bytes: usize,
 }
 
@@ -44,7 +57,10 @@ impl Pending {
 
     /// Reply-free commands that are never sent as packed numbers.
     fn text_operation(name: &str) -> bool {
-        matches!(name, "flush" | "shaderSource" | "bindAttribLocation")
+        matches!(
+            name,
+            "flush" | "presented" | "shaderSource" | "bindAttribLocation"
+        )
     }
 
     pub(super) fn operation(name: &str) -> bool {
@@ -207,17 +223,45 @@ impl Pending {
         self.commands.push((id, Entry::Numeric(command)));
     }
 
+    pub(super) fn push_packet(&mut self, packet: Packet) {
+        self.packed += packet.len() - 1;
+        // Loss of one context skips its commands on the owner, not here.
+        self.commands
+            .push((packet.contexts()[0], Entry::Packet(packet)));
+    }
+
+    pub(super) fn packet_fits(&self, packet: &Packet) -> bool {
+        self.len() + packet.len() <= MAX_COMMANDS
+    }
+
+    fn len(&self) -> usize {
+        self.commands.len() + self.packed
+    }
+
     pub(super) fn full(&self) -> bool {
-        self.commands.len() == MAX_COMMANDS
+        self.len() >= MAX_COMMANDS
+    }
+
+    pub(super) fn upload_bytes(&self) -> usize {
+        self.upload_bytes
     }
 
     pub(super) fn take(&mut self) -> Vec<(u32, Entry)> {
         self.upload_bytes = 0;
+        self.packed = 0;
         std::mem::take(&mut self.commands)
     }
 
     pub(super) fn remove(&mut self, id: u32) {
-        self.commands.retain(|(context, _)| *context != id);
+        self.commands.retain(|entry| contexts(entry) != [id]);
+        self.packed = self
+            .commands
+            .iter()
+            .map(|(_, entry)| match entry {
+                Entry::Packet(packet) => packet.len() - 1,
+                _ => 0,
+            })
+            .sum();
         self.upload_bytes = self
             .commands
             .iter()
@@ -231,6 +275,7 @@ impl Pending {
 
     pub(super) fn clear(&mut self) {
         self.commands.clear();
+        self.packed = 0;
         self.upload_bytes = 0;
     }
 }

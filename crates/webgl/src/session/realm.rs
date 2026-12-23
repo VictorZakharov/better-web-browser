@@ -1,6 +1,7 @@
 //! Realm registry, leases and ordered submission; native objects remain on the owner.
 use super::*;
 use crate::{ApiVersion, Options, command_batch, sync_reply_cache};
+mod frames;
 mod local_replies;
 pub(crate) use local_replies::FenceNews;
 mod submission;
@@ -19,10 +20,12 @@ pub struct Contexts {
     pending: command_batch::Pending,
     inflight: VecDeque<Flight>,
     fences: local_replies::Fences,
+    frames: frames::Frames,
     profiling: bool,
 }
 impl Contexts {
     pub fn paint_fallback(&mut self, id: u32) -> Result<Option<Bitmap>, String> {
+        self.frames.forget(id);
         self.flush_pending();
         if !self.live.contains(&id) {
             return Err("GPU Canvas owner is unavailable".into());
@@ -30,16 +33,6 @@ impl Contexts {
         match request(Operation::PaintFallback(id)).ok_or("GPU Canvas owner did not reply")? {
             Reply::PaintFallback(bitmap) => bitmap,
             _ => Err("GPU Canvas owner returned an invalid fallback reply".into()),
-        }
-    }
-    pub fn gpu_frame(&mut self, id: u32) -> Result<crate::GpuFrameExport, String> {
-        self.flush_pending();
-        if !self.live.contains(&id) {
-            return Err("GPU Canvas owner is unavailable".into());
-        }
-        match request(Operation::GpuFrame(id)).ok_or("GPU Canvas owner did not reply")? {
-            Reply::GpuFrame(frame) => frame,
-            _ => Err("GPU Canvas owner returned an invalid frame reply".into()),
         }
     }
     pub fn set_profiling(&mut self, enabled: bool) {
@@ -104,6 +97,7 @@ impl Contexts {
             self.leases.remove(&id);
             self.asynchronous.remove(&id);
             self.fences.remove(id);
+            self.frames.forget(id);
             retire(std::iter::once(id));
         }
     }
@@ -112,6 +106,7 @@ impl Contexts {
         self.inflight.clear();
         self.sync_replies.clear();
         self.fences.clear();
+        self.frames.clear();
         if self.live.is_empty() {
             return;
         }
@@ -130,7 +125,11 @@ impl Contexts {
         }
         // Later queries wait behind the boundary, so they see what it publishes.
         let ids = self.asynchronous.clone();
-        self.send(Operation::TaskBoundary(ids.iter().copied().collect()), ids);
+        self.send(
+            Operation::TaskBoundary(ids.iter().copied().collect()),
+            ids,
+            0,
+        );
         if self.fences.take_wait() {
             self.reap_pending(true);
             self.fences.publish();
@@ -155,6 +154,27 @@ impl Contexts {
             self.submit_pending();
         }
         self.live.contains(&id)
+    }
+    /// Queue a page's own batch. Returns its contexts that turned out to be lost.
+    pub fn execute_packet(&mut self, packet: crate::numeric_packet::Packet) -> Vec<u32> {
+        let ids: smallvec::SmallVec<[u32; 2]> = packet.contexts().into();
+        if !self.pending.packet_fits(&packet) {
+            self.submit_pending();
+        } else {
+            self.reap_pending(false);
+        }
+        if ids.iter().any(|id| self.live.contains(id)) {
+            for id in &ids {
+                self.sync_replies.remove(*id);
+            }
+            self.pending.push_packet(packet);
+            if self.pending.full() {
+                self.submit_pending();
+            }
+        }
+        ids.into_iter()
+            .filter(|id| !self.live.contains(id))
+            .collect()
     }
     fn queue(&mut self, id: u32, command: &str) {
         self.sync_replies.remove(id);
@@ -295,6 +315,7 @@ impl Contexts {
         self.snapshot_pixels(id, false)
     }
     pub fn canvas_snapshot(&mut self, id: u32) -> Option<Bitmap> {
+        self.frames.forget(id);
         self.snapshot_pixels(id, true)
     }
     fn snapshot_pixels(&mut self, id: u32, straight_alpha: bool) -> Option<Bitmap> {

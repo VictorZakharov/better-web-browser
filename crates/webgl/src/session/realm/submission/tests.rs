@@ -25,6 +25,8 @@ fn stage(realm: &mut Contexts, ids: &[u32], expired: bool) -> mpsc::SyncSender<R
     realm.inflight.push_back(Flight {
         reply,
         ids: ids.iter().copied().collect(),
+        upload_bytes: 0,
+        frame: None,
     });
     sender
 }

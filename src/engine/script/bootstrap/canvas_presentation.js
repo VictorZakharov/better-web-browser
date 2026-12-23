@@ -180,7 +180,8 @@
             if (!gpuFallback && !pendingGpu && canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height &&
                 backing?.mode === 'webgl') {
                 const native = webGlContexts.get(backing.context);
-                if (native && !native.lost && webGlCall(backing.context, 'drawingBufferDirty') === false) {
+                // The owner checks this itself for a frame it publishes.
+                if (native && !native.lost && !canvasPrivateWeakSetHas(gpuPresentedCanvases, canvas) && webGlCall(backing.context, 'drawingBufferDirty') === false) {
                     canvasPrivateSetDelete(dirtyCanvases, canvas);
                     continue;
                 }
@@ -203,14 +204,15 @@
                 ? webGpuCanvas.paint(output, nodeId(canvas), gpuFallback || !canvasPrivateWeakSetHas(exportedBitmaps, canvas) ||
                     previous?.[0] !== width || previous?.[1] !== height)
                 : paintable && output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
-                    canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu) : null;
+                    canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu,
+                    canvasPrivateSetHas(dirtyCanvases, canvas)) : null;
             if (transfer) {
                 const asynchronous = transfer.length > 4;
                 if (asynchronous) {
                     if (transfer[4]) canvasPrivateWeakSetAdd(pendingGpuCanvases, canvas);
                     else canvasPrivateWeakSetDelete(pendingGpuCanvases, canvas);
                     if (transfer[5]) {
-                        webGlPresented(output);
+                        webGlPresented(output, true);
                         canvasPrivateWeakSetAdd(gpuPresentedCanvases, canvas);
                         canvasPrivateSetDelete(dirtyCanvases, canvas);
                     }

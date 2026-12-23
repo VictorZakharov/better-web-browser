@@ -28,7 +28,8 @@ pub(super) fn dispatch(
                     .get(3)
                     .is_some_and(|value| value.as_boolean() == Some(true));
             let export = if gpu_eligible {
-                match state.webgl.gpu_frame(argument_id(args, 1)) {
+                let dirty = args.get(5).and_then(JsValue::as_boolean) != Some(false);
+                match state.webgl.gpu_frame(argument_id(args, 1), dirty) {
                     Ok(export) => Some(export),
                     Err(error) => {
                         state.diagnose(format!(
@@ -45,10 +46,11 @@ pub(super) fn dispatch(
                 && let Some(export) = export
                 && export.supported
             {
+                let finished = export.frame.is_some();
                 let record = export
                     .frame
                     .and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
-                let pending = export.pending || record.is_none();
+                let pending = export.pending || (finished && record.is_none());
                 if pending {
                     state.defer_canvas_poll();
                 }

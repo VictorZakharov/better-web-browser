@@ -83,6 +83,51 @@
                 return webGlDirectApply(general, this, arguments);
             });
     };
+    // The most frequent signatures, written out: a loop over kinds costs several times more.
+    const webGlDirectStates = (prototypes, names) => {
+        for (const prototype of prototypes) for (const name of names.split(' '))
+            webGlDirectReplace(prototype, name, (general, code, webgl2) => function(a) {
+                const state = webGlContexts.get(this);
+                if (arguments.length === 1 && typeof a === 'number' && a >>> 0 === a && webGlDirectRoom(state, webgl2, 1)) {
+                    webGlPacket[webGlPacketUsed + 4] = a;
+                    webGlDirectCommit(this, state, code, 1, 0);
+                    return undefined;
+                }
+                return webGlDirectApply(general, this, arguments);
+            });
+    };
+    const webGlDirectBindings = (prototypes, name, type) => {
+        for (const prototype of prototypes)
+            webGlDirectReplace(prototype, name, (general, code, webgl2) => function(target, value) {
+                const state = webGlContexts.get(this);
+                if (arguments.length === 2 && typeof target === 'number' && target >>> 0 === target && webGlDirectRoom(state, webgl2, 2)) {
+                    const id = webGlDirectObject(this, state, value, type, true);
+                    if (id >= 0) {
+                        webGlPacket[webGlPacketUsed + 4] = target;
+                        webGlPacket[webGlPacketUsed + 5] = id;
+                        webGlDirectCommit(this, state, code, 2, 0);
+                        return undefined;
+                    }
+                }
+                return webGlDirectApply(general, this, arguments);
+            });
+    };
+    const webGlDirectParameters = (prototypes, name) => {
+        for (const prototype of prototypes)
+            webGlDirectReplace(prototype, name, (general, code, webgl2) => function(target, parameter, value) {
+                const state = webGlContexts.get(this);
+                if (arguments.length === 3 && typeof target === 'number' && typeof parameter === 'number' &&
+                    typeof value === 'number' && target >>> 0 === target && parameter >>> 0 === parameter &&
+                    (value | 0) === value && webGlDirectRoom(state, webgl2, 3)) {
+                    webGlPacket[webGlPacketUsed + 4] = target;
+                    webGlPacket[webGlPacketUsed + 5] = parameter;
+                    webGlPacket[webGlPacketUsed + 6] = value;
+                    webGlDirectCommit(this, state, code, 3, 0);
+                    return undefined;
+                }
+                return webGlDirectApply(general, this, arguments);
+            });
+    };
     const webGlDirectLists = (prototypes, name, matrix) => {
         const integers = matrix ? 2 : 1, arity = integers + 1;
         for (const prototype of prototypes) webGlDirectReplace(prototype, name,
@@ -111,14 +156,14 @@
     };
     {
         const second = [webGl2Prototype], both = [webGlPrototype, webGl2Prototype];
-        webGlDirectScalars(both, 'enable disable activeTexture depthFunc blendEquation cullFace frontFace ' +
-            'stencilMask enableVertexAttribArray disableVertexAttribArray', 'u');
+        webGlDirectStates(both, 'enable disable activeTexture depthFunc blendEquation cullFace frontFace ' +
+            'stencilMask enableVertexAttribArray disableVertexAttribArray');
         webGlDirectScalars(both, 'clear', 'u', '', false, true);
         webGlDirectScalars(both, 'blendFunc blendEquationSeparate stencilMaskSeparate', 'uu');
         webGlDirectScalars(both, 'blendFuncSeparate stencilOpSeparate', 'uuuu');
         webGlDirectScalars(both, 'stencilFunc', 'uiu');
         webGlDirectScalars(both, 'viewport scissor', 'iiii');
-        webGlDirectScalars(both, 'texParameteri', 'uui');
+        webGlDirectParameters(both, 'texParameteri');
         webGlDirectScalars(both, 'depthMask', 'b');
         webGlDirectScalars(both, 'colorMask', 'bbbb');
         webGlDirectScalars(both, 'clearColor blendColor', 'ffff');
@@ -133,12 +178,12 @@
         webGlDirectScalars(second, 'vertexAttribIPointer', 'uiuil');
         webGlDirectScalars(both, 'useProgram', 'o', 'WebGLProgram', true);
         for (const type of ['Buffer', 'Texture', 'Framebuffer', 'Renderbuffer'])
-            webGlDirectScalars(both, 'bind' + type, 'uo', 'WebGL' + type, true);
+            webGlDirectBindings(both, 'bind' + type, 'WebGL' + type);
         webGlDirectScalars(second, 'bindVertexArray', 'o', 'WebGLVertexArrayObject', true);
         webGlDirectScalars(both, 'framebufferTexture2D', 'uuuoi', 'WebGLTexture', true);
         webGlDirectScalars(both, 'framebufferRenderbuffer', 'uuuo', 'WebGLRenderbuffer', true);
         webGlDirectScalars(second, 'framebufferTextureLayer', 'uuoii', 'WebGLTexture', true);
-        webGlDirectScalars(second, 'bindSampler', 'uo', 'WebGLSampler', true);
+        webGlDirectBindings(second, 'bindSampler', 'WebGLSampler');
         webGlDirectScalars(second, 'bindBufferBase', 'uuo', 'WebGLBuffer', true);
         webGlDirectScalars(second, 'bindBufferRange', 'uuoll', 'WebGLBuffer', true);
         for (let count = 1; count <= 4; count++) {

@@ -149,3 +149,51 @@ fn native_cross_context_batches_keep_each_frame_and_retirement_separate() {
     assert!(!contexts.live.contains(&first) && contexts.live.contains(&second));
     assert_eq!(error(&mut contexts, second), json!(0));
 }
+
+#[test]
+fn a_packed_batch_runs_in_order_and_skips_only_a_lost_context() {
+    use crate::numeric_packet::{Packet, operations};
+    let (mut contexts, first) = context();
+    let second = contexts
+        .create(2, 2, r#"{"api":"webgl2","antialias":false}"#)
+        .unwrap();
+    let code = |op: &str| operations().iter().position(|entry| entry == op).unwrap() as f64;
+    let color = |id: u32, red: f64| vec![code("clearColor"), id.into(), 0., 4., red, 0., 0., 1.];
+    let clear = |id: u32| {
+        vec![
+            code("clear"),
+            id.into(),
+            1.,
+            0.,
+            gl::COLOR_BUFFER_BIT as f64,
+        ]
+    };
+    let send = |contexts: &mut Contexts, records: &[Vec<f64>]| {
+        contexts.execute_packet(Packet::admit(records.concat()).unwrap())
+    };
+    let batch = [
+        color(first, 0.),
+        color(second, 1.),
+        clear(second),
+        color(first, 1.),
+    ];
+    assert!(send(&mut contexts, &batch).is_empty());
+    // A single setter joins behind the packet.
+    numeric(
+        &mut contexts,
+        first,
+        "clear",
+        &[gl::COLOR_BUFFER_BIT as i64],
+        &[],
+    );
+    for id in [first, second] {
+        assert_eq!(contexts.snapshot(id).unwrap().2[..4], [255, 0, 0, 255]);
+    }
+    assert!(send(&mut contexts, &[color(first, 0.), color(second, 0.)]).is_empty());
+    contexts.remove(first);
+    assert_eq!(send(&mut contexts, &[clear(first), clear(second)]), [first]);
+    assert_eq!(contexts.snapshot(second).unwrap().2[..4], [0, 0, 0, 255]);
+    assert_eq!(error(&mut contexts, second), json!(0));
+    assert_eq!(send(&mut contexts, &[clear(first)]), [first]);
+    assert!(contexts.pending.is_empty());
+}

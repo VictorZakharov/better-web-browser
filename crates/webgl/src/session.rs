@@ -65,7 +65,7 @@ fn owner() -> Option<&'static mpsc::SyncSender<Request>> {
         .get_or_init(|| {
             // Realms bound their own queues, see `MAX_FLIGHTS`. This thread owns display creation,
             // GLSL compiler TLS, drawing and final destruction for every realm in the renderer.
-            let (sender, incoming) = mpsc::sync_channel(64);
+            let (sender, incoming) = mpsc::sync_channel(256);
             std::thread::Builder::new()
                 .name("breeze-webgl".into())
                 .stack_size(8 * 1024 * 1024)
@@ -107,7 +107,11 @@ fn run(incoming: mpsc::Receiver<Request>) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let batch_ids: HashSet<_> = match &operation {
-            Operation::Batch(commands) => commands.iter().map(|(id, _)| *id).collect(),
+            Operation::Batch(commands) => commands
+                .iter()
+                .flat_map(super::command_batch::contexts)
+                .copied()
+                .collect(),
             _ => HashSet::new(),
         };
         let (response, orphan) = match operation {

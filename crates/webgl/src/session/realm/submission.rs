@@ -4,12 +4,16 @@
 //! Small owned uploads join that FIFO instead of forcing a thread round trip.
 use super::*;
 
-/// Each holds at most `MAX_COMMANDS` commands and `MAX_PENDING_BYTES` of uploads.
-pub(super) const MAX_FLIGHTS: usize = 32;
+/// Each holds at most `MAX_COMMANDS` commands. About two frames of a busy game.
+pub(super) const MAX_FLIGHTS: usize = 256;
+const MAX_FLYING_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) struct Flight {
     reply: Submitted,
     ids: HashSet<u32>,
+    upload_bytes: usize,
+    /// The context whose drawing buffer this publishes.
+    pub(super) frame: Option<u32>,
 }
 
 impl Contexts {
@@ -17,23 +21,44 @@ impl Contexts {
         // Apply known loss before taking the next list: remove() deletes unsent work
         // for lost IDs while preserving the order of every surviving context.
         self.reap_pending(false);
+        let upload_bytes = self.pending.upload_bytes();
         let commands = self.pending.take();
         if commands.is_empty() {
             return;
         }
-        let ids = commands.iter().map(|(id, _)| *id).collect();
-        self.send(Operation::Batch(commands), ids);
+        let ids = commands
+            .iter()
+            .flat_map(command_batch::contexts)
+            .copied()
+            .collect();
+        self.send(Operation::Batch(commands), ids, upload_bytes);
     }
 
     /// Queue an operation whose reply only names lost contexts.
-    pub(super) fn send(&mut self, operation: Operation, ids: HashSet<u32>) {
-        while self.inflight.len() >= MAX_FLIGHTS {
+    pub(super) fn send(&mut self, operation: Operation, ids: HashSet<u32>, upload_bytes: usize) {
+        while !self.inflight.is_empty()
+            && (self.inflight.len() >= MAX_FLIGHTS
+                || self.uploads_in_flight() + upload_bytes > MAX_FLYING_BYTES)
+        {
             self.wait_for_first();
         }
+        let frame = match operation {
+            Operation::GpuFrame(id) => Some(id),
+            _ => None,
+        };
         match submit(operation) {
-            Some(reply) => self.inflight.push_back(Flight { reply, ids }),
+            Some(reply) => self.inflight.push_back(Flight {
+                reply,
+                ids,
+                upload_bytes,
+                frame,
+            }),
             None => self.apply_batch_reply(None, ids),
         }
+    }
+
+    fn uploads_in_flight(&self) -> usize {
+        self.inflight.iter().map(|flight| flight.upload_bytes).sum()
     }
 
     pub(super) fn flush_pending(&mut self) {
@@ -55,7 +80,7 @@ impl Contexts {
         }
     }
 
-    fn wait_for_first(&mut self) {
+    pub(super) fn wait_for_first(&mut self) {
         if let Some(flight) = self.inflight.front() {
             let reply = flight.reply.wait();
             self.finish_first(reply);
@@ -76,6 +101,12 @@ impl Contexts {
     fn apply_batch_reply(&mut self, reply: Option<Reply>, ids: HashSet<u32>) {
         let lost = match reply {
             Some(Reply::Batch(lost)) => lost,
+            Some(Reply::GpuFrame(frame)) => {
+                if let Some(&id) = ids.iter().next() {
+                    self.frames.arrived(id, frame);
+                }
+                return;
+            }
             Some(Reply::TaskBoundary(lost, news)) => {
                 self.fences.arrived(news);
                 lost

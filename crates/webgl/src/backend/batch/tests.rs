@@ -27,12 +27,12 @@ fn inline_packet_records_do_not_leak_scratch_arguments_between_contexts() {
         let mut backend = BackendContexts::default();
         let first = backend.create(1, 1, "{}").unwrap();
         let second = backend.create(1, 1, "{}").unwrap();
-        let packet = |id, op, i: &[i64], f: &[f64]| {
+        let packet = |id, op: &str, i: &[i64], f: &[f64]| {
             (
                 id,
                 Entry::Numeric(
-                    NumericCommand::packet(
-                        op,
+                    NumericCommand::new(
+                        op.into(),
                         i.iter().copied().collect(),
                         f.iter().copied().collect(),
                     )

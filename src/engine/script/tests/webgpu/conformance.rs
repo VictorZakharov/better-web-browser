@@ -172,8 +172,9 @@ fn a_collected_device_still_settles_its_lost_promise() {
         const kept=await newDevice();const done=await clean(kept);
         let lost,reference;
         await (async()=>{const device=await newDevice();reference=new WeakRef(device);lost=device.lost;device.destroy()})();
-        // Allocate until the collector runs; the loss is delivered by a later task.
-        for(let round=0;round<200&&reference.deref();round++){
+        // Allocate until the collector runs; the loss is delivered by a later task, which waits
+        // behind whatever else this process asked of the GPU.
+        for(const start=performance.now();performance.now()-start<20000&&reference.deref();){
             for(let i=0;i<8;i++)new Uint8Array(8<<20)[0]=1;
             await new Promise(done=>setTimeout(done))}
         assert(!reference.deref(),'the wrapper was collected');
@@ -183,14 +184,16 @@ fn a_collected_device_still_settles_its_lost_promise() {
 
 #[test]
 fn dropped_textures_are_collected_before_memory_runs_out() {
-    run(r#"
+    run_alone(
+        r#"
         const device=await newDevice();const done=await clean(device);
         // Twice the process budget, kept only by unreachable wrappers.
         for(let i=0;i<256;i++){
             device.createTexture({size:[1024,1024],format:'rgba8unorm',usage:GPUTextureUsage.COPY_DST});
             await device.queue.onSubmittedWorkDone();await new Promise(done=>setTimeout(done,2))}
         await done();
-    "#);
+    "#,
+    );
 }
 
 #[test]

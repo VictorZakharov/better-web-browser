@@ -353,7 +353,8 @@ type Result<T> = std::result::Result<T, u32>;
 mod backend;
 use backend::BackendContexts;
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
+#[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
 struct Command {
     op: String,

@@ -2,7 +2,6 @@
 use super::Pending;
 use crate::Command;
 use smallvec::SmallVec;
-use std::borrow::Cow;
 
 pub const MAX_NUMERIC_VALUES: usize = 64;
 pub const MAX_UNIFORM_FLOATS: usize = 8192;
@@ -28,25 +27,17 @@ pub fn large_float_uniform(op: &str) -> bool {
 
 /// Only converted, reply-free setters. Native GL shape/state validation remains mandatory.
 pub struct NumericCommand {
-    op: Cow<'static, str>,
+    op: String,
     i: SmallVec<[i64; 8]>,
     f: SmallVec<[f64; 16]>,
 }
 
 impl NumericCommand {
     pub fn new(op: String, i: Vec<i64>, f: Vec<f64>) -> Option<Self> {
-        Self::admit(Cow::Owned(op), i.into(), f.into())
+        Self::admit(op, i.into(), f.into())
     }
 
-    pub(crate) fn packet(
-        op: &'static str,
-        i: SmallVec<[i64; 8]>,
-        f: SmallVec<[f64; 16]>,
-    ) -> Option<Self> {
-        Self::admit(Cow::Borrowed(op), i, f)
-    }
-
-    fn admit(op: Cow<'static, str>, i: SmallVec<[i64; 8]>, f: SmallVec<[f64; 16]>) -> Option<Self> {
+    fn admit(op: String, i: SmallVec<[i64; 8]>, f: SmallVec<[f64; 16]>) -> Option<Self> {
         if !Pending::operation(&op)
             || (i.len().checked_add(f.len())? > MAX_NUMERIC_VALUES
                 && !(large_float_uniform(&op) && i.len() <= 2 && f.len() <= MAX_UNIFORM_FLOATS))
@@ -61,13 +52,7 @@ impl NumericCommand {
     pub(crate) fn write_command(self, command: &mut Command) {
         // Reuse a single ordinary dispatcher record within this synchronous owner batch.
         // No dispatcher retains these borrowed operands after its GL call returns.
-        match self.op {
-            Cow::Owned(op) => command.op = op,
-            Cow::Borrowed(op) => {
-                command.op.clear();
-                command.op.push_str(op);
-            }
-        }
+        command.op.clone_from(&self.op);
         if self.i.spilled() {
             command.i = self.i.into_vec()
         } else {
@@ -86,7 +71,7 @@ impl NumericCommand {
     #[cfg(test)]
     pub(crate) fn into_command(self) -> Command {
         Command {
-            op: self.op.into_owned(),
+            op: self.op,
             i: self.i.into_vec(),
             f: self.f.into_vec(),
             text: String::new(),
