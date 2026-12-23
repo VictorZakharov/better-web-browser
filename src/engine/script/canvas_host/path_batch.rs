@@ -203,7 +203,6 @@ impl<'a> Item<'a> {
             height: height as u32,
             left: left as i32,
             top: top as i32,
-            antialias: true,
         };
         let parts = parts(self.geometry)?;
         match self.shape {

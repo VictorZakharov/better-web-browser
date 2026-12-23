@@ -90,7 +90,6 @@ fn rasterize(request: Request) -> Option<Vec<u8>> {
         height: request.height,
         left: request.left,
         top: request.top,
-        antialias: true,
     };
     region.pixels()?;
     let rule = match request.rule.as_str() {

@@ -54,27 +54,25 @@ fn fill_transport_preserves_winding_roi_subpaths_and_fractional_edges() {
 }
 
 #[test]
-fn stroke_transport_preserves_pen_dash_transform_and_antialiasing() {
+fn stroke_transport_preserves_pen_dash_and_transform() {
     for cap in ["butt", "round", "square"] {
         for join in ["miter", "round", "bevel"] {
-            for antialias in [false, true] {
-                for transform in [
-                    [1., 0., 0., 1., 0., 0.],
-                    [1.2, 0.2, -0.1, 0.8, 3., 4.],
-                    [-1., 0., 0., 1., 28., 0.],
-                ] {
-                    for dash in [vec![], vec![2.5, 1.25, 4., 2.]] {
-                        compare(
-                            serde_json::json!({"width":37,"height":33,"left":-2,"top":-3,
-                            "line_width":2.75,"miter_limit":7.0,"cap":cap,"join":join,
-                            "transform":transform,"dash":dash,"dash_offset":-1.75,"antialias":antialias}),
-                            &[
-                                (false, vec![[2.25, 3.5], [19.75, 4.25], [14.5, 24.75]]),
-                                (true, vec![[5., 5.], [20., 5.], [12., 20.]]),
-                            ],
-                            true,
-                        );
-                    }
+            for transform in [
+                [1., 0., 0., 1., 0., 0.],
+                [1.2, 0.2, -0.1, 0.8, 3., 4.],
+                [-1., 0., 0., 1., 28., 0.],
+            ] {
+                for dash in [vec![], vec![2.5, 1.25, 4., 2.]] {
+                    compare(
+                        serde_json::json!({"width":37,"height":33,"left":-2,"top":-3,
+                        "line_width":2.75,"miter_limit":7.0,"cap":cap,"join":join,
+                        "transform":transform,"dash":dash,"dash_offset":-1.75}),
+                        &[
+                            (false, vec![[2.25, 3.5], [19.75, 4.25], [14.5, 24.75]]),
+                            (true, vec![[5., 5.], [20., 5.], [12., 20.]]),
+                        ],
+                        true,
+                    );
                 }
             }
         }

@@ -61,7 +61,7 @@
         let state = canvasPrivateWeakGet(canvasStates, canvas);
         if (!state) {
             state = { width: -1, height: -1, inputWidth: -1, inputHeight: -1,
-                context: null, mode: 'none', placeholder: null, bitmap: null, queued: 0,
+                context: null, mode: 'none', placeholder: null, bitmap: null, queued: false,
                 // Waiting paints are done before anything sees or replaces the
                 // bitmap. Only code that queues them, or needs no pixel, uses `bitmap`.
                 get pixels() { canvasSettle(this); return this.bitmap; },

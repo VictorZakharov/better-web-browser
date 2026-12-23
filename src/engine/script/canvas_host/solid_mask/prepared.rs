@@ -66,15 +66,12 @@ impl Paint {
             pixel.copy_from_slice(&sample.transparent);
             return;
         }
-        let backdrop = f64::from(pixel[3]) / 255.0 * sample.remainder;
+        let backdrop = super::scalar::UNIT[usize::from(pixel[3])] * sample.remainder;
         let alpha = sample.alpha + backdrop;
         if alpha == 0.0 {
             pixel.fill(0);
         } else if sample.alpha != 0.0 {
-            for (index, value) in pixel[..3].iter_mut().enumerate() {
-                *value = super::byte((sample.rgb[index] + backdrop * f64::from(*value)) / alpha);
-            }
-            pixel[3] = super::byte(alpha * 255.0);
+            super::scalar::mix(pixel, sample.rgb, backdrop, alpha);
         }
     }
 }

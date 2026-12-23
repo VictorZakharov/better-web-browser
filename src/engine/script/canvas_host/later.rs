@@ -14,6 +14,7 @@ pub(in crate::engine::script) struct Later {
     args: Vec<JsValue>,
     operator: Operator,
     opaque: bool,
+    shadow: bool,
     bitmap_width: usize,
     region: [usize; 4],
 }
@@ -42,6 +43,7 @@ impl Later {
             left < right && top < bottom && right <= bitmap_width && bottom <= bitmap_height;
         (certain && inside && matches!(args.get(slot)?, JsValue::Null)).then_some(())?;
         Some(Self {
+            shadow: name == "canvasPaintShadowPath",
             painter: owned::painter(name)?,
             slot,
             operator: Operator::parse(operator)?,
@@ -59,6 +61,10 @@ impl Later {
 
     /// Returns `None`, with no pixel changed, if the painter declined after all.
     pub(in crate::engine::script) fn paint(mut self, bitmap: &mut [u8]) -> Option<()> {
+        // A shadow is placed by the whole bitmap and reaches little of it.
+        if self.shadow {
+            return shadow_path::paint_in(&self.args, bitmap);
+        }
         let [left, top, right, bottom] = self.region;
         let stride = self.bitmap_width * 4;
         let rows = bitmap.get_mut(top * stride..bottom * stride)?;

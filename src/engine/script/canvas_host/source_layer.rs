@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 mod region;
 mod sparse;
-pub(super) use region::render_region_destination;
+pub(super) use region::render_region_in;
 
 pub(super) fn paint(args: &[JsValue]) -> JsValue {
     render(args, None).map_or(JsValue::Null, JsValue::Bytes)

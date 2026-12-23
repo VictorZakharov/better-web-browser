@@ -12,6 +12,20 @@ pub(super) fn composite(
     clip: Option<&[u8]>,
     opaque: bool,
 ) -> Option<()> {
+    let size = [width, height];
+    composite_in(destination, size, layer, operator, clip, opaque, true)
+}
+
+/// `composite` that leaves pixels outside the layer alone unless `everywhere` is set.
+pub(super) fn composite_in(
+    destination: &mut [u8],
+    [width, height]: [u32; 2],
+    layer: &Layer,
+    operator: Operator,
+    clip: Option<&[u8]>,
+    opaque: bool,
+    everywhere: bool,
+) -> Option<()> {
     let [left, top, right, bottom] = layer.bounds;
     let pixels = (width as usize).checked_mul(height as usize)?;
     if width == 0
@@ -32,7 +46,7 @@ pub(super) fn composite(
     let preserves = operator.transparent_preserves_backdrop();
     // Normalize hidden RGB exactly as the dense compositor does. For operators
     // that erase transparent-source areas, apply the omitted zero pixels too.
-    if !preserves || !opaque {
+    if everywhere && (!preserves || !opaque) {
         let width = width as usize;
         for y in 0..height as usize {
             let outside = if y < top as usize || y >= bottom as usize {

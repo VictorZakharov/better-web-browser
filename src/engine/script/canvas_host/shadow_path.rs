@@ -4,7 +4,6 @@
 
 use super::*;
 use serde::Deserialize;
-use std::borrow::Cow;
 
 #[derive(Deserialize)]
 struct Region {
@@ -19,17 +18,23 @@ pub(super) fn paint(args: &[JsValue]) -> JsValue {
 }
 
 fn render(args: &[JsValue]) -> Option<Vec<u8>> {
-    let destination = args.get(1)?.as_bytes()?;
-    render_destination(args, Cow::Borrowed(destination))
+    let mut output = args.get(1)?.as_bytes()?.to_vec();
+    render_in(args, &mut output, true)?;
+    Some(output)
 }
 
 pub(super) fn paint_owned(args: &mut [JsValue]) -> JsValue {
-    let Some(destination) = super::owned_pixels::take(args, 1) else {
+    let Some(mut output) = super::owned_pixels::take(args, 1) else {
         return JsValue::Null;
     };
     // This allocation was copied from V8 by the bridge. It is not an author's
     // ArrayBuffer, even if the author passed the same view for destination/clip.
-    render_destination(args, Cow::Owned(destination)).map_or(JsValue::Null, JsValue::Bytes)
+    render_in(args, &mut output, true).map_or(JsValue::Null, |()| JsValue::Bytes(output))
+}
+
+/// Paints straight into the canvas bitmap, whose bytes `args` leaves out.
+pub(super) fn paint_in(args: &[JsValue], bitmap: &mut [u8]) -> Option<()> {
+    render_in(args, bitmap, false)
 }
 
 /// Whether painting this shadow can only fail for the path.
@@ -44,7 +49,7 @@ pub(super) fn is_certain(args: &[JsValue]) -> bool {
                 .is_ok_and(|region| super::shadow::fits([region.width, region.height], blur, [x, y])))
 }
 
-fn render_destination(args: &[JsValue], destination: Cow<'_, [u8]>) -> Option<Vec<u8>> {
+fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Option<()> {
     let JsValue::String(request) = args.get(2)? else {
         return None;
     };
@@ -109,7 +114,7 @@ fn render_destination(args: &[JsValue], destination: Cow<'_, [u8]>) -> Option<Ve
     });
     // The final drawing clip is intentionally applied only after generating
     // coverage and shadow, exactly as the ordinary source-layer path does.
-    super::source_layer::render_region_destination(
+    super::source_layer::render_region_in(
         args,
         &super::shadow::Layer {
             bounds: [
@@ -121,6 +126,7 @@ fn render_destination(args: &[JsValue], destination: Cow<'_, [u8]>) -> Option<Ve
             pixels: source,
         },
         destination,
+        everywhere,
     )
 }
 

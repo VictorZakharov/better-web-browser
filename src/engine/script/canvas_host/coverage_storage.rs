@@ -38,6 +38,12 @@ impl Coverage {
         while cursor < length {
             if bytes[cursor] == 0 {
                 cursor += 1;
+                while bytes
+                    .get(cursor..cursor + 8)
+                    .is_some_and(|word| word == [0; 8])
+                {
+                    cursor += 8;
+                }
                 continue;
             }
             let start = cursor;

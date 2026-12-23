@@ -47,7 +47,7 @@ fn general(
         serde_json::json!({
             "width": width as u32, "height": height as u32, "left": left as i32, "top": top as i32,
             "line_width": values[12], "miter_limit": values[13], "cap": "round", "join": "bevel",
-            "transform": values[16..22], "dash": [], "dash_offset": 0, "antialias": true, "parts": parts
+            "transform": values[16..22], "dash": [], "dash_offset": 0, "parts": parts
         })
     } else {
         serde_json::json!({

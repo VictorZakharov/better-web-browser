@@ -30,14 +30,13 @@ pub(super) fn dispatch(
         output.set_int32(count);
         return;
     }
-    let number = match operation {
+    let queued = match operation {
         "canvasPaintPaths" => paint(scope, &arguments),
         "canvasPaintLater" => paint_later(scope, &arguments),
         _ => settle(scope, &arguments),
     };
     bridge.profile_bridge(operation, started);
-    // Zero: nothing was queued.
-    output.set_double(number.unwrap_or(0) as f64);
+    output.set_bool(queued.is_some());
 }
 
 /// The agent's tape. Isolate slots are dropped before the isolate, and dropping
@@ -51,18 +50,16 @@ fn tape(scope: &mut v8::PinScope) -> Rc<Tape> {
     tape
 }
 
-fn settle(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
-    let number = args.get(1).number_value(scope)?;
-    if let Some(tape) = scope.get_slot::<Rc<Tape>>() {
-        tape.settle(number as u64);
-    }
-    None
+fn settle(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<()> {
+    let bitmap = Span::of(scope, args.get(1))?;
+    tape(scope).settle(bitmap.key());
+    Some(())
 }
 
 /// Arguments: bitmap, its width and height, the region's left, top, right and
 /// bottom, the operator, whether the bitmap is opaque, then those of the
 /// painter with null for the pixels.
-fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
+fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<()> {
     if !args.get(1).is_uint8_clamped_array() {
         return None;
     }
@@ -83,12 +80,13 @@ fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -
     if bitmap.length != width.checked_mul(height)?.checked_mul(4)? {
         return None;
     }
-    Some(tape(scope).post(later.pixels(), move || {
+    tape(scope).post(bitmap.key(), later.pixels(), move || {
         // SAFETY: the span keeps the storage alive, and the script settles this
         // paint before it reads, writes or hands over the bitmap.
         let painted = later.paint(unsafe { bitmap.bytes_mut() });
         debug_assert!(painted.is_some(), "an admitted canvas paint was declined");
-    }))
+    });
+    Some(())
 }
 
 fn count(
@@ -135,7 +133,7 @@ fn arc(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> i32 {
 
 /// Arguments: bitmap, its width and height, path numbers, path count, geometry,
 /// geometry length, then the clips the paths refer to.
-fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<u64> {
+fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<()> {
     if args.length() < 8
         || !args.get(1).is_uint8_clamped_array()
         || !args.get(4).is_float64_array()
@@ -160,7 +158,7 @@ fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Opti
         clips.push(clip);
     }
     let pixels = path_batch::pixels(&numbers);
-    Some(tape(scope).post(pixels, move || {
+    tape(scope).post(bitmap.key(), pixels, move || {
         // SAFETY: the spans keep their fixed, unshared storage alive, and no clip
         // shares bytes with the bitmap. Clips never change once made, and the
         // script settles this paint before it touches the bitmap. The painter
@@ -168,7 +166,8 @@ fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Opti
         let clips: Vec<&[u8]> = clips.iter().map(|clip| unsafe { clip.bytes() }).collect();
         let bitmap = unsafe { bitmap.bytes_mut() };
         path_batch::paint(bitmap, &numbers, &geometry, &clips, [width, height]);
-    }))
+    });
+    Some(())
 }
 
 /// A typed array's bytes in storage that script cannot resize or share. Detaching
@@ -196,6 +195,11 @@ impl Span {
             offset,
             length,
         })
+    }
+
+    /// Differs between live spans, unless they share bytes.
+    fn key(&self) -> usize {
+        self.start() as usize
     }
 
     fn start(&self) -> *mut u8 {

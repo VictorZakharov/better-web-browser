@@ -1,14 +1,12 @@
     // Native painters that the script does not wait for. The paint joins a tape in
-    // call order, and `state.queued` is its number there; reading `state.pixels`
-    // settles it. A painter that could decline is called at once instead, because
+    // call order and sets `state.queued`; reading `state.pixels` settles the bitmap. A painter that could decline is called at once instead, because
     // the script then has to paint the shape another way.
     const canvasLaterHost = __hostCall, canvasLaterApply = Reflect.apply;
     const canvasSettle = state => {
         if (canvasBatchState === state) canvasFlushPaths();
         if (!state.queued) return;
-        const number = state.queued;
-        state.queued = 0;
-        canvasLaterHost('canvasSettle', number);
+        state.queued = false;
+        canvasLaterHost('canvasSettle', state.bitmap);
     };
     // `args` are the painter's, with null in place of the region's pixels.
     const canvasPaintLater = (state, left, top, right, bottom, operator, args) => {
@@ -18,9 +16,8 @@
             left, top, right, bottom, operator, canvasBitmapIsOpaque(state.bitmap)];
         const first = all.length;
         for (let index = 0; index < args.length; index++) all[first + index] = args[index];
-        const number = canvasLaterApply(canvasLaterHost, undefined, all);
-        if (!number) return false;
-        state.queued = number;
+        if (!canvasLaterApply(canvasLaterHost, undefined, all)) return false;
+        state.queued = true;
         return true;
     };
     // Whether the native rasterizer takes this path, given in the pen's coordinates.

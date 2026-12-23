@@ -99,7 +99,6 @@
         width, height, left, top, line_width: canvasDrawingState(context).lineWidth, miter_limit: canvasDrawingState(context).miterLimit,
         cap: canvasDrawingState(context).lineCap, join: canvasDrawingState(context).lineJoin, transform: canvasDrawingState(context).transform,
         dash: canvasDrawingState(context).lineDash, dash_offset: canvasDrawingState(context).dashOffset,
-        antialias: true,
         parts: packed ? [] : path.subpaths.map(part => ({ points: part.points, closed: !!part.closed }))
     });
     const paintCanvasPath = (context, path, fill, rule) => {

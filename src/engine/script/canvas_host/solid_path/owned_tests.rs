@@ -4,7 +4,7 @@ fn arguments(kind: &str) -> Vec<JsValue> {
     let fields = if kind == "fill" {
         r#""rule":"nonzero""#
     } else {
-        r#""line_width":2,"miter_limit":10,"cap":"round","join":"round","transform":[1,0,0,1,0,0],"dash":[],"dash_offset":0,"antialias":true"#
+        r#""line_width":2,"miter_limit":10,"cap":"round","join":"round","transform":[1,0,0,1,0,0],"dash":[],"dash_offset":0"#
     };
     vec![
         JsValue::from("canvasPaintSolidPath".to_owned()),

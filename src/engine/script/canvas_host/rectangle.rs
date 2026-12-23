@@ -159,6 +159,28 @@ fn render(
     // Validate options before mutating the Rust-owned bridge allocation. If
     // bounded geometry declines later, no partial bitmap is returned to V8.
     let mut output = destination.into_owned();
+    if let (Some(color), true) = (request.color, aligned) {
+        let overlap = |first: i32, low: f64, high: f64| {
+            move |index: usize| {
+                let start = index as f64 + f64::from(first);
+                ((start + 1.0).min(high) - start.max(low)).max(0.0)
+            }
+        };
+        let width = request.width as usize;
+        let across = overlap(request.left as i32, min_x, max_x);
+        let across = (0..width).map(across).collect::<Vec<_>>();
+        let down = overlap(request.top as i32, min_y, max_y);
+        for (row, pixels) in output.chunks_exact_mut(width * 4).enumerate() {
+            let down = down(row);
+            for (column, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let coverage = across[column] * down;
+                if coverage > 0.0 && clip.is_none_or(|clip| clip.allows(row * width + column)) {
+                    super::solid_mask::source_over(pixel, color, request.opacity * coverage);
+                }
+            }
+        }
+        return Some(output);
+    }
     for (index, pixel) in output.chunks_exact_mut(4).enumerate() {
         if clip.is_some_and(|clip| !clip.allows(index)) {
             continue;
@@ -166,12 +188,7 @@ fn render(
         let x = (index % request.width as usize) as f64 + f64::from(request.left);
         let y = (index / request.width as usize) as f64 + f64::from(request.top);
         if let Some(color) = request.color {
-            let coverage = if aligned {
-                ((x + 1.0).min(max_x) - x.max(min_x)).max(0.0)
-                    * ((y + 1.0).min(max_y) - y.max(min_y)).max(0.0)
-            } else {
-                geometry::area(&polygon, x, y)?
-            };
+            let coverage = geometry::area(&polygon, x, y)?;
             if coverage > 0.0 {
                 super::solid_mask::source_over(pixel, color, request.opacity * coverage);
             }

@@ -22,7 +22,7 @@
         const args = ['canvasPaintPaths', state.bitmap, state.width, state.height,
             canvasBatchNumbers, count, canvasBatchGeometry, used];
         for (let index = 0; index < clips.length; index++) args[index + 8] = clips[index];
-        state.queued = canvasBatchApply(canvasBatchHost, undefined, args) || state.queued;
+        if (canvasBatchApply(canvasBatchHost, undefined, args)) state.queued = true;
     };
     const canvasBatchAccepts = (drawing, style) =>
         style.channels && !canvasIsGradient(style) && !canvasIsPattern(style) &&
