@@ -150,9 +150,15 @@ impl DocumentRuntime {
             .resources
             .iter()
             .filter(|resource| is_presentational_resource(resource))
+            // Checked before the copy: every frame passes here with everything loaded.
+            .filter(|resource| !self.loaded_resources.contains(*resource))
             .cloned()
-            .chain(self.parser_scripts.resources())
-            .filter(|resource| !self.loaded_resources.contains(resource))
+            .chain(
+                self.parser_scripts
+                    .resources()
+                    .into_iter()
+                    .filter(|resource| !self.loaded_resources.contains(resource)),
+            )
             .filter(|resource| {
                 !self
                     .pending_resource_preloads

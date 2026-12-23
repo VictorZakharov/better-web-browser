@@ -92,6 +92,12 @@ impl DocumentRuntime {
     pub(super) fn update_render_blockers(&mut self) {
         // Admission and release are lifecycle operations. A link that has finished, been
         // disabled, or disconnected must not become a blocker again after body insertion.
+        if self.rendering.links.is_empty()
+            && self.rendering.scripts.is_empty()
+            && self.page.dom.elements_named("body").next().is_some()
+        {
+            return;
+        }
         let head_links = self.head_links();
         let scripts = std::mem::take(&mut self.rendering.scripts);
         self.rendering.scripts = scripts
@@ -128,6 +134,10 @@ impl DocumentRuntime {
         let no_body = self.page.dom.elements_named("body").next().is_none();
         if no_body && self.parser.is_some() {
             return true;
+        }
+        // Asked several times per frame, long after the last blocking sheet settled.
+        if self.rendering.links.is_empty() {
+            return false;
         }
         self.head_links().iter().any(|node| {
             self.rendering.links.contains_key(&node.id()) && self.stylesheet_pending(node)
