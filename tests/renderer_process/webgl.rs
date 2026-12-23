@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 /// The page once its title reports success, with the newest pixels of every
 /// image: a presentation carries only images that changed since the last one.
 pub(super) fn completed_page(session: &RendererSession, html: &str) -> RendererPresentation {
-    let initial = load_html_document(session, 802, html);
+    let initial = load_scripted_html_document(session, 802, html);
     let document = initial.document;
     assert!(
         initial.runtime.errors.is_empty(),
@@ -100,7 +100,7 @@ fn native_webgl_restore_instancing_and_canvas_pixels_cross_the_containment_bound
 fn native_webgl_hdr_copies_and_depth_interpolation_survive_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden texture renderer");
-    let page = load_html_document(
+    let page = load_scripted_html_document(
         &session,
         803,
         include_str!("../webgl/texture-depth-hdr.html"),
@@ -151,7 +151,7 @@ fn native_webgl_hdr_copies_and_depth_interpolation_survive_appcontainer_transpor
 fn native_webgl_multiple_outputs_survive_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden MRT renderer");
-    let page = load_html_document(
+    let page = load_scripted_html_document(
         &session,
         804,
         include_str!("../webgl/multiple-render-targets.html"),
@@ -186,7 +186,7 @@ fn native_webgl_compressed_decoding_survives_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let mut session =
         RendererSession::launch(options()).expect("launch hidden compressed renderer");
-    let page = load_html_document(
+    let page = load_scripted_html_document(
         &session,
         805,
         include_str!("../webgl/compressed-textures.html"),
@@ -227,7 +227,7 @@ fn native_webgl_repeated_storage_keeps_renderer_alive_and_pixels_intact() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let mut session =
         RendererSession::launch(options()).expect("launch hidden texture repetition renderer");
-    let presentation = load_html_document(
+    let presentation = load_scripted_html_document(
         &session,
         806,
         include_str!("../webgl/texture-lifetime.html"),
