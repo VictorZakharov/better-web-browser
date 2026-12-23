@@ -176,6 +176,8 @@ fn wait_for_request_and_pending(
             }
             RendererEvent::Presentation(presentation) if presentation.document == document => {
                 saw_pending |= presentation_text(&presentation).contains("pending");
+                // An early frame holds the parser back until it is acknowledged.
+                acknowledge(session, &presentation);
             }
             RendererEvent::Diagnostic { .. } => {}
             RendererEvent::RuntimeUpdate(update) => assert!(

@@ -55,6 +55,8 @@ fn large_lossless_storage_reaches_the_renderer_and_returns_as_a_mutation() {
                 assert_eq!(returned_value.units(), expected);
                 break;
             }
+            // The parser may show the paragraph before it reaches the script.
+            RendererEvent::Presentation(presentation) => acknowledge(&session, &presentation),
             RendererEvent::Diagnostic { .. } => {}
             event => panic!("missing lossless mutation: {event:?}"),
         }
