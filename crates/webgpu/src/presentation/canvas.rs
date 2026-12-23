@@ -354,7 +354,11 @@ impl Owner {
     pub(crate) fn publish_frame(&mut self, id: Id) {
         if let Some(canvas) = self.canvases.get_mut(&id) {
             let export = canvas.poll_export();
+            let copy = canvas.started_copy();
             self.frames.publish(id, export);
+            if let Some((fence, value)) = copy {
+                self.wait_copy(fence, value, id);
+            }
         }
     }
 }

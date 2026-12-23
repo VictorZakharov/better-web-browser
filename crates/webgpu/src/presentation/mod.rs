@@ -8,6 +8,7 @@ mod convert;
 mod export;
 mod frames;
 mod interop;
+mod shared;
 mod snapshot;
 
 pub(crate) use canvas::Canvas;

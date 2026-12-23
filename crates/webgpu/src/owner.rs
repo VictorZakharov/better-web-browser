@@ -70,6 +70,7 @@ pub(crate) struct Owner {
     pub(crate) canvases: HashMap<Id, Canvas>,
     compiler: compile::Compiler,
     waiter: device::Waiter,
+    copy_waiter: device::Waiter,
     /// A panic inside the graphics stack leaves unknown native state behind.
     poisoned: bool,
 }
@@ -84,7 +85,8 @@ impl Owner {
         Self {
             instance: None,
             compiler: compile::Compiler::new(sender.clone()),
-            waiter: device::Waiter::new(sender),
+            waiter: device::Waiter::new(sender.clone()),
+            copy_waiter: device::Waiter::new(sender),
             events,
             frames,
             backlog,
