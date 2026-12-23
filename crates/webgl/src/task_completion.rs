@@ -1,4 +1,5 @@
 //! Trusted event-loop publication, separate from the author command protocol.
+use super::session::FenceNews;
 use super::{ApiVersion, BackendContexts, Result, WebGl};
 
 impl WebGl {
@@ -19,8 +20,9 @@ impl WebGl {
 }
 
 impl BackendContexts {
-    pub(super) fn complete_task(&mut self, ids: &[u32]) -> Vec<u32> {
+    pub(super) fn complete_task(&mut self, ids: &[u32]) -> (Vec<u32>, FenceNews) {
         let mut lost = Vec::new();
+        let mut news = FenceNews::default();
         for &id in ids {
             let Some(context) = self.contexts.get_mut(&id) else {
                 lost.push(id);
@@ -39,11 +41,15 @@ impl BackendContexts {
             );
             if failed {
                 lost.push(id);
+            } else {
+                let latest = context.sync_objects.take_news();
+                news.signaled.extend(latest.signaled);
+                news.refused.extend(latest.refused);
             }
         }
         for &id in &lost {
             self.remove(id);
         }
-        lost
+        (lost, news)
     }
 }

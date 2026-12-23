@@ -35,6 +35,18 @@ impl BackendContexts {
                     current = None;
                     self.execute(id, &source, None)
                 }
+                Entry::Named(name, source) => {
+                    current = None;
+                    let value =
+                        crate::objects::with_browser_name(name, || self.execute(id, &source, None));
+                    if value.is_null()
+                        && source.starts_with("{\"op\":\"fenceSync\"")
+                        && let Some(context) = self.contexts.get_mut(&id)
+                    {
+                        context.sync_objects.refuse(name);
+                    }
+                    value
+                }
                 Entry::Upload(source, bytes) => {
                     current = None;
                     self.execute_owned(id, &source, Some(bytes))

@@ -135,6 +135,9 @@
         for (const type of ['Buffer', 'Texture', 'Framebuffer', 'Renderbuffer'])
             webGlDirectScalars(both, 'bind' + type, 'uo', 'WebGL' + type, true);
         webGlDirectScalars(second, 'bindVertexArray', 'o', 'WebGLVertexArrayObject', true);
+        webGlDirectScalars(both, 'framebufferTexture2D', 'uuuoi', 'WebGLTexture', true);
+        webGlDirectScalars(both, 'framebufferRenderbuffer', 'uuuo', 'WebGLRenderbuffer', true);
+        webGlDirectScalars(second, 'framebufferTextureLayer', 'uuoii', 'WebGLTexture', true);
         webGlDirectScalars(second, 'bindSampler', 'uo', 'WebGLSampler', true);
         webGlDirectScalars(second, 'bindBufferBase', 'uuo', 'WebGLBuffer', true);
         webGlDirectScalars(second, 'bindBufferRange', 'uuoll', 'WebGLBuffer', true);

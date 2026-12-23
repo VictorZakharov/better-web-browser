@@ -1,5 +1,5 @@
 //! A submitted operation owns its reply and its original bounded deadline.
-//! Void batches may overlap caller work; every observation consumes their reply.
+//! Void batches may overlap caller work and one another; every observation consumes their replies.
 use super::*;
 use std::time::Instant;
 
@@ -11,8 +11,12 @@ pub(super) struct Submitted {
 pub(super) fn submit(operation: Operation) -> Option<Submitted> {
     let owner = owner()?;
     let (reply, incoming) = mpsc::sync_channel(1);
+    let timeout = match operation {
+        Operation::Batch(_) | Operation::TaskBoundary(_) => BATCH_TIMEOUT,
+        _ => RESPONSE_TIMEOUT,
+    };
     let mut pending = Request { operation, reply };
-    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         match owner.try_send(pending) {
             Ok(()) => return Some(Submitted { incoming, deadline }),
@@ -35,7 +39,12 @@ impl Submitted {
         (sender, Self { incoming, deadline })
     }
 
-    pub(super) fn wait(self) -> Option<Reply> {
+    /// The time an operation waits behind another is not the owner's to answer for.
+    pub(super) fn begin(&mut self) {
+        self.deadline = Instant::now() + BATCH_TIMEOUT;
+    }
+
+    pub(super) fn wait(&self) -> Option<Reply> {
         self.incoming
             .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
             .ok()

@@ -53,7 +53,7 @@ fn borrowed_upload_is_copied_at_admission_and_owned_upload_remains_ordered() {
         "uploads should remain owned/unsent until an observation or bound"
     );
     assert_eq!(bytes(&mut contexts, id, 8), [1, 2, 3, 4, 9, 10, 11, 12]);
-    assert!(contexts.inflight.is_none());
+    assert!(contexts.inflight.is_empty());
     assert_eq!(contexts.execute(id, r#"{"op":"getError"}"#, None), json!(0));
 }
 
@@ -107,11 +107,11 @@ fn byte_bound_drains_prior_uploads_without_reordering_the_next_payload() {
         );
     }
     assert!(
-        contexts.inflight.is_some(),
+        !contexts.inflight.is_empty(),
         "the bounded byte batch must be submitted"
     );
     assert_eq!(bytes(&mut contexts, id, 4), [16; 4]);
-    assert!(contexts.inflight.is_none());
+    assert!(contexts.inflight.is_empty());
 }
 
 #[test]

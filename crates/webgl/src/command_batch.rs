@@ -13,6 +13,8 @@ pub(super) enum Entry {
     Json(String),
     Numeric(NumericCommand),
     Upload(String, Vec<u8>),
+    /// Makes an object under a name the caller has already handed out.
+    Named(u32, String),
 }
 
 #[derive(Default)]
@@ -23,9 +25,6 @@ pub(super) struct Pending {
 
 impl Pending {
     pub(super) fn candidate(source: &str) -> bool {
-        if source.len() > MAX_COMMAND_BYTES {
-            return false;
-        }
         // Only the canonical bridge encoding takes this optimization. Other
         // encodings still execute normally. The complete command is parsed and
         // validated by the native owner, including duplicate/unknown fields.
@@ -38,7 +37,14 @@ impl Pending {
         if !suffix.starts_with([',', '}']) {
             return false;
         }
-        Self::operation(name)
+        // A shader's text counts against the queue like an upload.
+        source.len() <= MAX_COMMAND_BYTES && (Self::operation(name) || Self::text_operation(name))
+            || name == "shaderSource" && uploads::queueable(source.len())
+    }
+
+    /// Reply-free commands that are never sent as packed numbers.
+    fn text_operation(name: &str) -> bool {
+        matches!(name, "flush" | "shaderSource" | "bindAttribLocation")
     }
 
     pub(super) fn operation(name: &str) -> bool {
@@ -161,13 +167,39 @@ impl Pending {
                 | "deleteVertexArray"
                 | "deleteVertexArrayOES"
                 | "bridgeError"
+                | "compileShader"
+                | "attachShader"
+                | "detachShader"
+                | "linkProgram"
+                | "generateMipmap"
+                | "renderbufferStorage"
+                | "renderbufferStorageMultisample"
+                | "texStorage2D"
+                | "texStorage3D"
+                | "blitFramebuffer"
+                | "invalidateFramebuffer"
+                | "invalidateSubFramebuffer"
+                | "copyBufferSubData"
+                | "uniformBlockBinding"
         )
     }
 
     pub(super) fn push(&mut self, id: u32, source: &str) {
-        debug_assert!(Self::candidate(source));
         debug_assert!(!self.full());
+        if source.len() > MAX_COMMAND_BYTES {
+            self.upload_bytes += source.len();
+        }
         self.commands.push((id, Entry::Json(source.into())));
+    }
+
+    pub(super) fn push_named(&mut self, id: u32, name: u32, source: &str) {
+        debug_assert!(!self.full());
+        self.commands.push((id, Entry::Named(name, source.into())));
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.commands.is_empty()
     }
 
     pub(super) fn push_numeric(&mut self, id: u32, command: NumericCommand) {
@@ -191,6 +223,7 @@ impl Pending {
             .iter()
             .map(|(_, entry)| match entry {
                 Entry::Upload(_, bytes) => bytes.len(),
+                Entry::Json(source) if source.len() > MAX_COMMAND_BYTES => source.len(),
                 _ => 0,
             })
             .sum();
@@ -229,13 +262,12 @@ mod tests {
             r#"{"op":"getError"}"#,
             r#"{"op":"createBuffer"}"#,
             r#"{"op":"finish"}"#,
-            r#"{"op":"flush"}"#,
             r#"{"op":"fenceSync"}"#,
             r#"{"op":"getQueryParameter"}"#,
             r#"{"op":"readPixels"}"#,
             r#"{"op":"getBufferSubData"}"#,
             r#"{"op":"enableExtension"}"#,
-            r#"{"op":"compileShader"}"#,
+            r#"{"op":"getShaderParameter"}"#,
             r#"{"op":"clearSuffix"}"#,
             r#"{"op":"clear"suffix:0}"#,
             r#"{"i":[],"op":"clear"}"#,

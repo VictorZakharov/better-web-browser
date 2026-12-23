@@ -298,7 +298,7 @@ mod tests {
             sender,
             backlog: Arc::default(),
         });
-        let mut sizes = |gpu: &mut WebGpu, act: &dyn Fn(&mut WebGpu)| {
+        let sizes = |gpu: &mut WebGpu, act: &dyn Fn(&mut WebGpu)| {
             act(gpu);
             receiver
                 .try_iter()

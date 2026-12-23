@@ -5,6 +5,10 @@ use super::*;
 const MAX_QUEUED_UPLOAD: usize = 256 * 1024;
 const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 
+pub(super) fn queueable(bytes: usize) -> bool {
+    bytes <= MAX_QUEUED_UPLOAD
+}
+
 impl Pending {
     pub(crate) fn upload_candidate(source: &str, bytes: usize) -> bool {
         if bytes > MAX_QUEUED_UPLOAD || source.len() > MAX_COMMAND_BYTES {

@@ -33,12 +33,12 @@ fn native_queries_drain_both_batches_and_preserve_error_order() {
     numeric(&mut contexts, id, "enable", &[0xdead], &[]);
     colors(&mut contexts, id, 127);
     assert!(
-        contexts.inflight.is_some(),
+        !contexts.inflight.is_empty(),
         "full void batch should be submitted, not synchronously awaited"
     );
     numeric(&mut contexts, id, "clearColor", &[], &[0., 1., 0., 1.]);
     assert_eq!(error(&mut contexts, id), json!(gl::INVALID_ENUM));
-    assert!(contexts.inflight.is_none() && contexts.pending.take().is_empty());
+    assert!(contexts.inflight.is_empty() && contexts.pending.take().is_empty());
     assert_eq!(
         contexts.execute(id, r#"{"op":"getParameter","i":[3106]}"#, None),
         json!([0., 1., 0., 1.])
@@ -50,7 +50,7 @@ fn native_queries_drain_both_batches_and_preserve_error_order() {
 fn native_snapshots_and_binary_reads_observe_the_last_queued_draw() {
     let (mut contexts, id) = context();
     colors(&mut contexts, id, 256);
-    assert!(contexts.inflight.is_some());
+    assert!(!contexts.inflight.is_empty());
     numeric(&mut contexts, id, "clearColor", &[], &[0., 1., 0., 1.]);
     numeric(
         &mut contexts,
@@ -65,7 +65,7 @@ fn native_snapshots_and_binary_reads_observe_the_last_queued_draw() {
             .chunks_exact(4)
             .all(|pixel| pixel == [0, 255, 0, 255])
     );
-    assert!(contexts.inflight.is_none());
+    assert!(contexts.inflight.is_empty());
     colors(&mut contexts, id, 128);
     numeric(
         &mut contexts,
@@ -98,7 +98,7 @@ fn native_upload_and_trusted_task_boundary_drain_earlier_bindings() {
         &[gl::ARRAY_BUFFER as i64, buffer],
         &[],
     );
-    assert!(contexts.inflight.is_some());
+    assert!(!contexts.inflight.is_empty());
     contexts.execute_owned(
         id,
         r#"{"op":"bufferData","i":[34962,4,35044]}"#,
@@ -113,7 +113,7 @@ fn native_upload_and_trusted_task_boundary_drain_earlier_bindings() {
     colors(&mut contexts, id, 256);
     numeric(&mut contexts, id, "clearColor", &[], &[0., 0., 1., 1.]);
     contexts.complete_task();
-    assert!(contexts.inflight.is_none() && contexts.pending.take().is_empty());
+    assert!(contexts.pending.take().is_empty());
     assert_eq!(
         contexts.execute(id, r#"{"op":"getParameter","i":[3106]}"#, None),
         json!([0., 0., 1., 1.])
@@ -131,7 +131,7 @@ fn native_cross_context_batches_keep_each_frame_and_retirement_separate() {
         numeric(&mut contexts, first, "clearColor", &[], &[1., 0., 0., 1.]);
         numeric(&mut contexts, second, "clearColor", &[], &[0., 1., 0., 1.]);
     }
-    assert!(contexts.inflight.is_some());
+    assert!(!contexts.inflight.is_empty());
     contexts.remove(first);
     numeric(
         &mut contexts,

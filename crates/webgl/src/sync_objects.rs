@@ -1,4 +1,5 @@
 //! Opaque fences keep native pointers on the owner and publish only between tasks.
+use super::session::FenceNews;
 use super::sync_entries::{Entries, Handle};
 use super::{ApiVersion, Command, MAX_OBJECTS, Result, WebGl, gl};
 use serde_json::{Value, json};
@@ -14,12 +15,20 @@ const WAIT_FAILED: u32 = 0x911d;
 #[derive(Default)]
 pub(super) struct State {
     records: HashMap<u32, Record>,
+    news: FenceNews,
 }
 struct Record {
     native: Handle,
     status: u32,
 }
 impl State {
+    /// A fence its caller has already named could not be made.
+    pub(super) fn refuse(&mut self, name: u32) {
+        self.news.refused.push(name);
+    }
+    pub(super) fn take_news(&mut self) -> FenceNews {
+        std::mem::take(&mut self.news)
+    }
     pub(super) fn destroy(&mut self, entries: &Entries) {
         // The enclosing WebGl calls this BEFORE destroying its current EGL
         // context. Field drop order must never destroy pointer-valued resources.
@@ -143,7 +152,7 @@ impl WebGl {
             .ok_or(gl::INVALID_OPERATION)?
             .sync
             .client_wait;
-        for record in self.sync_objects.records.values_mut() {
+        for (&name, record) in &mut self.sync_objects.records {
             if record.status == SIGNALED {
                 continue;
             }
@@ -151,7 +160,10 @@ impl WebGl {
             // Availability is sampled once at a trusted task boundary, then frozen.
             let result = unsafe { function(record.native, 0, 0) };
             match result {
-                0x911a | 0x911c => record.status = SIGNALED,
+                0x911a | 0x911c => {
+                    record.status = SIGNALED;
+                    self.sync_objects.news.signaled.push(name);
+                }
                 TIMEOUT => {}
                 WAIT_FAILED => return Err(gl::INVALID_OPERATION),
                 _ => return Err(gl::INVALID_OPERATION),

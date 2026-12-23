@@ -1,6 +1,8 @@
 //! Realm registry, leases and ordered submission; native objects remain on the owner.
 use super::*;
 use crate::{ApiVersion, Options, command_batch, sync_reply_cache};
+mod local_replies;
+pub(crate) use local_replies::FenceNews;
 mod submission;
 use submission::Flight;
 #[cfg(test)]
@@ -15,7 +17,8 @@ pub struct Contexts {
     asynchronous: HashSet<u32>,
     sync_replies: sync_reply_cache::Cache,
     pending: command_batch::Pending,
-    inflight: Option<Flight>,
+    inflight: VecDeque<Flight>,
+    fences: local_replies::Fences,
     profiling: bool,
 }
 impl Contexts {
@@ -100,13 +103,15 @@ impl Contexts {
         if self.live.remove(&id) {
             self.leases.remove(&id);
             self.asynchronous.remove(&id);
+            self.fences.remove(id);
             retire(std::iter::once(id));
         }
     }
     pub fn clear(&mut self) {
         self.pending.clear();
-        self.inflight = None;
+        self.inflight.clear();
         self.sync_replies.clear();
+        self.fences.clear();
         if self.live.is_empty() {
             return;
         }
@@ -117,19 +122,18 @@ impl Contexts {
     /// Called by the embedder only after an HTML task and its microtask checkpoint.
     /// Ordinary commands, presentation and nested checkpoints never publish results.
     pub fn complete_task(&mut self) {
-        self.flush_pending();
+        self.submit_pending();
+        self.fences.publish();
         self.sync_replies.clear();
         if self.asynchronous.is_empty() {
             return;
         }
-        let ids: Vec<_> = self.asynchronous.iter().copied().collect();
-        let lost = match request(Operation::TaskBoundary(ids.clone())) {
-            Some(Reply::TaskBoundary(lost)) => lost,
-            // A stopped/timed-out owner cannot leave usable cached GPU handles.
-            _ => ids,
-        };
-        for id in lost {
-            self.remove(id);
+        // Later queries wait behind the boundary, so they see what it publishes.
+        let ids = self.asynchronous.clone();
+        self.send(Operation::TaskBoundary(ids.iter().copied().collect()), ids);
+        if self.fences.take_wait() {
+            self.reap_pending(true);
+            self.fences.publish();
         }
     }
     pub fn execute(&mut self, id: u32, command: &str, bytes: Option<&[u8]>) -> Value {
@@ -151,6 +155,17 @@ impl Contexts {
             self.submit_pending();
         }
         self.live.contains(&id)
+    }
+    fn queue(&mut self, id: u32, command: &str) {
+        self.sync_replies.remove(id);
+        if !self.pending.upload_fits(command.len()) {
+            self.submit_pending();
+        }
+        self.pending.push(id, command);
+        // An author's flush asks for the work so far to start now.
+        if self.pending.full() || command.starts_with("{\"op\":\"flush\"") {
+            self.submit_pending();
+        }
     }
     fn execute_data(
         &mut self,
@@ -185,20 +200,24 @@ impl Contexts {
             };
         }
         if bytes.is_none() && command_batch::Pending::candidate(command) {
-            self.sync_replies.remove(id);
-            self.pending.push(id, command);
-            if self.pending.full() {
-                self.submit_pending();
-            }
+            self.queue(id, command);
             return if self.live.contains(&id) {
                 Value::Null
             } else {
                 json!({"lost":true})
             };
         }
+        if bytes.is_none()
+            && let Some(value) = self.answer_locally(id, command)
+        {
+            return value;
+        }
         self.flush_pending();
         if !self.live.contains(&id) {
             return json!({"lost":true});
+        }
+        if command.starts_with("{\"op\":\"finish\"") {
+            self.fences.note_wait();
         }
         // Reject before copying data into the bounded submission queue.
         let (serialized, bytes) = if command.len() > MAX_COMMAND_BYTES
@@ -252,6 +271,7 @@ impl Contexts {
             self.execute(id, r#"{"op":"bridgeError","i":[1285]}"#, None);
             return PixelReply::Error;
         }
+        self.fences.note_wait();
         match request(Operation::Pixels(
             id,
             command.into(),
