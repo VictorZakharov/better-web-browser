@@ -152,3 +152,17 @@ fn unobserved_context_shutdown_discards_only_owner_side_submissions() {
         draw(&mut replacement, program, [0, 255, 0, 255]);
     });
 }
+
+#[test]
+fn a_flush_leaves_links_to_their_shaders_and_errors_still_resolve_them() {
+    session::run_native_test(|| {
+        let mut context = version_two();
+        let (program, _) = material(&mut context);
+        assert!(context.pending_links.contains(program));
+        call(&mut context, "flush", &[], "");
+        assert!(context.pending_links.contains(program));
+        assert_eq!(call(&mut context, "getError", &[], ""), json!(0));
+        assert!(!context.pending_links.contains(program));
+        draw(&mut context, program, [0, 255, 0, 255]);
+    });
+}

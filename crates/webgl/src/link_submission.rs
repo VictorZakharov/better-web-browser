@@ -111,10 +111,11 @@ impl WebGl {
             | "getActiveUniformBlockName"
             | "uniformBlockBinding" => self.pending_links.through_program(command.u(0)?),
             // Native extension/capture state and explicit driver barriers cannot
-            // overtake a previously requested link invocation.
+            // overtake a previously requested link invocation. A flush can: it only
+            // asks that earlier work finishes in finite time, which the owner's
+            // idle progress provides, and engines issue one every frame.
             "enableExtension"
             | "getError"
-            | "flush"
             | "finish"
             | "beginTransformFeedback"
             | "endTransformFeedback"
