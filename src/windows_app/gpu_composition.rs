@@ -2,6 +2,7 @@
 mod backgrounds;
 mod borders;
 mod coverage;
+pub(super) mod devices;
 mod groups;
 mod images;
 mod integration;
@@ -16,7 +17,7 @@ mod shapes;
 
 use super::*;
 use better_web_browser::gpu_composition::{Device, Fence, Frames, Target};
-use better_web_browser::renderer_protocol::{DocumentId, PresentedGpuCanvas};
+use better_web_browser::renderer_protocol::DocumentId;
 use windows::{
     Win32::Graphics::{Direct2D::Common::*, Direct2D::*},
     core::Interface,
@@ -36,19 +37,20 @@ pub(super) struct Compositor {
 
 impl Compositor {
     fn new(
+        devices::Started {
+            device,
+            composition,
+        }: devices::Started,
         window: Hwnd,
         document: DocumentId,
-        frame: Option<&PresentedGpuCanvas>,
         width: u32,
         height: u32,
         top: i32,
         budget: better_web_browser::renderer_budget::RendererBudget,
     ) -> Result<Self, String> {
-        let device = Device::hardware(
-            frame.map(|canvas| (canvas.frame.adapter_low, canvas.frame.adapter_high)),
-        )?;
         let target = Target::new(&device, width, height)?;
-        let presentation = presentation::Presentation::new(&device, window, width, height, top)?;
+        let presentation =
+            presentation::Presentation::new(&device, composition, window, width, height, top)?;
         Ok(Self {
             device,
             frames: Frames::default(),

@@ -16,6 +16,7 @@ pub(super) struct Presentation {
 impl Presentation {
     pub(super) fn new(
         device: &Device,
+        composition: IDCompositionDevice,
         window: Hwnd,
         width: u32,
         height: u32,
@@ -42,8 +43,6 @@ impl Presentation {
         };
         let swap = unsafe { factory.CreateSwapChainForComposition(&device.d3d, &desc, None) }
             .map_err(|error| error.to_string())?;
-        let composition: IDCompositionDevice =
-            unsafe { DCompositionCreateDevice(&dxgi) }.map_err(|error| error.to_string())?;
         // The content visual stays below native child controls and cannot cover chrome.
         let target = unsafe { composition.CreateTargetForHwnd(HWND(window), false) }
             .map_err(|error| error.to_string())?;

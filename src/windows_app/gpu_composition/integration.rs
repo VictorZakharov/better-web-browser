@@ -8,7 +8,7 @@ impl BrowserState {
     }
 
     pub(in crate::windows_app) unsafe fn compose_gpu_content(&mut self) -> bool {
-        let started = Instant::now();
+        let begun = Instant::now();
         if self.processing_background_tab {
             return false;
         }
@@ -51,6 +51,20 @@ impl BrowserState {
                     ) != (canvas.frame.adapter_low, canvas.frame.adapter_high)
                 })
         });
+        let adapter = first
+            .as_ref()
+            .map(|canvas| (canvas.frame.adapter_low, canvas.frame.adapter_high));
+        let started = if replace {
+            let Some(started) = self.gpu_devices.take(adapter) else {
+                // Not the canvas's delay, so it does not count against its handoff.
+                self.gpu_composition_wait_since = Some(Instant::now());
+                self.gpu_composition_pending = true;
+                return self.gpu_content_active();
+            };
+            Some(started)
+        } else {
+            None
+        };
         let result = (|| {
             if self
                 .gpu_composition_wait_since
@@ -65,12 +79,12 @@ impl BrowserState {
                     return Err("GPU Canvas has no matching document image".into());
                 }
             }
-            if replace {
+            if let Some(started) = started {
                 self.gpu_compositor = None;
                 self.gpu_compositor = Some(Compositor::new(
+                    started?,
                     self.window,
                     document,
-                    first.as_ref(),
                     width,
                     height,
                     top,
@@ -122,7 +136,7 @@ impl BrowserState {
             return self.gpu_content_active();
         }
         self.gpu_frames_composed = self.gpu_frames_composed.saturating_add(1);
-        self.gpu_last_submit_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.gpu_last_submit_ms = begun.elapsed().as_secs_f64() * 1000.0;
         true
     }
 
