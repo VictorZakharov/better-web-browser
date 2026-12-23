@@ -1,8 +1,9 @@
     // Porter-Duff modes such as copy and source-in affect backdrop pixels *outside* the
     // painted shape. Render a bounded source layer first, then composite over the whole
     // clipped surface. Per-pixel blending inside a shape cannot implement these modes.
+    // The other modes keep the backdrop where the source is transparent.
     const canvasNeedsSourceLayer = new Set(['copy', 'source-in', 'source-out',
-        'source-atop', 'destination-in', 'destination-out', 'destination-atop', 'xor']);
+        'destination-in', 'destination-atop']);
     const canvasCompositeLayerHost = __hostCall;
     const canvasCompositeLayer = (context, destination, layer, width, height, operator) => {
         if (width * height >= 256 && width * height <= MAX_CANVAS_PIXELS) {

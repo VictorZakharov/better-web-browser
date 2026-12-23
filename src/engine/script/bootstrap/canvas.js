@@ -42,9 +42,28 @@
     const normalizedColorSet = Function.call.bind(Map.prototype.set);
     const normalizedColorClear = Function.call.bind(Map.prototype.clear);
     let normalizedColorCount = 0;
+    // Painters build most colours as rgb() with whole channels, often a new one for each shape.
+    const plainColor = /^rgba?\((\d{1,3}), ?(\d{1,3}), ?(\d{1,3})(?:, ?(\d{0,3}\.?\d{1,20}))?\)$/;
+    const plainColorParts = Function.call.bind(RegExp.prototype.exec, plainColor);
+    const plainColorRound = Math.round, plainColorLeast = Math.min;
+    // The parser keeps alpha in single precision, which decides ties such as .7.
+    const plainColorSingle = Math.fround;
+    const readPlainColor = source => {
+        const parts = plainColorParts(source);
+        if (!parts) return null;
+        const channels = [plainColorLeast(+parts[1], 255), plainColorLeast(+parts[2], 255),
+            plainColorLeast(+parts[3], 255),
+            parts[4] === undefined ? 255 : plainColorRound(plainColorSingle(plainColorLeast(+parts[4], 1)) * 255)];
+        let serialized = null;
+        return { channels, get serialized() {
+            return serialized ??= host('normalizeCssColor', source).split('\u001f')[0];
+        } };
+    };
     const normalizedColor = value => {
         const source = `${value}`, known = normalizedColorGet(normalizedColors, source);
         if (known) return known;
+        const plain = readPlainColor(source);
+        if (plain) return plain;
         const result = host('normalizeCssColor', source);
         if (!result) return null;
         const [serialized, red, green, blue, alpha] = result.split('\u001f');
