@@ -1,11 +1,18 @@
 //! Ordered database jobs; retirement controls bypass the bounded request budget.
 
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 
-const QUEUE_CAPACITY: usize = 64;
+mod held;
+
+/// Bytes of waiting requests. A small one counts as `MIN_REQUEST_SIZE`, which also bounds their
+/// number.
+const QUEUE_CAPACITY: usize = 256 * 1024 * 1024;
+const MIN_REQUEST_SIZE: usize = 1024 * 1024;
+/// How often a renderer that had no room for a reply is looked at again.
+const HELD_WORK_INTERVAL: Duration = Duration::from_millis(5);
 
 enum Work {
     Request(Job),
@@ -46,10 +53,13 @@ impl DatabaseWorker {
     }
 
     pub(super) fn submit(&self, job: Job) {
+        let size = request_size(&job);
         let admitted = self
             .pending_requests
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < QUEUE_CAPACITY).then_some(count + 1)
+                count
+                    .checked_add(size)
+                    .filter(|next| *next <= QUEUE_CAPACITY)
             })
             .is_ok();
         if !admitted {
@@ -57,7 +67,7 @@ impl DatabaseWorker {
         } else if let Err(mpsc::SendError(Work::Request(job))) =
             self.sender.send(Work::Request(job))
         {
-            self.pending_requests.fetch_sub(1, Ordering::AcqRel);
+            self.pending_requests.fetch_sub(size, Ordering::AcqRel);
             reject(job);
         }
     }
@@ -84,6 +94,10 @@ impl DatabaseWorker {
     }
 }
 
+fn request_size(job: &Job) -> usize {
+    job.payload.len().max(MIN_REQUEST_SIZE)
+}
+
 fn reject(job: Job) {
     let _ = job.sink.try_send(DatabaseEvent {
         document: job.document,
@@ -99,70 +113,119 @@ fn run(
     receiver: mpsc::Receiver<Work>,
     pending: Arc<AtomicUsize>,
 ) {
-    let mut sessions: HashMap<SessionKey, SessionValue> = HashMap::new();
-    // A terminated Worker's committed client identity cannot be reused within
-    // the document. Remember it until document retirement so a late Step cannot
-    // create a new session after the ordered abort control.
-    let mut retired_clients: HashSet<(TabId, DocumentId, u64)> = HashSet::new();
-    let mut failed_documents: HashSet<(TabId, DocumentId)> = HashSet::new();
+    let mut state = WorkerState {
+        database,
+        cache_storage,
+        local_storage,
+        pending,
+        sessions: HashMap::new(),
+        retired_clients: HashSet::new(),
+        failed_documents: HashSet::new(),
+    };
+    // Work of documents whose renderer has no room for another reply, in arrival order.
+    let mut held: VecDeque<Work> = VecDeque::new();
     loop {
         // A quiet browser still expires abandoned sessions; no subsequent DB job is needed.
-        let incoming = if let Some(wait) = sessions
+        let expiry = state
+            .sessions
             .values()
             .map(|entry| SESSION_IDLE_LIMIT.saturating_sub(entry.last_activity.elapsed()))
-            .min()
-        {
+            .min();
+        let retry = (!held.is_empty()).then_some(HELD_WORK_INTERVAL);
+        let incoming = if let Some(wait) = expiry.into_iter().chain(retry).min() {
             receiver.recv_timeout(wait)
         } else {
             receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
-        sessions.retain(|_, entry| entry.last_activity.elapsed() < SESSION_IDLE_LIMIT);
-        let work = match incoming {
-            Ok(work) => work,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        match work {
-            Work::Request(job) => {
-                pending.fetch_sub(1, Ordering::AcqRel);
-                let payload = if failed_documents.contains(&(job.tab_id, job.document)) {
-                    json!({"kind":"error","name":"AbortError","message":"Origin-storage document is unavailable"})
-                } else if retired_clients.contains(&(job.tab_id, job.document, job.client_id)) {
-                    json!({"kind":"error","name":"AbortError","message":"Origin-storage client has been retired"})
-                } else {
-                    execute(
-                        &database,
-                        &cache_storage,
-                        &local_storage,
-                        &job,
-                        &mut sessions,
-                    )
-                };
-                if job
-                    .sink
-                    .try_send(DatabaseEvent {
-                        document: job.document,
-                        request_id: job.request_id,
-                        payload: payload.to_string(),
-                    })
-                    .is_err()
-                {
-                    // The broker fails an overfull renderer explicitly. Discard
-                    // staged writes and prevent queued jobs from reviving them.
-                    fail_document(
-                        &mut sessions,
-                        &mut failed_documents,
-                        job.tab_id,
-                        job.document,
-                    );
-                }
+        state
+            .sessions
+            .retain(|_, entry| entry.last_activity.elapsed() < SESSION_IDLE_LIMIT);
+        match incoming {
+            Ok(work) => held.push_back(work),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                // Nobody waits for these replies, but accepted writes still belong on disk.
+                held.drain(..).for_each(|work| state.perform(work, true));
+                break;
             }
-            other => retire(
-                &mut sessions,
-                &mut retired_clients,
-                &mut failed_documents,
-                other,
-            ),
+        }
+        held::release(
+            &mut held,
+            |work| match work {
+                Work::Request(job) => held::Kind::Request((job.tab_id, job.document)),
+                &Work::RetireClient { tab, document, .. } => held::Kind::Control((tab, document)),
+                &Work::RetireDocument { tab, document } => held::Kind::Leave(tab, Some(document)),
+                &Work::RetireTab(tab) => held::Kind::Leave(tab, None),
+            },
+            |work| matches!(work, Work::Request(job) if job.sink.has_room()),
+            |work, leaving| state.perform(work, leaving),
+        );
+    }
+}
+
+struct WorkerState {
+    database: Arc<IndexedDb>,
+    cache_storage: Arc<CacheStorage>,
+    local_storage: Arc<better_web_browser::storage::LocalStorage>,
+    pending: Arc<AtomicUsize>,
+    sessions: HashMap<SessionKey, SessionValue>,
+    // A terminated Worker's committed client identity cannot be reused within
+    // the document. Remember it until document retirement so a late Step cannot
+    // create a new session after the ordered abort control.
+    retired_clients: HashSet<(TabId, DocumentId, u64)>,
+    failed_documents: HashSet<(TabId, DocumentId)>,
+}
+
+impl WorkerState {
+    /// `leaving` work belongs to a document that is going away, which needs no reply.
+    fn perform(&mut self, work: Work, leaving: bool) {
+        let Work::Request(job) = work else {
+            retire(
+                &mut self.sessions,
+                &mut self.retired_clients,
+                &mut self.failed_documents,
+                work,
+            );
+            return;
+        };
+        self.pending.fetch_sub(request_size(&job), Ordering::AcqRel);
+        let document = (job.tab_id, job.document);
+        let payload = if self.failed_documents.contains(&document) {
+            json!({"kind":"error","name":"AbortError","message":"Origin-storage document is unavailable"})
+        } else if self
+            .retired_clients
+            .contains(&(job.tab_id, job.document, job.client_id))
+        {
+            json!({"kind":"error","name":"AbortError","message":"Origin-storage client has been retired"})
+        } else {
+            execute(
+                &self.database,
+                &self.cache_storage,
+                &self.local_storage,
+                &job,
+                &mut self.sessions,
+            )
+        };
+        if leaving && !job.sink.has_room() {
+            return;
+        }
+        if job
+            .sink
+            .try_send(DatabaseEvent {
+                document: job.document,
+                request_id: job.request_id,
+                payload: payload.to_string(),
+            })
+            .is_err()
+        {
+            // The broker fails an overfull renderer explicitly. Discard
+            // staged writes and prevent queued jobs from reviving them.
+            fail_document(
+                &mut self.sessions,
+                &mut self.failed_documents,
+                job.tab_id,
+                job.document,
+            );
         }
     }
 }

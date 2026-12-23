@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 mod control_updates;
-mod database;
+pub(super) mod database;
 mod file_picker;
 pub(super) mod responses;
 mod sensor;
@@ -24,6 +24,7 @@ pub use sensor::{SensorDeliveryGate, SensorSinkError, SensorUpdateSink};
 
 pub(super) const MAX_QUEUED_DATABASE_RESPONSE_BYTES: usize =
     4 * crate::limits::MAX_INDEXED_DB_IPC_BYTES;
+pub(super) const MAX_QUEUED_DATABASE_RESPONSES: usize = 256;
 
 #[derive(Clone)]
 pub struct FetchResponseSink {

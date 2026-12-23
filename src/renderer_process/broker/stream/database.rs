@@ -19,6 +19,15 @@ impl DatabaseEventSink {
         }
     }
 
+    /// Whether any reply fits now. The database service holds a request back until then: a busy
+    /// renderer reads nothing, while a page may have dozens of requests in flight.
+    pub fn has_room(&self) -> bool {
+        self.queued_bytes
+            .load(Ordering::Acquire)
+            .saturating_add(crate::limits::MAX_INDEXED_DB_IPC_BYTES)
+            <= MAX_QUEUED_DATABASE_RESPONSE_BYTES
+    }
+
     /// A required response must not block the browser-wide database service.
     /// Overflow fails the renderer session instead of leaving a Promise pending.
     pub fn try_send(&self, event: DatabaseEvent) -> Result<(), String> {
@@ -26,7 +35,7 @@ impl DatabaseEventSink {
         if event.document != self.document {
             return Err("IndexedDB event document mismatch".into());
         }
-        let bytes = event.payload.len();
+        let bytes = queued_size(&event);
         if self
             .queued_bytes
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -61,6 +70,15 @@ impl DatabaseEventSink {
     }
 }
 
+/// A reply's share of the byte budget. A small one takes its slot's share, so that the budget
+/// also bounds how many are queued.
+pub(in crate::renderer_process::broker) fn queued_size(event: &DatabaseEvent) -> usize {
+    event
+        .payload
+        .len()
+        .max(MAX_QUEUED_DATABASE_RESPONSE_BYTES / MAX_QUEUED_DATABASE_RESPONSES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,8 +107,9 @@ mod tests {
         assert!(overflow.load(Ordering::Acquire));
         assert_eq!(
             queued_bytes.load(Ordering::Acquire),
-            r#"{"kind":"open"}"#.len()
+            MAX_QUEUED_DATABASE_RESPONSE_BYTES / MAX_QUEUED_DATABASE_RESPONSES
         );
+        assert!(sink.has_room());
         assert_eq!(receiver.try_recv().unwrap().request_id, 1);
     }
 
@@ -114,6 +133,7 @@ mod tests {
                 payload: "x".repeat(crate::limits::MAX_INDEXED_DB_IPC_BYTES),
             })
             .unwrap();
+            assert_eq!(sink.has_room(), request_id < 4);
         }
         assert_eq!(
             queued_bytes.load(Ordering::Acquire),

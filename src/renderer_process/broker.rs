@@ -197,7 +197,7 @@ impl RendererSession {
             mpsc::sync_channel(crate::limits::MAX_QUEUED_FETCH_STREAM_CHUNKS);
         // Required database replies cannot wait behind Fetch body chunks.
         let (database_events_tx, database_events_rx) =
-            mpsc::sync_channel(crate::limits::MAX_QUEUED_FETCH_STREAM_CHUNKS);
+            mpsc::sync_channel(stream::MAX_QUEUED_DATABASE_RESPONSES);
         let database_queued_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let database_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Permission decisions and terminal Notification events settle renderer state.
