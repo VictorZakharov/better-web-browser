@@ -6,6 +6,7 @@ use crate::engine::dom::{Node, NodeId, NodeRef};
 
 mod frame_waits;
 mod image_arrivals;
+mod unseen_layout;
 pub(super) use frame_waits::FrameArrivals;
 use frame_waits::LoadPhase;
 
@@ -24,6 +25,8 @@ pub(super) struct RenderBlocking {
     pub(super) script_frame_delayed: bool,
     /// The browser asked for the next frame now, as for an assistive technology's first tree.
     pub(super) frame_requested: bool,
+    /// Since when layout waits for changes nobody can see; see `unseen_layout`.
+    pub(super) unseen_since: Option<Instant>,
     /// When the parser last received streamed document input, while more is expected.
     pub(super) parser_input: Option<Instant>,
 }
@@ -39,6 +42,7 @@ impl Default for RenderBlocking {
             frame_delayed: false,
             script_frame_delayed: false,
             frame_requested: false,
+            unseen_since: None,
             parser_input: None,
         }
     }
@@ -192,7 +196,7 @@ impl DocumentRuntime {
             ));
         }
         // Wake when the wait ends; that checkpoint decides again.
-        self.rendering.frame_delayed.then(|| {
+        let delayed = self.rendering.frame_delayed.then(|| {
             micros(
                 self.background_frame_remaining(FrameArrivals {
                     resources: self.resource_render_pending,
@@ -201,7 +205,9 @@ impl DocumentRuntime {
                 })
                 .unwrap_or_default(),
             )
-        })
+        });
+        let unseen = self.unseen_layout_remaining().map(micros);
+        delayed.into_iter().chain(unseen).min()
     }
     /// Whether a scheduled rendering checkpoint skips its frame; see `frame_waits`.
     pub(super) fn background_frame_waits(&self, arrivals: FrameArrivals) -> bool {

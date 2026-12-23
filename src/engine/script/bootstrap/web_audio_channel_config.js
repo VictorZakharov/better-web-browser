@@ -101,6 +101,8 @@
         if (previous === value) return;
         const context = audioContextState.get(node.context);
         context.graphRevision++;
+        touchAudioNode(node);
+        if (state.channelCount > 2) context.wideBuses = true;
         if (context.renderStarted && !audioWorkWithinLimit(context, context.nodes.size)) {
             state[member] = previous;
             context.graphRevision++;

@@ -20,6 +20,7 @@ impl DocumentRuntime {
             let integrity = integrity_by_request
                 .remove(&response.head.request_id)
                 .unwrap_or_default();
+            let picture = self.decoded_images.remove(&response.head.request_id);
             let label = resource_label(&resource);
             // A speculative source may finish before its element has been parsed. Retain the
             // validated, budgeted bytes; only enqueueing the actual element permits execution.
@@ -155,7 +156,10 @@ impl DocumentRuntime {
                     )
                     .then_some(())
                     .ok_or_else(|| "stylesheet was not installed".to_string()),
-                PageResource::Image { url } => self.page.add_image(url, &bytes),
+                PageResource::Image { url } => match picture {
+                    Some(picture) => self.page.install_image(url, picture),
+                    None => self.page.add_image(url, &bytes),
+                },
                 PageResource::Media { node, kind, .. } => {
                     let mime_type = content_type.unwrap_or_else(|| match kind {
                         crate::engine::page::MediaElementKind::Audio => "audio/mpeg".into(),

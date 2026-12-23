@@ -44,6 +44,7 @@ impl DocumentRuntime {
                 || self.pending_graph_audio_close.is_some())
             .then_some(10_000),
             self.rendering_deadline(),
+            self.image_decode_timer(),
             (!self.rendering_is_blocked())
                 .then(|| self.color_paint.timer_micros())
                 .flatten(),
@@ -357,6 +358,7 @@ impl DocumentRuntime {
         // the completed batch and presents the resulting layout without blocking heartbeats.
         self.start_presentational_preloads(connection)?;
         let layout_started = Instant::now();
+        let unseen_layout_due = self.unseen_layout_is_due();
         // Reuse only box geometry. A hidden DOM change can still update the document title
         // or an accessibility name, so keep the regular presentation/metadata path.
         if (resources_changed
@@ -371,18 +373,21 @@ impl DocumentRuntime {
                 .as_ref()
                 .is_some_and(ScriptRuntime::has_pending_frame_layout)
             || (self.rendering.dirty && !self.rendering_is_blocked())
+            || (unseen_layout_due && !self.rendering_is_blocked())
             || (outcome.render_requested
                 && !canvas_repaint
                 && !retained_style_repaint
                 && !self
                     .page
-                    .invalidation_is_nonrendered(&outcome.invalidation, &style))
+                    .invalidation_is_nonrendered(&outcome.invalidation, &style)
+                && !self.unseen_layout_waits(&outcome, &style))
         {
             connection.report_renderer_task_stage(format!(
                 "rebuilding layout for {}",
                 self.page.source_url
             ))?;
-            let independent_styles = self.can_reuse_fixed_layout(resources_changed, &style);
+            let independent_styles =
+                !unseen_layout_due && self.can_reuse_fixed_layout(resources_changed, &style);
             if self.rebuild_layout_for_invalidation(
                 independent_styles.then_some(&outcome.invalidation),
             ) && !self.diagnostic_selectors.is_empty()
@@ -391,6 +396,8 @@ impl DocumentRuntime {
                     .diagnostics
                     .push("Layout checkpoint refreshed independent fixed layers".into());
             }
+        } else {
+            self.renew_script_layout_styles();
         }
         needs_present |= self.deliver_geometry_observers(&mut outcome, connection)?;
         let layout_time = layout_started.elapsed();

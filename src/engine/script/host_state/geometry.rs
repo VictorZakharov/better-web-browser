@@ -5,11 +5,15 @@ use super::*;
 pub struct LayoutFlushMetrics {
     pub(crate) hit_test_snapshot: Option<crate::engine::layout::HitTestSnapshot>,
     pub(crate) hit_test_requested: bool,
+    /// The geometry of the previous flush, lent for the call when a part of it can be renewed.
+    pub(crate) retained: Option<crate::engine::layout::engine::detached_box::RetainedGeometry>,
     pub(crate) fragments: Option<std::sync::Arc<crate::engine::layout::FragmentGeometry>>,
-    pub(crate) sticky_offsets: Option<HashMap<NodeId, (f32, f32)>>,
+    pub(crate) sticky_offsets: Option<crate::engine::dom::node::NodeMap<NodeId, (f32, f32)>>,
     pub(crate) scroll_changed: bool,
-    pub(crate) scroll_boxes: Option<HashMap<NodeId, crate::engine::layout::ScrollBox>>,
-    pub(crate) resize_boxes: Option<HashMap<NodeId, crate::engine::layout::ResizeBox>>,
+    pub(crate) scroll_boxes:
+        Option<crate::engine::dom::node::NodeMap<NodeId, crate::engine::layout::ScrollBox>>,
+    pub(crate) resize_boxes:
+        Option<crate::engine::dom::node::NodeMap<NodeId, crate::engine::layout::ResizeBox>>,
     pub(crate) content_height: Option<f32>,
     pub(crate) profile: bool,
     pub(crate) style: Duration,
@@ -21,8 +25,12 @@ pub struct LayoutFlushMetrics {
     pub(crate) pseudos: Duration,
 }
 
-pub(crate) type LayoutFlushCallback =
-    Box<dyn FnMut(&RenderInvalidation, &mut LayoutFlushMetrics) -> Option<HashMap<NodeId, RectF>>>;
+pub(crate) type LayoutFlushCallback = Box<
+    dyn FnMut(
+        &RenderInvalidation,
+        &mut LayoutFlushMetrics,
+    ) -> Option<crate::engine::dom::node::NodeMap<NodeId, RectF>>,
+>;
 
 impl HostState {
     pub(in crate::engine::script) fn flush_layout_if_needed(&mut self) {
@@ -57,7 +65,25 @@ impl HostState {
             profile: self.host_call_profile.is_enabled(),
             ..LayoutFlushMetrics::default()
         };
-        if let Some(geometry) = flush(&invalidation, &mut metrics) {
+        if self.layout_geometry_initialized && !hit_test_requested && self.sticky_offsets.is_empty()
+        {
+            metrics.retained = Some(
+                crate::engine::layout::engine::detached_box::RetainedGeometry {
+                    node_bounds: std::mem::take(&mut self.layout_geometry),
+                    resize_boxes: std::mem::take(&mut self.resize_boxes),
+                    scroll_boxes: std::mem::take(&mut self.scroll_boxes),
+                    fragments: std::mem::take(&mut self.layout_fragments),
+                },
+            );
+        }
+        let geometry = flush(&invalidation, &mut metrics);
+        if let Some(retained) = metrics.retained.take() {
+            self.layout_geometry = retained.node_bounds;
+            self.resize_boxes = retained.resize_boxes;
+            self.scroll_boxes = retained.scroll_boxes;
+            self.layout_fragments = retained.fragments;
+        }
+        if let Some(geometry) = geometry {
             self.layout_geometry = geometry;
             self.layout_fragments = metrics.fragments.take().unwrap_or_default();
         }

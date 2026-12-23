@@ -2,11 +2,9 @@
 //! picture takes many milliseconds that the page would otherwise spend not drawing.
 use super::{JsValue, MAX_ENCODED_BYTES, decode_raster};
 use crate::engine::image_decode::DecodeOptions;
-use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
-const MAX_THREADS: usize = 4;
 /// Each may hold a decoded picture. The script decodes in place while there are more.
 const MAX_WAITING: usize = 64;
 
@@ -48,38 +46,6 @@ impl Request {
     }
 }
 
-#[derive(Default)]
-struct Queue {
-    requests: VecDeque<(Request, SyncSender<JsValue>)>,
-    threads: usize,
-}
-
-static QUEUE: Mutex<Queue> = Mutex::new(Queue {
-    requests: VecDeque::new(),
-    threads: 0,
-});
-
-fn queue() -> MutexGuard<'static, Queue> {
-    QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn work() {
-    loop {
-        let mut queue = queue();
-        let Some((request, reply)) = queue.requests.pop_front() else {
-            queue.threads -= 1;
-            return;
-        };
-        drop(queue);
-        // A decoder that panics drops `reply`, which reads as a picture it cannot decode.
-        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.decode()));
-        if let Ok(decoded) = decoded {
-            // Nobody listens once the page has gone.
-            let _ = reply.send(decoded);
-        }
-    }
-}
-
 /// The pictures that one agent's scripts wait for.
 #[derive(Default)]
 pub(in crate::engine::script) struct Decodes {
@@ -96,16 +62,13 @@ impl Decodes {
             return 0;
         };
         let (reply, decoded) = sync_channel(1);
-        let mut queue = queue();
-        if queue.threads < MAX_THREADS {
-            let thread = std::thread::Builder::new().name("breeze-image-decode".into());
-            if thread.spawn(work).is_ok() {
-                queue.threads += 1;
-            } else if queue.threads == 0 {
-                return 0;
-            }
+        let started = crate::engine::image_decode::background::run(move || {
+            // Nobody listens once the page has gone.
+            let _ = reply.send(request.decode());
+        });
+        if !started {
+            return 0;
         }
-        queue.requests.push_back((request, reply));
         self.last = self.last.checked_add(1).unwrap_or(1);
         self.waiting.insert(self.last, decoded);
         self.last

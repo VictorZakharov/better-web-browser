@@ -135,3 +135,23 @@ fn repeated_text_is_measured_again_when_the_context_changes() {
     );
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
 }
+
+#[test]
+fn new_words_request_a_face_only_for_a_character_not_drawn_before() {
+    let (dom, outcome) = execute_html(
+        r#"<body><div></div><script>
+        const make=(name,range)=>new FontFace('Late','url(/'+name+'.ttf)',{unicodeRange:range});
+        const latin=make('latin','U+41-5A'),late=make('late','U+61'),wide=make('wide','U+1F600');
+        for(const face of [latin,late,wide])document.fonts.add(face);
+        const ctx=document.createElement('canvas').getContext('2d');ctx.font='20px Late';
+        const states=[],draw=text=>{ctx.measureText(text);states.push(late.status+'/'+wide.status);};
+        draw('AB');draw('BA');draw('ABa');draw('BB\u{1F600}');
+        document.querySelector('div').textContent=latin.status+' '+states.join(' ');
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("div").next().unwrap().text_content(),
+        "loading unloaded/unloaded unloaded/unloaded loading/unloaded loading/loading"
+    );
+}

@@ -7,9 +7,10 @@
             audioContextState.set(this, { context: this, channels, length, sampleRate, time: 0,
                 state: 'suspended', nodes: new Set(), panners: new Set(),
                 connections: 0, graphRevision: 0, graphPlan: null,
+                edits: 0, listenerEdits: 0, captureSources: 0, wideBuses: channels > 2,
                 renderStarted: false, onstatechange: null, oncomplete: null,
                 suspensions: new Map(), advance: null, delayBytes: 0,
-                sourceSnapshotBytes: 0, automationCurveBytes: 0,
+                sourceSnapshotBytes: 0, sourceSnapshots: new Map(), automationCurveBytes: 0,
                 retiringVoices: new Set(), completedVoiceSources: new Set() });
             const state = audioContextState.get(this);
             state.scriptProcessors = new Set();

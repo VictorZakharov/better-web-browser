@@ -4,6 +4,7 @@ mod broadcast_channel;
 mod clipboard;
 pub(super) mod events;
 mod geolocation;
+mod image_decodes;
 mod installation;
 mod lifecycle;
 mod media_capture;
@@ -29,6 +30,7 @@ pub(super) struct PendingResourceFetch {
     by_request: HashMap<u64, PageResource>,
     integrity_by_request: HashMap<u64, Vec<String>>,
     load_blockers: HashSet<PageResource>,
+    decodes: image_decodes::ImageDecodes,
 }
 
 pub(super) struct ResourceChanges {
@@ -65,12 +67,14 @@ pub(super) fn start_resource_preloads(
             by_request: first_by_request,
             integrity_by_request: first_integrity,
             load_blockers: HashSet::new(),
+            decodes: Default::default(),
         }),
         deferred_batch.map(|batch| PendingResourceFetch {
             batch,
             by_request: deferred_by_request,
             integrity_by_request: deferred_integrity,
             load_blockers: HashSet::new(),
+            decodes: Default::default(),
         }),
     ))
 }
@@ -205,6 +209,7 @@ impl DocumentRuntime {
                 by_request,
                 integrity_by_request,
                 load_blockers: HashSet::new(),
+                decodes: Default::default(),
             });
         }
         self.register_document_load_resources();
@@ -271,6 +276,8 @@ impl DocumentRuntime {
         let mut changed = None;
         for mut pending in std::mem::take(&mut self.pending_resource_preloads) {
             let responses = connection.take_ready_fetch_batch(&mut pending.batch)?;
+            let (responses, pictures) = pending.decodes.exchange(responses, &pending.by_request);
+            self.decoded_images.extend(pictures);
             if !responses.is_empty() {
                 let style = responses.iter().any(|response| {
                     pending
@@ -307,7 +314,7 @@ impl DocumentRuntime {
                 changes.style |= render && style;
                 changes.non_style |= render && non_style;
             }
-            if !pending.batch.is_empty() {
+            if !pending.batch.is_empty() || !pending.decodes.is_empty() {
                 self.pending_resource_preloads.push(pending);
             }
         }

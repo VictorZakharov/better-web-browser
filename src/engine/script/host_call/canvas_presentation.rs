@@ -136,10 +136,20 @@ fn webgpu_paint_snapshot(args: &[JsValue], state: &mut HostState) -> JsValue {
     let repair = args.get(3).and_then(JsValue::as_boolean) == Some(true);
     if state.gpu_canvas_enabled && !repair {
         let export = state.webgpu.frame(canvas);
-        if export.supported {
-            let record = export
-                .frame
-                .and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
+        let frame = export.frame.filter(|frame| {
+            [(frame.width, args.get(4)), (frame.height, args.get(5))]
+                .into_iter()
+                .all(|(size, wanted)| {
+                    wanted
+                        .and_then(JsValue::as_number)
+                        .is_none_or(|wanted| wanted == f64::from(size))
+                })
+        });
+        // A frame from before a resize is no answer. With nothing newer under way, read pixels.
+        let outdated = export.frame.is_some() && frame.is_none();
+        if export.supported && (!outdated || export.pending) {
+            let record =
+                frame.and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
             let pending = export.pending;
             if pending {
                 state.defer_canvas_poll();

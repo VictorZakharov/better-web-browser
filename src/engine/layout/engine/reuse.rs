@@ -60,11 +60,13 @@ pub(in crate::engine::layout) struct Inputs {
 pub(crate) struct LayoutReuse {
     environment: Option<ReuseEnvironment>,
     pub(super) probes: crate::engine::dom::node::NodeMap<MeasureKey, probe_cache::ProbeEntry>,
-    pub(super) widths: HashMap<width_cache::WidthKey, width_cache::WidthEntry>,
+    pub(super) widths:
+        crate::engine::dom::node::NodeMap<width_cache::WidthKey, width_cache::WidthEntry>,
     pub(super) subtrees:
         crate::engine::dom::node::NodeMap<subtree_replay::SubtreeKey, subtree_replay::SubtreeEntry>,
     /// Scrollable-overflow extents of replayed subtrees; see `scrollable_overflow`.
-    pub(in crate::engine::layout) overflow: HashMap<NodeId, OverflowExtent>,
+    pub(in crate::engine::layout) overflow:
+        crate::engine::dom::node::NodeMap<NodeId, OverflowExtent>,
     /// Measuring layouts of this pass; see `measured`.
     pub(super) measured:
         crate::engine::dom::node::NodeMap<subtree_replay::SubtreeKey, measured::Measured>,

@@ -77,7 +77,7 @@ fn paint_checkpoints_present_frames_and_expire_textures() {
 }
 
 #[test]
-fn a_resized_canvas_crosses_once_as_pixels_before_sharing_frames() {
+fn a_resized_canvas_goes_on_sharing_frames_without_reading_pixels() {
     let mut page = page(
         r#"
         const canvas=document.querySelector('canvas'),context=canvas.getContext('webgpu'),device=await newDevice();
@@ -101,11 +101,20 @@ fn a_resized_canvas_crosses_once_as_pixels_before_sharing_frames() {
         assert!(Instant::now() < deadline, "no shared frame");
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The compositor only accepts shared frames that match a known bitmap.
     runtime.advance_time(Duration::from_secs(100), 64);
+    let frame = loop {
+        // Until the new size is ready no checkpoint repeats the old one.
+        if let Some(frame) = runtime.take_canvas_presentation().unwrap().pop() {
+            break frame;
+        }
+        assert!(Instant::now() < deadline, "no resized frame");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!((frame.width, frame.height), (6, 4));
+    assert!(frame.pixels.is_none() && frame.gpu_frame.is_some());
+    // Software presentation still reads the real pixels.
+    runtime.set_gpu_canvas_enabled(false);
     let frames = runtime.take_canvas_presentation().unwrap();
-    assert_eq!((frames[0].width, frames[0].height), (6, 4));
-    assert!(frames[0].gpu_frame.is_none());
     assert_eq!(
         frames[0].pixels.as_deref().unwrap(),
         [0, 0, 255, 255].repeat(24)

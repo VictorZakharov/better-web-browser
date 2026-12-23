@@ -5,7 +5,7 @@ fn section_scroll_reveals_nested_scrollports_before_the_viewport() {
     let dom = crate::engine::dom::parse("<div><p id=section>Section</p></div>");
     let parent = dom.elements_named("div").next().unwrap();
     let target = dom.elements_named("p").next().unwrap();
-    let boxes = HashMap::from([(
+    let boxes = crate::engine::dom::node::NodeMap::from_iter([(
         parent.id(),
         ScrollBox {
             port: RectF {
@@ -20,7 +20,7 @@ fn section_scroll_reveals_nested_scrollports_before_the_viewport() {
             ..ScrollBox::default()
         },
     )]);
-    let geometry = HashMap::from([(
+    let geometry = crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 20.0,

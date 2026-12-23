@@ -2,6 +2,7 @@ use super::*;
 mod block_measure;
 pub(super) mod box_tree;
 mod canvas;
+pub(crate) mod detached_box;
 pub(crate) mod fixed_layers;
 mod height_basis;
 mod intrinsic_widths;
@@ -70,6 +71,20 @@ pub fn layout_geometry_with_style_viewport<M: TextMeasurer>(
     style_viewport_width: f32,
     measurer: &mut M,
 ) -> LayoutOutput {
+    layout_geometry_for(
+        page,
+        [viewport_width, viewport_height, style_viewport_width],
+        measurer,
+        fixed_layers::OutputRequest::geometry(),
+    )
+}
+
+fn layout_geometry_for<M: TextMeasurer>(
+    page: &Page,
+    [viewport_width, viewport_height, style_viewport_width]: [f32; 3],
+    measurer: &mut M,
+    request: fixed_layers::OutputRequest,
+) -> LayoutOutput {
     // Preserve font metrics without requesting positioned/rasterized glyph payloads that the
     // geometry caller cannot consume. TextMeasurer::shape defaults to these same measurements.
     struct MetricsOnly<'a, M>(&'a mut M);
@@ -93,7 +108,7 @@ pub fn layout_geometry_with_style_viewport<M: TextMeasurer>(
         viewport_height,
         style_viewport_width,
         &mut MetricsOnly(measurer),
-        fixed_layers::OutputRequest::geometry(),
+        request,
     )
 }
 
@@ -187,12 +202,12 @@ fn layout_page_for_output<M: TextMeasurer>(
         measurer,
         emit_paint,
         retain_fragments: true,
-        scroll_gutters: HashMap::new(),
-        measurement_cache: HashMap::new(),
-        intrinsic_block_heights: HashMap::new(),
+        scroll_gutters: Default::default(),
+        measurement_cache: Default::default(),
+        intrinsic_block_heights: Default::default(),
         intrinsic_widths: Default::default(),
         margin_profiles: Default::default(),
-        inline_box_cache: HashMap::new(),
+        inline_box_cache: Default::default(),
         positioned_flow_scopes: Vec::new(),
         floats: Default::default(),
         reads: Default::default(),
@@ -208,10 +223,10 @@ fn layout_page_for_output<M: TextMeasurer>(
         output: LayoutOutput {
             transformed: Default::default(),
             fragments: Default::default(),
-            sticky_offsets: HashMap::new(),
+            sticky_offsets: Default::default(),
             sticky_layers: Vec::new(),
-            scroll_boxes: HashMap::new(),
-            clip_paths: HashMap::new(),
+            scroll_boxes: Default::default(),
+            clip_paths: Default::default(),
             hit_excluded: HashSet::new(),
             items: Vec::new(),
             content_height: viewport_height,
@@ -221,8 +236,8 @@ fn layout_page_for_output<M: TextMeasurer>(
             } else {
                 HashMap::new()
             },
-            node_bounds: HashMap::new(),
-            resize_boxes: HashMap::new(),
+            node_bounds: Default::default(),
+            resize_boxes: Default::default(),
             node_paint_order: Vec::new(),
             fixed_layers: fixed_layers::FixedLayers::new(
                 viewport_width,
@@ -312,13 +327,16 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) measurer: &'a mut M,
     pub(super) emit_paint: bool,
     pub(super) retain_fragments: bool,
-    pub(super) scroll_gutters: HashMap<NodeId, (bool, bool)>,
-    pub(super) measurement_cache: HashMap<(usize, bool, u32), CachedAtomMeasurement>,
-    intrinsic_block_heights: HashMap<block_measure::MeasureKey, (f32, LayoutReads)>,
+    pub(super) scroll_gutters: crate::engine::dom::node::NodeMap<NodeId, (bool, bool)>,
+    pub(super) measurement_cache:
+        crate::engine::dom::node::NodeMap<(usize, bool, u32), CachedAtomMeasurement>,
+    intrinsic_block_heights:
+        crate::engine::dom::node::NodeMap<block_measure::MeasureKey, (f32, LayoutReads)>,
     pub(super) intrinsic_widths: intrinsic_widths::IntrinsicWidths,
-    pub(super) margin_profiles:
-        std::cell::RefCell<HashMap<(NodeId, u32), block::margins::MarginProfile>>,
-    pub(super) inline_box_cache: HashMap<(usize, u32), InlineBoxMetrics>,
+    pub(super) margin_profiles: std::cell::RefCell<
+        crate::engine::dom::node::NodeMap<(NodeId, u32), block::margins::MarginProfile>,
+    >,
+    pub(super) inline_box_cache: crate::engine::dom::node::NodeMap<(usize, u32), InlineBoxMetrics>,
     pub(super) viewport: RectF,
     pub(super) output: LayoutOutput,
     pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintRange>>,

@@ -81,7 +81,7 @@ fn script_processor_buffer_reservations_are_bounded_and_failed_calls_are_atomic(
             try { context.createScriptProcessor(256,1,1); } catch (e) {name=e.name;}
             if (name !== 'NotSupportedError') throw Error('aggregate processor memory');
         }
-        for (let i = 0; i < 253; i++) context.createGain();
+        for (let i = 0; i < 1021; i++) context.createGain();
         let name;
         try { context.createGain(); } catch (e) {name=e.name;}
         if (name !== 'NotSupportedError') throw Error('failed calls consumed node slots');

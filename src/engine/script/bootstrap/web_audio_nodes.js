@@ -51,8 +51,11 @@
                 ...(channels ?? audioChannelSettings(context,
                     readAudioChannelOptions(context, {}))),
                 inputs: Array.from({ length: inputs }, () => new Set()),
-                outputs: Array.from({ length: outputs }, () => new Set())
+                outputs: Array.from({ length: outputs }, () => new Set()),
+                edits: 0
             });
+            if (inputs > 1 || outputs > 1 || audioNodeState.get(this).channelCount > 2)
+                contextState.wideBuses = true;
             contextState.nodes.add(this);
             contextState.graphRevision++;
         }
@@ -135,12 +138,14 @@
             if (state.start !== null)
                 throw new DOMException('Source has already started', 'InvalidStateError');
             state.start = nonnegative(when, 'when');
+            touchAudioNode(this);
         }
         stop(when = 0) {
             const state = audioScheduledState.get(this);
             if (state.start === null)
                 throw new DOMException('Source has not started', 'InvalidStateError');
             state.stop = nonnegative(when, 'when');
+            touchAudioNode(this);
         }
     }
 
@@ -191,6 +196,7 @@
                 throw new AudioDOMException('Use setPeriodicWave for a custom waveform',
                     'InvalidStateError');
             state.type = value;
+            touchAudioNode(this);
         }
         setPeriodicWave(wave) {
             if (!(wave instanceof PeriodicWave))
@@ -201,6 +207,7 @@
             const state = audioOscillatorState.get(this);
             state.wave = wave;
             state.type = 'custom';
+            touchAudioNode(this);
         }
     }
     const renderOscillator = (node, frame, frames, cache) => {

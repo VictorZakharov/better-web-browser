@@ -36,7 +36,7 @@ use cssparser::{Parser, ParserInput, ToCss, Token};
 pub(crate) use layers::cssom_layer_names;
 use properties::{apply_declaration, parse_text_spacing};
 pub use public_types::*;
-pub(crate) use selector_match::compile_selector_list;
+pub(crate) use selector_match::{CompiledSelectorList, compile_selector_list};
 use selector_model::*;
 pub(super) use selector_parser::PseudoElement;
 use selector_parser::{parse_selector, parse_style_rule_selector};

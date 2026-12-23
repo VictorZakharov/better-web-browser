@@ -188,19 +188,37 @@ fn render_destination(
     }
     let mut output = destination.into_owned();
     let [a, b, c, d, e, f] = request.inverse;
+    // Upright text takes a texel's column from x alone and its row from y alone. Find each
+    // once, by the same arithmetic, instead of rounding both again for every pixel.
+    let upright = b == 0.0 && c == 0.0;
+    let texel_x = |px: u32, py: u32, glyph: &Glyph<'_>| {
+        let ux = a * (f64::from(px) + 0.5) + c * (f64::from(py) + 0.5) + e;
+        ((ux - glyph.x) / request.scale).floor()
+    };
+    let texel_y = |px: u32, py: u32, glyph: &Glyph<'_>| {
+        let uy = b * (f64::from(px) + 0.5) + d * (f64::from(py) + 0.5) + f;
+        (uy - glyph.y).floor()
+    };
+    let mut columns = Vec::new();
     for glyph in glyphs {
         let [left, top, right, bottom] = glyph.bounds;
+        columns.clear();
+        if upright {
+            columns.extend((left..right).map(|px| texel_x(px, top, &glyph)));
+        }
         for py in top.max(region_top)..bottom.min(region_bottom) {
+            let row = texel_y(left, py, &glyph);
             for px in left.max(region_left)..right.min(region_right) {
                 let index = py as usize * request.width as usize + px as usize;
                 if clip.is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0) {
                     continue;
                 }
                 // Keep the scalar evaluation order at transformed texel boundaries.
-                let ux = a * (f64::from(px) + 0.5) + c * (f64::from(py) + 0.5) + e;
-                let uy = b * (f64::from(px) + 0.5) + d * (f64::from(py) + 0.5) + f;
-                let sx = ((ux - glyph.x) / request.scale).floor();
-                let sy = (uy - glyph.y).floor();
+                let (sx, sy) = if upright {
+                    (columns[(px - left) as usize], row)
+                } else {
+                    (texel_x(px, py, &glyph), texel_y(px, py, &glyph))
+                };
                 if sx < 0.0
                     || sy < 0.0
                     || sx >= f64::from(glyph.width)

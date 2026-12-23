@@ -33,14 +33,14 @@ fn document_point_queries_follow_paint_order_and_native_clips() {
         ..RectF::default()
     };
     let layout = LayoutOutput {
-        node_bounds: HashMap::from([
+        node_bounds: crate::engine::dom::node::NodeMap::from_iter([
             (html.id(), viewport),
             (body.id(), viewport),
             (back.id(), box_rect),
             (front.id(), box_rect),
         ]),
         node_paint_order: vec![html.id(), body.id(), back.id(), front.id()],
-        clip_paths: HashMap::from([(
+        clip_paths: crate::engine::dom::node::NodeMap::from_iter([(
             front.id(),
             RectF {
                 x: 10.0,

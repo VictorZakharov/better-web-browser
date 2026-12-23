@@ -4,6 +4,8 @@ mod element_images;
 mod embedded;
 mod font_loading;
 mod font_requests;
+mod image_install;
+pub(crate) use image_install::{decode_page_image, image_decodes_slowly};
 mod initial_svg;
 mod integrity;
 pub(crate) use integrity::{resource_integrity, stylesheet_crossorigin};
@@ -307,26 +309,6 @@ impl Page {
             let target = refresh::parse_immediate_refresh_target(&content)?;
             resolve_url(&self.base_url, target)
         })
-    }
-
-    pub fn add_image(&mut self, url: String, bytes: &[u8]) -> Result<(), String> {
-        // Replacement bytes cannot inherit an earlier response's readback authority.
-        self.image_origin_clean.remove(&url);
-        if bytes.len() > MAX_IMAGE_SOURCE_BYTES {
-            return Err(format!(
-                "image source exceeds the {MAX_IMAGE_SOURCE_BYTES}-byte limit"
-            ));
-        }
-        if looks_like_svg(bytes) {
-            let image = decode_svg(bytes, "external SVG")?;
-            return self.install_decoded_image(url, image);
-        }
-        let image = super::image_decode::decode(
-            bytes,
-            super::image_decode::DecodeLimits::PAGE,
-            Default::default(),
-        )?;
-        self.install_decoded_image(url, image.into_premultiplied_bgra())
     }
 
     pub fn image_url(&self, node: &NodeRef) -> Option<String> {

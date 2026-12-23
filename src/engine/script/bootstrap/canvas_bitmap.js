@@ -117,12 +117,10 @@
         }
         return { width, height, pixels:pixels16?narrowBitmapWords(pixels16):pixels, pixels16 };
     };
-    // Resolves to what `canvasDecode` returns. A small picture takes less time than a task.
+    // Resolves to what `canvasDecode` returns. The host refuses what decodes quickly.
     const decodeBitmapBytes = (bytes, ...options) => {
-        const inPlace = () => host('canvasDecode', bytes, ...options);
-        if (canvasPrivateByteLength(bytes) < 4096) return Promise.resolve().then(inPlace);
         const number = host('canvasDecodeStart', bytes, ...options);
-        if (!number) return Promise.resolve().then(inPlace);
+        if (!number) return Promise.resolve().then(() => host('canvasDecode', bytes, ...options));
         return new Promise(resolve => {
             const poll = () => {
                 const decoded = host('canvasDecodeTake', number);

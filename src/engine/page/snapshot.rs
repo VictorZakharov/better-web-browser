@@ -147,6 +147,25 @@ impl Page {
         true
     }
 
+    /// Seeds a snapshot whose seed the page has replaced since the last synchronization, which a
+    /// checkpoint that restyles the page and keeps its layout does. Returns whether it did.
+    pub(crate) fn renew_style_seed(&mut self, source: &Self) -> bool {
+        let lost = self.cached_styles.is_none()
+            && self.previous_styles.is_none()
+            && self
+                .style_seed
+                .as_ref()
+                .is_some_and(|seed| seed.styles.strong_count() == 0);
+        if !lost
+            || self.stylesheet_sources != source.stylesheet_sources
+            || self.media_environment != source.media_environment
+        {
+            return false;
+        }
+        self.style_seed = source.style_seed_for_snapshot();
+        self.style_seed.is_some()
+    }
+
     /// Whether the next flush will start from a seed of the current document. Every mutation
     /// script recorded so far is then in the seed, so the flush needs only later ones.
     pub(crate) fn awaits_style_seed(&self) -> bool {

@@ -1,7 +1,6 @@
 use super::*;
 use crate::engine::dom::Node;
 use crate::engine::{LayoutOutput, MediaEnvironment, RectF};
-use std::collections::HashMap;
 
 #[test]
 fn child_viewport_and_cross_realm_observer_use_the_painted_frame_box() {
@@ -21,7 +20,10 @@ fn child_viewport_and_cross_realm_observer_use_the_painted_frame_box() {
         width: 150.0,
         height: 100.0,
     };
-    runtime.set_layout_geometry(&HashMap::from([(iframe.id(), frame_rect)]));
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
+        iframe.id(),
+        frame_rect,
+    )]));
     let snapshots = runtime.frame_paint_snapshots();
     assert_eq!(snapshots.len(), 1);
     let snapshot = &snapshots[0];

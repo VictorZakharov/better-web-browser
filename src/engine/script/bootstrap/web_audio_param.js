@@ -1,8 +1,32 @@
     const audioParamToken = {};
     const audioParamState = new WeakMap();
     let nextAutomationEvent = 1;
+    const touchAudioParam = state => {
+        if (state.owner instanceof AudioListener) {
+            const context = audioContextState.get(state.context);
+            context.listenerEdits++;
+            context.edits++;
+        } else if (state.owner) touchAudioNode(state.owner);
+    };
+    // An event that fixes the value outright makes every earlier one inaudible.
+    // Dropping those keeps a long-lived parameter (a music fader, a limiter)
+    // from growing its timeline for as long as the page plays.
+    const pruneAudioParamEvents = (state, contextState) => {
+        const now = state.context.currentTime;
+        let last = state.events.length - 1;
+        while (last > 0 && !(state.events[last].time < now &&
+            ['set', 'linear', 'exponential'].includes(state.events[last].type))) last--;
+        if (last <= 0) return;
+        for (const event of state.events.splice(0, last)) if (event.type === 'curve') {
+            contextState.automationCurveBytes -= event.values.byteLength;
+            state.curveLedger.bytes -= event.values.byteLength;
+        }
+        state.timelineDirty = true;
+    };
     const scheduleAudioParamEvent = (param, event) => {
         const state = audioParamState.get(param);
+        if (state.events.length >= 16)
+            pruneAudioParamEvents(state, audioContextState.get(state.context));
         // Web Audio schedules a requested time in the past at currentTime;
         // retaining its old anchor would change the slope of a later ramp.
         event.time = Math.max(event.time, state.context.currentTime);
@@ -30,6 +54,7 @@
         contextState.automationCurveBytes += curveBytes;
         state.curveLedger.bytes += curveBytes;
         state.timelineDirty = true;
+        touchAudioParam(state);
         return param;
     };
     const audioParamActiveValue = (active, value, time) => {
@@ -164,6 +189,7 @@
                 throw new DOMException('This AudioParam has a fixed automation rate',
                     'InvalidStateError');
             state.rate = value;
+            touchAudioParam(state);
         }
         setValueAtTime(value, startTime) {
             return scheduleAudioParamEvent(this, { type: 'set', value: finiteFloat(value, 'value'),
@@ -219,6 +245,7 @@
                 return keep;
             });
             state.timelineDirty = true;
+            touchAudioParam(state);
             return this;
         }
         cancelAndHoldAtTime(cancelTime) {
@@ -240,6 +267,7 @@
             });
             if (curve) curve.holdTime = cancelTime;
             state.timelineDirty = true;
+            touchAudioParam(state);
             // Retain the shape of a ramp leading to the hold time; replacing it
             // with only setValueAtTime would incorrectly flatten its earlier samples.
             if (next?.type === 'linear' || next?.type === 'exponential')

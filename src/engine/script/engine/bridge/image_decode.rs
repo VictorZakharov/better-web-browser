@@ -26,7 +26,17 @@ pub(super) fn dispatch(
                 Err(error) => return throw_error(scope, error),
             }
         }
-        JsValue::from(f64::from(decodes.borrow_mut().start(&values)))
+        // Zero makes the script decode in place, which is quicker for most small pictures.
+        let slow = values
+            .get(1)
+            .and_then(JsValue::as_bytes)
+            .is_some_and(crate::engine::image_decodes_slowly);
+        let number = if slow {
+            decodes.borrow_mut().start(&values)
+        } else {
+            0
+        };
+        JsValue::from(f64::from(number))
     } else {
         let number = arguments.get(1).uint32_value(scope).unwrap_or(0);
         decodes.borrow_mut().take(number)

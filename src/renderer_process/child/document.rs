@@ -105,6 +105,8 @@ pub(super) struct DocumentRuntime {
     navigation: Option<navigation::StreamingInput>,
     pending_dynamic_script_fetch: Vec<PendingDynamicScriptFetch>,
     pending_resource_preloads: Vec<PendingResourceFetch>,
+    /// Pictures decoded for the responses about to be installed, by request.
+    decoded_images: HashMap<u64, Result<crate::engine::DecodedImage, String>>,
     resource_render_pending: bool,
     resource_event_pending: bool,
     resource_style_refresh_pending: bool,

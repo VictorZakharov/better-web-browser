@@ -14,6 +14,7 @@
     const audioRenderIds = new WeakMap();
     const audioRenderObjects = new Map();
     const audioRenderAssets = new WeakMap();
+    const audioRenderAssetBytes = new Map();
     let audioRenderUsedAssets = new Set();
     let audioRenderKnownAssets = new Set();
     let nextAudioRenderId = 1;
@@ -48,6 +49,7 @@
             if (!audioHost('audioRenderAsset', id, description, arrays))
                 throw new AudioDOMException('Audio rendering transfer budget exceeded', 'NotSupportedError');
             audioRenderAssets.set(object, id);
+            audioRenderAssetBytes.set(id, arrays.reduce((sum, array) => sum + array.byteLength, 0));
         }
         audioRenderUsedAssets.add(id);
         return id;
@@ -115,21 +117,4 @@
             extra.packets = capture.packets.map(packet => audioRenderAsset(packet));
         }
         return control;
-    };
-    const audioRenderSnapshot = context => {
-        audioRenderUsedAssets = new Set();
-        const state = audioContextState.get(context);
-        const nodes = [...state.nodes].map(audioRenderNode);
-        const edges = [];
-        for (const node of state.nodes) for (const port of audioNodeState.get(node).outputs)
-            for (const edge of port) {
-                const parameter = audioParamState.get(edge.destination);
-                const owner = parameter?.owner ?? edge.destination;
-                if (!state.nodes.has(owner) && owner !== context.listener) continue;
-                const name = parameter ? Object.entries(audioRenderDescriptors(owner))
-                    .find(([, property]) => property.value === edge.destination)?.[0] : null;
-                edges.push([audioRenderId(node), audioRenderId(owner), name, edge.output, edge.input]);
-            }
-        return { nodes, edges, assets: [...audioRenderUsedAssets], destination: audioRenderId(context.destination),
-            listener: { id: audioRenderId(context.listener), parameters: audioRenderParameters(context.listener) } };
     };

@@ -6,6 +6,7 @@
 mod avif;
 pub(crate) use avif::decoder::VideoAv1Decoder;
 pub(crate) use breeze_platform::pixels::unpremultiply_rgba;
+pub(crate) mod background;
 mod color;
 #[cfg(test)]
 pub(crate) mod fixtures;

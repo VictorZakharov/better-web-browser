@@ -3,7 +3,7 @@
 // Tag, ID and class requirements of a subject compound bound which elements an invalidation can
 // reach. Matching is ASCII case-insensitive, a superset of both standards and quirks matching.
 use super::*;
-use crate::engine::css::selector_model::CompoundSelector;
+use crate::engine::css::selector_model::{CompoundSelector, FunctionalSelectorKind};
 use std::collections::{HashMap, HashSet};
 
 /// Tag, ID and classes of a rule's subject compound. An empty key matches any element.
@@ -74,6 +74,30 @@ impl SubjectKey {
             id: compound.id.clone(),
             classes: compound.classes.clone(),
         }
+    }
+
+    /// Keys of which every element matching `compound` matches at least one. A compound without
+    /// a tag, ID or class of its own can still name them in the alternatives of an `:is()` or
+    /// `:where()`, each of which ends in a compound about the same element. A single empty key
+    /// means that any element may match.
+    pub(super) fn all_of(compound: &CompoundSelector) -> Vec<Self> {
+        let own = Self::of(compound);
+        if !own.matches_any() {
+            return vec![own];
+        }
+        compound
+            .functional
+            .iter()
+            .filter(|functional| !matches!(functional.kind, FunctionalSelectorKind::Not))
+            .map(|functional| {
+                let subjects = functional.selectors.iter();
+                subjects
+                    .filter_map(|selector| selector.compounds.last())
+                    .flat_map(Self::all_of)
+                    .collect::<Vec<_>>()
+            })
+            .find(|keys| !keys.is_empty() && !keys.iter().any(Self::matches_any))
+            .unwrap_or_else(|| vec![own])
     }
 
     pub(super) fn matches_any(&self) -> bool {

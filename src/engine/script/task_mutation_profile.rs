@@ -18,6 +18,7 @@ impl TaskMutationProfile {
             | MutationKind::Viewport
             | MutationKind::State
             | MutationKind::StyleOverlay
+            | MutationKind::ElementScroll
             | MutationKind::PointerDesignation => {
                 return;
             }

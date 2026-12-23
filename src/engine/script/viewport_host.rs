@@ -49,6 +49,12 @@ pub(super) fn viewport_host_call(
                     let accepted = scroll.clamp(x, y);
                     if node.scroll_offset.replace(accepted) != accepted {
                         state.geometry_scroll_dirty = true;
+                        // A redraw without a reason rebuilds every style rule.
+                        state.pending_invalidation.record(
+                            &state.document,
+                            Some(node),
+                            MutationKind::ElementScroll,
+                        );
                         state.timers.request_render();
                     }
                 }

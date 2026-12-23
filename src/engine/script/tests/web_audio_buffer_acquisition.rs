@@ -101,8 +101,14 @@ fn snapshot_budget_failure_does_not_schedule_the_source() {
         for (let i = 0; i < 32; i++) {
             const source = context.createBufferSource();
             source.buffer = buffer;
+            // Unchanged samples are shared, so each source needs its own.
+            buffer.getChannelData(0)[0] = i + 1;
             source.start();
         }
+        const shared = context.createBufferSource();
+        shared.buffer = buffer;
+        shared.start();
+        buffer.getChannelData(0)[0] = 99;
         const refused = context.createBufferSource();
         refused.buffer = buffer;
         let budget = false, unscheduled = false;

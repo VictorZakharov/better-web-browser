@@ -9,7 +9,7 @@ type WidthKey = (NodeId, Option<u32>, bool);
 #[derive(Default)]
 pub(in crate::engine::layout) struct IntrinsicWidths {
     entries: HashMap<WidthKey, ((f32, f32), LayoutReads)>,
-    max_content: HashMap<(NodeId, Option<u32>), (f32, LayoutReads)>,
+    max_content: crate::engine::dom::node::NodeMap<(NodeId, Option<u32>), (f32, LayoutReads)>,
 }
 
 impl IntrinsicWidths {
@@ -143,12 +143,12 @@ mod tests {
             measurer: &mut measurer,
             emit_paint: false,
             retain_fragments: false,
-            scroll_gutters: HashMap::new(),
-            measurement_cache: HashMap::new(),
-            intrinsic_block_heights: HashMap::new(),
+            scroll_gutters: Default::default(),
+            measurement_cache: Default::default(),
+            intrinsic_block_heights: Default::default(),
             intrinsic_widths: Default::default(),
             margin_profiles: Default::default(),
-            inline_box_cache: HashMap::new(),
+            inline_box_cache: Default::default(),
             viewport: RectF {
                 x: 0.0,
                 y: 0.0,

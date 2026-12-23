@@ -4,17 +4,33 @@
     // The Web Audio rendering quantum is fixed at 128 sample frames.
     const AUDIO_QUANTUM = 128;
     const MAX_AUDIO_BUFFER_BYTES = 256 * 1024 * 1024;
-    const MAX_AUDIO_NODES = 256;
-    const MAX_AUDIO_CONNECTIONS = 512;
+    // A fight in a game keeps several hundred short voices scheduled at once. The
+    // rendering work limit below, not the node count, bounds the actual cost.
+    const MAX_AUDIO_NODES = 1024;
+    const MAX_AUDIO_CONNECTIONS = 2048;
     const MAX_AUDIO_DELAY_BYTES = 32 * 1024 * 1024;
     const MAX_AUDIO_SOURCE_SNAPSHOT_BYTES = 512 * 1024 * 1024;
     const MAX_AUDIO_AUTOMATION_CURVE_BYTES = 32 * 1024 * 1024;
     const audioWorkWithinLimit = (state, nodes) => {
-        const work = audioGraphWork(state, nodes);
+        // Resolving every bus width costs as much as the graph is large, and
+        // games edit the graph many times a frame. Without wide buses no node
+        // costs more than two channels per port and connection, so a small
+        // graph is within the limit whatever its shape.
+        const bound = nodes * (state.channels + 2) + 2 * state.connections;
+        const work = !state.wideBuses && !Number.isFinite(state.length) &&
+            AUDIO_QUANTUM * bound <= 262_144 ? bound : audioGraphWork(state, nodes);
         return (!Number.isFinite(state.length) || state.length * work <= 64_000_000) &&
             AUDIO_QUANTUM * work <= 262_144;
     };
     const audioContextState = new WeakMap();
+    // Counts control-side edits, so publishing to the rendering agent can skip
+    // unchanged nodes instead of serializing the whole graph after every task.
+    const touchAudioNode = node => {
+        const state = audioNodeState.get(node);
+        if (!state) return;
+        state.edits++;
+        audioContextState.get(node.context).edits++;
+    };
     const audioTask = globalThis.__webAudioRenderTask;
     const audioHost = globalThis.__webAudioHostCall;
     delete globalThis.__webAudioRenderTask;

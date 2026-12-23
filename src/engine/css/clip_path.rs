@@ -117,6 +117,15 @@ impl Polygon {
 }
 
 impl ClipPath {
+    /// Whether opposite insets meet, leaving no area whatever the reference box.
+    pub(crate) fn is_empty_area(&self) -> bool {
+        let meet = |start: &Length, end: &Length| {
+            matches!((start, end),
+            (Length::Percent(start), Length::Percent(end)) if start + end >= 100.0)
+        };
+        matches!(self, Self::Inset(edges)
+            if meet(&edges.top, &edges.bottom) || meet(&edges.left, &edges.right))
+    }
     pub(crate) fn apply_zoom(&mut self, scale: f32) {
         match self {
             Self::None => {}

@@ -140,8 +140,8 @@ fn collect_bounds(
     page: &Page,
     layout: &crate::engine::LayoutOutput,
     viewport: PresentedViewport,
-) -> HashMap<NodeId, RectF> {
-    let mut bounds = HashMap::new();
+) -> crate::engine::dom::node::NodeMap<NodeId, RectF> {
+    let mut bounds = crate::engine::dom::node::NodeMap::default();
     for item in &layout.items {
         match item {
             DisplayItem::Text {
@@ -206,7 +206,11 @@ fn collect_bounds(
     bounds
 }
 
-fn union_bound(bounds: &mut HashMap<NodeId, RectF>, id: NodeId, next: RectF) {
+fn union_bound(
+    bounds: &mut crate::engine::dom::node::NodeMap<NodeId, RectF>,
+    id: NodeId,
+    next: RectF,
+) {
     let Some(next) = sanitize_bound(next) else {
         return;
     };
@@ -257,7 +261,7 @@ fn sanitize_bound(rect: RectF) -> Option<RectF> {
 fn build_nodes(
     node: &NodeRef,
     page: &Page,
-    bounds: &HashMap<NodeId, RectF>,
+    bounds: &crate::engine::dom::node::NodeMap<NodeId, RectF>,
     controls: &HashMap<NodeId, &ControlSpec>,
     selection: Option<(NodeId, u32, u32)>,
     value_overrides: &HashMap<NodeId, String>,

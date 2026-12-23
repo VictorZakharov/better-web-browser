@@ -7,6 +7,7 @@ use crate::engine::page::Page;
 
 mod attributes;
 mod fallbacks;
+mod functional_subjects;
 mod hidden;
 mod hover;
 mod siblings;

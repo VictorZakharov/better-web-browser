@@ -69,7 +69,7 @@ fn assert_unchanged_attribute_scope(css: &str, target_scope: bool) {
     runtime.set_layout_flush_callback(Box::new(move |invalidation, _| {
         // Keep assertions outside the native callback, which cannot unwind.
         observed.borrow_mut().push(invalidation.roots.clone());
-        Some(HashMap::new())
+        Some(crate::engine::dom::node::NodeMap::default())
     }));
     let outcome = runtime.execute_initial(&[ScriptInput {
         source_url: "https://example.com/inline".into(),

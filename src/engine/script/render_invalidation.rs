@@ -109,7 +109,7 @@ impl PendingInvalidation {
             // Private effect declarations leave authored attributes, sibling
             // selectors and tree membership unchanged. Recompute inheritance
             // below the target; geometry changes still request normal layout.
-            MutationKind::StyleOverlay => target.clone(),
+            MutationKind::StyleOverlay | MutationKind::ElementScroll => target.clone(),
             MutationKind::Attribute("style") if selector_independent_style => target.clone(),
             // A stylesheet's text replacement keeps the old child-list scope;
             // rebuilding rules already clears local-content evidence above.

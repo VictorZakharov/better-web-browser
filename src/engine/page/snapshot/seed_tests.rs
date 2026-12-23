@@ -94,6 +94,25 @@ fn a_current_page_seeds_the_snapshot_with_an_independent_copy() {
 }
 
 #[test]
+fn a_page_restyled_after_the_synchronization_renews_the_seed() {
+    let restyled = |page: &mut Page| {
+        target(page).set_attr("data-x", "changed");
+        page.refresh_resources(800.0);
+    };
+    let mut page = styled_page();
+    let mut snapshot = page.layout_snapshot();
+    assert!(!snapshot.renew_style_seed(&page), "the seed is current");
+    restyled(&mut page);
+    assert!(snapshot.renew_style_seed(&page));
+    let stats = flush_class_change(&mut snapshot);
+    assert!(!stats.full_rebuild && stats.layout_changed, "{stats:?}");
+
+    // Styles that the snapshot refreshed itself follow its own invalidations.
+    restyled(&mut page);
+    assert!(!snapshot.renew_style_seed(&page));
+}
+
+#[test]
 fn a_page_behind_the_document_or_with_deferred_work_does_not_seed() {
     // A mutation after the page's last refresh is not in the seed or the flush's invalidation.
     let page = styled_page();

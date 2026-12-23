@@ -29,7 +29,10 @@ impl ScriptRuntime {
     ) {
         self.host.borrow_mut().layout_fragments = fragments.clone();
     }
-    pub(crate) fn set_sticky_offsets(&mut self, offsets: &HashMap<NodeId, (f32, f32)>) {
+    pub(crate) fn set_sticky_offsets(
+        &mut self,
+        offsets: &crate::engine::dom::node::NodeMap<NodeId, (f32, f32)>,
+    ) {
         let mut host = self.host.borrow_mut();
         host.sticky_offsets.clone_from(offsets);
         host.geometry_scroll_offset = host.document.scroll_offset.get();
@@ -37,13 +40,13 @@ impl ScriptRuntime {
     }
     pub(crate) fn set_scroll_boxes(
         &mut self,
-        boxes: &HashMap<NodeId, crate::engine::layout::ScrollBox>,
+        boxes: &crate::engine::dom::node::NodeMap<NodeId, crate::engine::layout::ScrollBox>,
     ) {
         self.host.borrow_mut().scroll_boxes.clone_from(boxes);
     }
     pub(crate) fn set_resize_boxes(
         &mut self,
-        boxes: &HashMap<NodeId, crate::engine::layout::ResizeBox>,
+        boxes: &crate::engine::dom::node::NodeMap<NodeId, crate::engine::layout::ResizeBox>,
     ) {
         self.host.borrow_mut().resize_boxes.clone_from(boxes);
     }
@@ -71,7 +74,10 @@ impl ScriptRuntime {
     }
 
     /// Publishes the renderer's latest layout snapshot to CSSOM View APIs in this realm.
-    pub(crate) fn set_layout_geometry(&mut self, geometry: &HashMap<NodeId, RectF>) {
+    pub(crate) fn set_layout_geometry(
+        &mut self,
+        geometry: &crate::engine::dom::node::NodeMap<NodeId, RectF>,
+    ) {
         let mut host = self.host.borrow_mut();
         host.layout_geometry.clone_from(geometry);
         host.layout_fragments = Default::default();

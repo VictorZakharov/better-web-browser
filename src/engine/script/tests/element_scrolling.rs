@@ -285,3 +285,47 @@ fn no_op_scroll_does_not_fire_scroll_or_scrollend() {
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert_eq!(result(&dom), "0");
 }
+
+#[test]
+fn a_scroll_asks_for_layout_without_restyling() {
+    let (dom, outcome) = run("document.getElementById('pane').scrollTop = 40;");
+    let pane = dom.elements_named("div").next().unwrap();
+    let invalidation = &outcome.invalidation;
+    assert_eq!(invalidation.roots, [pane.id()]);
+    assert!(!invalidation.rebuild_style_rules);
+    assert!(!invalidation.impact.affects_style());
+    assert!(invalidation.impact.affects_layout());
+}
+
+#[test]
+fn a_scrolled_layout_matches_one_built_from_scratch() {
+    let mut page = Page::parse(
+        "<!doctype html><style>body{margin:0}#hud{position:fixed;left:10px;top:20px}\
+         #pane{position:relative;width:200px;height:100px;overflow:auto}#pane p{height:60px;margin:0}</style>\
+         <main>text</main><div id=hud><div id=pane><p>a<p>b<p>c<p>d</div></div>",
+        "https://example.test/",
+    );
+    page.refresh_resources_for_viewport(800.0, 600.0);
+    let layout = |page: &Page| {
+        crate::engine::layout_page_with_style_viewport(page, 800.0, 600.0, 800.0, &mut Measurer)
+    };
+    let before = layout(&page);
+    let pane = page.dom.elements_named("div").nth(1).unwrap();
+    pane.scroll_offset.set((0.0, 70.0));
+    let stats = page.refresh_resources_after_invalidation_for_viewport(
+        800.0,
+        600.0,
+        &RenderInvalidation {
+            roots: vec![pane.id()],
+            impact: MutationKind::ElementScroll.impact(),
+            ..RenderInvalidation::default()
+        },
+    );
+    assert_eq!(stats.recomputed_styles, 0);
+    let scrolled = layout(&page);
+    page.refresh_resources_for_viewport(800.0, 600.0);
+    let fresh = layout(&page);
+    assert_ne!(scrolled.items, before.items);
+    assert_eq!(scrolled.items, fresh.items);
+    assert_eq!(scrolled.node_bounds, fresh.node_bounds);
+}

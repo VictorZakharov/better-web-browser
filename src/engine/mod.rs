@@ -27,6 +27,7 @@ pub use layout::{
     layout_geometry_with_style_viewport, layout_page, layout_page_with_style_viewport,
 };
 pub use page::{DecodedImage, Page, PageResource};
+pub(crate) use page::{decode_page_image, image_decodes_slowly};
 pub use script::network::{ScriptDatabaseAction, ScriptWebSocketAction};
 pub use script::{
     DynamicScriptRequest, ScriptClipboardAction, ScriptFetchAction, ScriptFetchEvent,

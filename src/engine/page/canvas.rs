@@ -42,7 +42,20 @@ pub(super) fn image_url(page: &Page, node: &NodeRef) -> Option<String> {
         return None;
     }
     let key = key(node.id(), intrinsic_size(node));
-    page.images.contains_key(&key).then_some(key)
+    if page.images.contains_key(&key) {
+        return Some(key);
+    }
+    shared_frame_key(page, node.id())
+}
+
+/// The bitmap that this canvas last showed through a shared GPU frame. A resized canvas keeps
+/// showing it until the first frame of its new size is ready.
+fn shared_frame_key(page: &Page, node: NodeId) -> Option<String> {
+    let prefix = format!("{KEY_PREFIX}{}:", node.to_wire());
+    page.canvas_gpu_frames
+        .keys()
+        .find(|key| key.starts_with(&prefix))
+        .cloned()
 }
 
 impl Page {
@@ -68,7 +81,7 @@ impl Page {
         {
             return None;
         }
-        let key = image_url(self, &node)?;
+        let key = image_url(self, &node).filter(|url| *url == key(node_id, content_size))?;
         let image = self.images.get(&key)?;
         (image.width == width && image.height == height).then_some(key)
     }
@@ -91,7 +104,7 @@ impl Page {
             return Ok(());
         }
         let key = key(node_id, content_size);
-        self.canvas_gpu_frames.remove(&key);
+        self.forget_shared_frame(node_id);
         let count = usize::try_from(width)
             .ok()
             .and_then(|width| {
@@ -132,7 +145,63 @@ impl Page {
         Ok(())
     }
 
+    /// Drops the canvas's shared frame, with its bitmap when that has an earlier size.
+    fn forget_shared_frame(&mut self, node_id: NodeId) {
+        let Some(shared) = shared_frame_key(self, node_id) else {
+            return;
+        };
+        self.canvas_gpu_frames.remove(&shared);
+        let current = self
+            .dom
+            .find_node(node_id)
+            .is_some_and(|node| shared == key(node_id, intrinsic_size(&node)));
+        if !current {
+            self.images.remove(&shared);
+            self.image_updates.remove(&shared);
+        }
+    }
+
+    /// Makes a blank bitmap of a resized canvas's new size for its shared frames to replace.
+    /// Only a canvas that was already composed from shared frames gets one: the compositor
+    /// shows no other pixels, and a software repair reads the real ones.
+    fn install_resized_canvas(
+        &mut self,
+        node_id: NodeId,
+        content_size: (u32, u32),
+        frame: &crate::gpu_frame::GpuFrame,
+    ) -> Option<String> {
+        let node = self.dom.find_node(node_id)?;
+        let (width, height) = (frame.width, frame.height);
+        let count = (width as usize).checked_mul(height as usize)?;
+        let key = key(node_id, content_size);
+        if node.tag_name() != Some("canvas")
+            || Node::shadow_including_root(&node).id() != self.dom.document.id()
+            || intrinsic_size(&node) != content_size
+            || self.images.contains_key(&key)
+            || count == 0
+            || count > MAX_CANVAS_PIXELS
+        {
+            return None;
+        }
+        shared_frame_key(self, node_id)?;
+        self.forget_shared_frame(node_id);
+        let bgra = vec![0; count * 4].into();
+        let image = DecodedImage {
+            width,
+            height,
+            bgra,
+        };
+        media::install_initial_decoded_image(&mut self.images, key.clone(), image).ok()?;
+        self.image_updates.insert(key.clone());
+        Some(key)
+    }
+
     pub(crate) fn prune_detached_canvas_images(&mut self) {
+        let shared = self
+            .canvas_gpu_frames
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
         self.images.retain(|key, _| {
             let Some(encoded) = key.strip_prefix(KEY_PREFIX) else {
                 return true;
@@ -147,7 +216,8 @@ impl Page {
                 .and_then(|id| self.dom.find_node(id))
                 .is_some_and(|node| {
                     Node::shadow_including_root(&node).id() == self.dom.document.id()
-                        && key == &self::key(node.id(), intrinsic_size(&node))
+                        && (key == &self::key(node.id(), intrinsic_size(&node))
+                            || shared.contains(key))
                 });
             if !connected {
                 self.image_updates.remove(key);
@@ -164,14 +234,15 @@ impl Page {
         content_size: (u32, u32),
         frame: crate::gpu_frame::GpuFrame,
     ) -> bool {
-        let Some(key) =
-            self.canvas_repaint_key(node, frame.width, frame.height, content_size, true)
-        else {
-            return false;
-        };
         if !frame.validate() {
             return false;
         }
+        let Some(key) = self
+            .canvas_repaint_key(node, frame.width, frame.height, content_size, true)
+            .or_else(|| self.install_resized_canvas(node, content_size, &frame))
+        else {
+            return false;
+        };
         self.canvas_gpu_frames.insert(key, frame);
         true
     }
@@ -231,6 +302,47 @@ mod tests {
         assert_eq!(image_url(&page, &node), Some(key.clone()));
         assert_eq!(&*page.images[&key].bgra, &[0, 255, 0, 255, 0, 255, 0, 255]);
         assert_eq!(page.take_image_updates(), HashSet::from([key]));
+    }
+
+    #[test]
+    fn a_resized_canvas_shows_its_last_shared_frame_until_the_next_one() {
+        let frame = |width, height| crate::gpu_frame::GpuFrame {
+            surface: 1,
+            handle: 4,
+            key: 1,
+            width,
+            height,
+            adapter_low: 1,
+            adapter_high: 0,
+        };
+        let mut page = Page::parse_scripted("<canvas width=2 height=1></canvas>", "about:blank");
+        let node = page.dom.elements_named("canvas").next().unwrap();
+        let id = node.id();
+        let pixels = |count| Some([255, 0, 0, 255].repeat(count));
+        page.install_canvas_bitmap(id, 2, 1, (2, 1), pixels(2))
+            .unwrap();
+        let first = image_url(&page, &node).unwrap();
+        assert!(page.install_canvas_gpu_frame(id, (2, 1), frame(2, 1)));
+
+        node.set_attr("width", "3");
+        page.prune_detached_canvas_images();
+        assert_eq!(image_url(&page, &node), Some(first.clone()));
+        assert_eq!(page.canvas_repaint_key(id, 2, 1, (3, 1), true), None);
+
+        page.take_image_updates();
+        assert!(page.install_canvas_gpu_frame(id, (3, 1), frame(3, 1)));
+        let second = image_url(&page, &node).unwrap();
+        assert_ne!(second, first);
+        assert_eq!((page.images[&second].width, page.images.len()), (3, 1));
+        assert_eq!(page.canvas_gpu_frames.len(), 1);
+        assert_eq!(page.take_image_updates(), HashSet::from([second.clone()]));
+
+        // Pixels that arrive after another resize replace the shared frame altogether.
+        node.set_attr("width", "4");
+        page.install_canvas_bitmap(id, 4, 1, (4, 1), pixels(4))
+            .unwrap();
+        assert_ne!(image_url(&page, &node), Some(second));
+        assert!(page.canvas_gpu_frames.is_empty() && page.images.len() == 1);
     }
 
     #[test]

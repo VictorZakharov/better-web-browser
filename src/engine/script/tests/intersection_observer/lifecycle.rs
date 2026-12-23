@@ -23,7 +23,7 @@ fn start_observer_script(source: &str) -> (dom::Dom, ScriptRuntime, NodeRef) {
 }
 
 fn publish_target(runtime: &mut ScriptRuntime, target: &NodeRef, top: f32) -> ScriptOutcome {
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 10.0,

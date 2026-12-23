@@ -83,6 +83,7 @@
             if (!state) throw new TypeError('Illegal PannerNode receiver');
             value = audioEnumAttribute(value, ['equalpower', 'HRTF']);
             if (value !== null) state.panningModel = spatialModel(value);
+            touchAudioNode(this);
         }
         get distanceModel() { return spatialPannerState.get(this).distanceModel; }
         set distanceModel(value) {
@@ -90,36 +91,43 @@
             if (!state) throw new TypeError('Illegal PannerNode receiver');
             value = audioEnumAttribute(value, ['linear', 'inverse', 'exponential']);
             if (value !== null) state.distanceModel = value;
+            touchAudioNode(this);
         }
         get refDistance() { return spatialPannerState.get(this).refDistance; }
         set refDistance(value) {
             spatialPannerState.get(this).refDistance =
                 spatialNumber(value, 'refDistance', 0);
+            touchAudioNode(this);
         }
         get maxDistance() { return spatialPannerState.get(this).maxDistance; }
         set maxDistance(value) {
             spatialPannerState.get(this).maxDistance =
                 spatialMaximumDistance(value);
+            touchAudioNode(this);
         }
         get rolloffFactor() { return spatialPannerState.get(this).rolloffFactor; }
         set rolloffFactor(value) {
             spatialPannerState.get(this).rolloffFactor =
                 spatialNumber(value, 'rolloffFactor', 0);
+            touchAudioNode(this);
         }
         get coneInnerAngle() { return spatialPannerState.get(this).coneInnerAngle; }
         set coneInnerAngle(value) {
             spatialPannerState.get(this).coneInnerAngle =
                 spatialNumber(value, 'coneInnerAngle');
+            touchAudioNode(this);
         }
         get coneOuterAngle() { return spatialPannerState.get(this).coneOuterAngle; }
         set coneOuterAngle(value) {
             spatialPannerState.get(this).coneOuterAngle =
                 spatialNumber(value, 'coneOuterAngle');
+            touchAudioNode(this);
         }
         get coneOuterGain() { return spatialPannerState.get(this).coneOuterGain; }
         set coneOuterGain(value) {
             spatialPannerState.get(this).coneOuterGain =
                 spatialOuterGain(value);
+            touchAudioNode(this);
         }
         setPosition(x, y, z) {
             const values = [x, y, z].map((value, index) =>

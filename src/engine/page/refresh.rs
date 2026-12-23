@@ -227,6 +227,11 @@ impl Page {
         stats
     }
 
+    /// Whether an earlier change still waits for a complete style refresh.
+    pub(crate) fn has_deferred_styles(&self) -> bool {
+        self.deferred_style_invalidation.is_some()
+    }
+
     /// Stores refreshed styles with the document version they describe.
     pub(super) fn store_styles(
         &mut self,

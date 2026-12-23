@@ -41,6 +41,7 @@ pub(super) const BOOTSTRAP: &str = concat!(
     include_str!("../bootstrap/web_audio_decode.js"),
     include_str!("../bootstrap/web_audio_media_stream_source.js"),
     include_str!("../bootstrap/web_audio_render_model.js"),
+    include_str!("../bootstrap/web_audio_render_changes.js"),
     include_str!("../bootstrap/web_audio_render_thread.js"),
     include_str!("../bootstrap/web_audio_render_callbacks.js"),
     include_str!("../bootstrap/web_audio_render_feedback.js"),

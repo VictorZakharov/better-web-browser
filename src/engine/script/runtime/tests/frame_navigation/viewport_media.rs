@@ -1,6 +1,5 @@
 use super::*;
 use crate::engine::RectF;
-use std::collections::HashMap;
 
 #[test]
 fn child_media_queries_follow_a_script_resized_iframe_content_box_synchronously() {
@@ -26,7 +25,7 @@ fn child_media_queries_follow_a_script_resized_iframe_content_box_synchronously(
             height: 4.0,
             ..RectF::default()
         };
-        Some(HashMap::from([(id, rect)]))
+        Some(crate::engine::dom::node::NodeMap::from_iter([(id, rect)]))
     }));
     evaluate(
         &mut runtime,
@@ -67,7 +66,10 @@ fn zero_size_child_document_lays_out_on_demand_for_rendered_image_dimensions() {
     drain(&mut runtime);
     let iframe = dom.elements_named("iframe").next().unwrap().id();
     runtime.set_layout_flush_callback(Box::new(move |_, _| {
-        Some(HashMap::from([(iframe, RectF::default())]))
+        Some(crate::engine::dom::node::NodeMap::from_iter([(
+            iframe,
+            RectF::default(),
+        )]))
     }));
     let layouts = std::rc::Rc::new(std::cell::Cell::new(0));
     let counter = std::rc::Rc::clone(&layouts);

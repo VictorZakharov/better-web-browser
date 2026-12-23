@@ -38,7 +38,9 @@ impl Geometry {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(in crate::engine::layout) struct BoxMap(HashMap<NodeId, TransformedBox>);
+pub(in crate::engine::layout) struct BoxMap(
+    crate::engine::dom::node::NodeMap<NodeId, TransformedBox>,
+);
 
 #[derive(Debug, Clone, Copy)]
 struct TransformedBox {

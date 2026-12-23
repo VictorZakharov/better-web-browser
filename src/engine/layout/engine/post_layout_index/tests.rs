@@ -203,3 +203,19 @@ fn layout_with_retained_lists_equals_a_fresh_index() {
     assert_eq!(sorted(&warm), sorted(&cold));
     assert!(!warm.hit_excluded.is_empty() && !warm.sticky_layers.is_empty());
 }
+
+#[test]
+fn a_pass_over_one_small_box_keeps_the_index_of_the_whole_page() {
+    let siblings = "<section><p>a</p><p>b</p><p>c</p><p>d</p></section>".repeat(1100);
+    let markup = MARKUP.replace("</main>", &format!("{siblings}</main>"));
+    let mut page = Page::parse(&markup, "https://example.test/");
+    page.refresh_resources_for_viewport(WIDTH, HEIGHT);
+    let styles = page.cached_style_for_viewport(WIDTH, HEIGHT).unwrap();
+    indexed(&page, styles);
+    let mut index = page.layout_index.borrow_mut();
+    assert!(index.composed.len() > 1024 && index.excluded.len() > 1024);
+    let ghost = element(&page, "ghost");
+    index.composed(&ghost, styles);
+    index.excluded(&ghost, styles);
+    assert!(index.composed.len() > 1024 && index.excluded.len() > 1024);
+}

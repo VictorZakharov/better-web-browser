@@ -142,7 +142,7 @@
             const context = gpuContexts.get(state.context);
             if (!context?.drawn) return null;
             gpuPresent(context);
-            const metadata = host('canvasWebGpuPaintSnapshot', context.id, owner, pixels);
+            const metadata = host('canvasWebGpuPaintSnapshot', context.id, owner, pixels, state.width, state.height);
             return metadata ? gpuParse(metadata) : null;
         }
     };

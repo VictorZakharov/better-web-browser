@@ -17,7 +17,7 @@ fn native_pointer_and_related_boundary_coordinates_match_scrolled_client_rects()
             b.addEventListener('mouseover', record);
         </script></body>"#,
         |dom| {
-            HashMap::from([
+            crate::engine::dom::node::NodeMap::from_iter([
                 (
                     dom.elements_named("span").next().unwrap().id(),
                     box_at(100.0, 1000.0),
@@ -81,7 +81,7 @@ fn synthetic_mouse_page_coordinates_follow_native_scroll_and_ignore_page_initial
         sample();
         document.addEventListener('mousemove', sample);
     </script></body>"#,
-        |_| HashMap::new(),
+        |_| crate::engine::dom::node::NodeMap::default(),
     );
     scroll(&mut runtime, 40.0, 900.0);
     evaluate(
@@ -112,7 +112,7 @@ fn native_pointer_movement_is_relative_and_synthetic_movement_uses_its_initializ
         samples.push([synthetic.movementX,synthetic.movementY]);
         </script></body>"#,
         |dom| {
-            HashMap::from([(
+            crate::engine::dom::node::NodeMap::from_iter([(
                 dom.elements_named("span").next().unwrap().id(),
                 box_at(0.0, 0.0),
             )])

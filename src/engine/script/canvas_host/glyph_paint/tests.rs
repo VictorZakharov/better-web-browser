@@ -185,3 +185,45 @@ fn opaque_output_composites_premultiplied_color_without_exposing_alpha() {
     assert!(output.chunks_exact(4).all(|pixel| pixel[3] == 255));
     assert!(render(&opaque, &[0; 32], &[], None).is_none());
 }
+
+#[test]
+fn upright_text_samples_the_same_texels_as_the_general_transform() {
+    let data = (0..6).map(|value| value * 40 + 7).collect::<Vec<u8>>();
+    for scale in [0.75, 1.0, 1.25, 1.5] {
+        for offset in [0.0, 0.3, 0.5, 0.99] {
+            let mut upright = request();
+            upright.width = 9;
+            upright.height = 7;
+            upright.region = [1, 0, 9, 7];
+            upright.inverse = [1.0 / scale, 0.0, 0.0, 1.0 / scale, -offset, -offset];
+            upright.scale = scale;
+            let glyph = JsValue::Array(vec![
+                JsValue::from(1.0 + offset),
+                JsValue::from(offset),
+                JsValue::from(3),
+                JsValue::from(2),
+                JsValue::Array([0, 0, 9, 7].map(JsValue::from).to_vec()),
+                JsValue::from(false),
+                JsValue::Bytes(data.clone()),
+            ]);
+            let glyphs = [glyph];
+            let output = render(&upright, &[9; 8 * 7 * 4], &glyphs, None).unwrap();
+            // Too small to move a sample, but no longer an upright transform.
+            upright.inverse[2] = f64::MIN_POSITIVE;
+            let general = render(&upright, &[9; 8 * 7 * 4], &glyphs, None).unwrap();
+            assert_eq!(output, general, "{scale}/{offset}");
+        }
+    }
+}
+
+#[test]
+fn transparent_paint_over_a_visible_pixel_changes_nothing() {
+    for alpha in 1..=255 {
+        for channel in 0..=255 {
+            let before = [channel, 255 - channel, channel / 2, alpha];
+            let mut pixel = before;
+            Operator::SourceOver.pixel_with_alpha(&mut pixel, [0.0; 4], 1.0, alpha == 255);
+            assert_eq!(pixel, before);
+        }
+    }
+}

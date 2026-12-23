@@ -138,6 +138,18 @@ impl DocumentRuntime {
         }
     }
 
+    /// Keeps the snapshot's starting styles current when a checkpoint restyled the page without
+    /// a layout to publish. The next geometry read would otherwise style the whole document.
+    pub(super) fn renew_script_layout_styles(&mut self) {
+        let renewed = self
+            .script_layout_page
+            .borrow_mut()
+            .renew_style_seed(&self.page);
+        if renewed && let Some(runtime) = self.script_runtime.as_mut() {
+            runtime.discard_layout_invalidation();
+        }
+    }
+
     pub(super) fn script_layout_flush_callback(
         &self,
     ) -> crate::engine::script::LayoutFlushCallback {
@@ -149,6 +161,15 @@ impl DocumentRuntime {
             let started = std::time::Instant::now();
             let viewport = viewport.get();
             let mut page = page.borrow_mut();
+            let detached = (geometry_ready && metrics.retained.is_some())
+                .then(|| {
+                    crate::engine::layout::engine::detached_box::DetachedBox::changed_by(
+                        &page,
+                        [viewport.width, viewport.height, viewport.style_width],
+                        invalidation,
+                    )
+                })
+                .flatten();
             let style_refresh = page.refresh_layout_styles_after_invalidation_for_viewport(
                 viewport.style_width,
                 viewport.height,
@@ -179,6 +200,15 @@ impl DocumentRuntime {
                 profile: metrics.profile,
                 elapsed: Duration::ZERO,
             };
+            if !style_refresh.full_rebuild
+                && let Some(detached) = detached
+                && let Some(retained) = metrics.retained.as_mut()
+                && detached.measure(&page, retained, &mut geometry_text)
+            {
+                metrics.text_measure = geometry_text.elapsed;
+                metrics.layout = started.elapsed();
+                return None;
+            }
             let geometry = if metrics.hit_test_requested {
                 crate::engine::layout_page_with_style_viewport(
                     &page,
@@ -297,6 +327,7 @@ impl DocumentRuntime {
             )
         });
         if !refreshed {
+            self.rendering.unseen_since = None;
             self.layout = layout_page_with_style_viewport(
                 &self.page,
                 self.viewport.width,

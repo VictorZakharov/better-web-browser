@@ -130,6 +130,10 @@ fn render(
                     [0.0; 4]
                 };
                 let i = ((y - top) as usize * region_width + (x - left) as usize) * 4;
+                // Transparent paint leaves a visible pixel as it is. Most of a word's box is that.
+                if color[3] == 0.0 && operator == Operator::SourceOver && output[i + 3] != 0 {
+                    continue;
+                }
                 operator.pixel_with_alpha(&mut output[i..i + 4], color, 1.0, opaque);
             }
         }

@@ -2,7 +2,6 @@
 //! https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment
 use super::dom::{Node, NodeId, NodeRef};
 use super::layout::{RectF, ScrollBox};
-use std::collections::HashMap;
 
 pub(crate) fn is_same_document(current: &str, target: &str) -> bool {
     let (Ok(mut current), Ok(mut target)) = (url::Url::parse(current), url::Url::parse(target))
@@ -73,8 +72,8 @@ pub(crate) fn decode_fragment(fragment: &str) -> String {
 pub(crate) fn scroll_to_fragment(
     document: &NodeRef,
     url: &str,
-    geometry: &HashMap<NodeId, RectF>,
-    scroll_boxes: &HashMap<NodeId, ScrollBox>,
+    geometry: &crate::engine::dom::node::NodeMap<NodeId, RectF>,
+    scroll_boxes: &crate::engine::dom::node::NodeMap<NodeId, ScrollBox>,
     max_scroll: f32,
 ) -> Option<f32> {
     let target = match select(document, url)? {

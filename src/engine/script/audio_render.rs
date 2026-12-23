@@ -26,6 +26,13 @@ pub(crate) trait AudioRenderOutput: Send + Sync {
     fn close(&self, stream: u32);
 }
 
+/// One published edit. Edits are relative to each other, so they stay in order
+/// together with the resources each of them introduced.
+struct Update {
+    assets: Vec<Asset>,
+    changes: String,
+}
+
 struct Asset {
     id: u32,
     description: String,
@@ -37,8 +44,8 @@ struct State {
     output: Option<Arc<dyn AudioRenderOutput>>,
     stream: Option<(u32, u32)>,
     rate: u32,
-    graph: Option<String>,
-    assets: Vec<Asset>,
+    updates: Vec<Update>,
+    update_bytes: usize,
     uncommitted_assets: Vec<Asset>,
     transfer_bytes: usize,
     packets: Vec<JsValue>,
@@ -48,6 +55,8 @@ struct State {
     packet_bytes: usize,
     started: bool,
     error: Option<String>,
+    #[cfg(test)]
+    published: Vec<(String, usize)>,
 }
 
 struct Control {
@@ -112,13 +121,18 @@ impl AudioRenderControl {
     }
 
     pub(super) fn graph(&self, graph: String) -> bool {
-        if graph.len() > MAX_GRAPH_BYTES {
+        let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        if graph.len() > MAX_GRAPH_BYTES.saturating_sub(state.update_bytes) {
             return false;
         }
-        let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.graph = Some(graph);
+        state.update_bytes += graph.len();
         let assets = std::mem::take(&mut state.uncommitted_assets);
-        state.assets.extend(assets);
+        #[cfg(test)]
+        state.published.push((graph.clone(), assets.len()));
+        state.updates.push(Update {
+            assets,
+            changes: graph,
+        });
         drop(state);
         self.wake();
         true

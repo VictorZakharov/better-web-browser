@@ -135,12 +135,15 @@ pub enum MutationKind<'a> {
     PointerDesignation,
     /// Native CSS animation/transition declarations, not DOM or control state.
     StyleOverlay,
+    /// A scroll offset moves an element's contents; no selector or declaration reads it.
+    ElementScroll,
 }
 
 impl MutationKind<'_> {
     pub fn impact(self) -> InvalidationImpact {
         match self {
             Self::PointerDesignation => InvalidationImpact::STYLE,
+            Self::ElementScroll => InvalidationImpact::LAYOUT.union(InvalidationImpact::PAINT),
             Self::StyleOverlay => InvalidationImpact(
                 InvalidationImpact::STYLE.0
                     | InvalidationImpact::LAYOUT.0
