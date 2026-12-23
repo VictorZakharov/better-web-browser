@@ -101,7 +101,7 @@ pub(super) struct NodeIdAllocator {
     pub(super) popover_opened: Cell<bool>,
     /// `Node::first_base_href`'s last answer.
     pub(super) base_href: RefCell<Option<document_base::BaseHref>>,
-    pub(super) resolved_nodes: super::node_lookup::ResolvedNodes,
+    pub(super) resolved_nodes: super::document::ResolvedNodes,
 }
 
 impl NodeIdAllocator {

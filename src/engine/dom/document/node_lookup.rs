@@ -4,13 +4,13 @@
 //! invalidation resolves the elements a page keeps changing. Walking a large document for each
 //! of those cost more than the work they led to, so nodes seen before are remembered.
 use super::Dom;
-use super::node::{Node, NodeData, NodeId, NodeMap, NodeRef, NodeSet};
+use crate::engine::dom::node::{Node, NodeData, NodeId, NodeMap, NodeRef, NodeSet};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 /// Belongs to the node allocator, so every `Dom` handle of a document shares it.
 #[derive(Debug, Default)]
-pub(super) struct ResolvedNodes(RefCell<NodeMap<NodeId, Weak<Node>>>);
+pub(in crate::engine::dom) struct ResolvedNodes(RefCell<NodeMap<NodeId, Weak<Node>>>);
 
 const MAX_RESOLVED_NODES: usize = 1024;
 

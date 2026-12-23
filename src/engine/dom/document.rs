@@ -1,6 +1,9 @@
 //! Document ownership, parsing entry points, and document-level queries.
 
 use super::budget::enforce;
+mod node_lookup;
+pub(super) use node_lookup::ResolvedNodes;
+
 use super::node::{Node, NodeData, NodeIdAllocator, NodeRef};
 use crate::limits::{MAX_DOM_NODES, MAX_HTML_INPUT_BYTES, bounded_utf8_prefix};
 use html5ever::interface::tree_builder::QuirksMode;
