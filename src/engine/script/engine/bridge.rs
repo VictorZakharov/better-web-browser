@@ -8,6 +8,7 @@ mod errors;
 use errors::{allocation_error, throw_error};
 mod canvas_direct;
 mod canvas_inspect;
+mod change_count;
 mod direct;
 #[cfg(windows)]
 mod gpu;
@@ -220,6 +221,10 @@ fn host_call_callback(
     }
     if matches!(operation, "canvasDecodeStart" | "canvasDecodeTake") {
         image_decode::dispatch(scope, operation, arguments, return_value);
+        return;
+    }
+    if operation == "domChangeCount" {
+        change_count::dispatch(scope, return_value);
         return;
     }
     if operation == "canvasBitmapHasHiddenRgb" {

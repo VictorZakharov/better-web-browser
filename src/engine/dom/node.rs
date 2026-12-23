@@ -1,6 +1,7 @@
 //! DOM node identity, data model, read access, and traversal.
 mod animation;
 mod attributes;
+pub(crate) mod change_count;
 pub(super) mod checkable;
 pub(crate) mod content_navigable;
 mod control_decimal;
@@ -329,6 +330,7 @@ impl Node {
             ancestor = node.shadow_including_parent();
             ancestors.push(node);
         }
+        change_count::count_change();
         let version = root_identity.bump_mutation_version();
         if names_resources {
             root_identity.resource_version.set(version);

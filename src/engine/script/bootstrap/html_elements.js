@@ -1,6 +1,15 @@
     const dataPropertyName = attribute => attribute.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    const dataAttributeNames = new Map();
     const dataAttributeName = property => {
         property = String(property);
+        const known = dataAttributeNames.get(property);
+        if (known !== undefined) return known;
+        const name = convertDataPropertyName(property);
+        if (dataAttributeNames.size >= 1024) dataAttributeNames.clear();
+        dataAttributeNames.set(property, name);
+        return name;
+    };
+    const convertDataPropertyName = property => {
         if (/-[a-z]/.test(property)) throw new SyntaxError('dataset property names cannot contain a dash followed by a lowercase letter');
         return 'data-' + property.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
     };

@@ -68,7 +68,7 @@
     const cacheForAttributes = element => {
         let state = attributeCollections.get(element);
         if (!state) {
-            state = { attributes: new Map(), collection: null, snapshot: null, version: -1 };
+            state = { attributes: new Map(), collection: null, snapshot: null, version: -1, changes: -1 };
             attributeCollections.set(element, state);
         }
         return state;
@@ -94,6 +94,9 @@
     const snapshotAttributes = element => {
         const state = cacheForAttributes(element);
         // Iterating `attributes` asks for the length and one item per step.
+        const changes = domChanges[0];
+        if (state.snapshot !== null && state.changes === changes) return state.snapshot;
+        state.changes = changes;
         const version = host('nodeVersion', nodeId(element));
         if (state.snapshot !== null && state.version === version) return state.snapshot;
         const seen = new Set();
@@ -246,7 +249,10 @@
     installIndexedIterator(NamedNodeMap.prototype);
 
     const arrayIndex = property => {
-        if (typeof property !== 'string' || property === '') return null;
+        if (typeof property !== 'string') return null;
+        const first = property.charCodeAt(0) - 48;
+        if (!(first >= 0 && first <= 9)) return null;
+        if (property.length === 1) return first;
         const index = Number(property);
         return Number.isInteger(index) && index >= 0 && index < 0xffffffff && String(index) === property
             ? index : null;
