@@ -191,3 +191,51 @@ fn a_stylesheet_arriving_after_the_first_frame_restyles_only_its_rule_subjects()
         assert!(refreshed.styles.get(&node.id()) == fresh.styles.get(&node.id()));
     }
 }
+
+#[test]
+fn a_closed_menu_has_no_styles_until_it_opens() {
+    let items = "<p class=icon>item <b>x</b></p>".repeat(30);
+    let mut page = page(&format!(
+        "<style>:root{{--gap:1px}} p{{margin:var(--gap)}}</style>\
+         <nav id=menu class=hidden>{items}</nav><main id=shown><p>text</p></main>"
+    ));
+    let inside = Node::descendants(&by_id(&page, "menu"))
+        .skip(1)
+        .collect::<Vec<_>>();
+    let styled = |page: &Page| {
+        let styles = page.cached_style(800.0).unwrap();
+        inside
+            .iter()
+            .filter(|node| styles.style_if_computed(node).is_some())
+            .count()
+    };
+    assert_eq!(styled(&page), 0);
+    // Nothing in it is drawn, so its images are not needed yet either.
+    assert!(!has_image(&page, "icon.png"));
+
+    // A change that every element inherits passes the closed menu by.
+    let root = page.dom.elements_named("html").next().unwrap();
+    root.set_attr("style", "--gap:2px");
+    let stats = page.refresh_resources_after_invalidation(
+        800.0,
+        &RenderInvalidation {
+            impact: MutationKind::Attribute("style").impact(),
+            mutation_count: 1,
+            roots: vec![root.id()],
+            ..RenderInvalidation::default()
+        },
+    );
+    assert_eq!(styled(&page), 0);
+    assert!(stats.recomputed_styles < inside.len(), "{stats:?}");
+
+    set_class(&mut page, "menu", "open");
+    assert_eq!(styled(&page), inside.len());
+    assert!(has_image(&page, "icon.png"));
+    let (fresh, shown) = (page.style(800.0), page.cached_style(800.0).unwrap());
+    for node in &inside {
+        assert_eq!(shown.get(node), fresh.get(node));
+    }
+
+    set_class(&mut page, "menu", "hidden");
+    assert_eq!(styled(&page), 0);
+}

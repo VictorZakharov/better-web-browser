@@ -52,7 +52,11 @@ fn walked(page: &Page, styles: &StyleSet) -> (Vec<NodeId>, Vec<NodeId>, HashSet<
     let mut inline = Vec::new();
     inlines(&page.dom.document, styles, &mut inline);
     let sticky = Node::composed_descendants(&page.dom.document)
-        .filter(|node| styles.get(node).position == Position::Sticky)
+        .filter(|node| {
+            styles
+                .style_if_computed(node)
+                .is_some_and(|style| style.position == Position::Sticky)
+        })
         .map(|node| node.id())
         .collect();
     let mut excluded = HashSet::new();

@@ -62,7 +62,8 @@ impl StyleSet {
         self.deferred_fullscreen_roots = current;
     }
 
-    pub(super) fn has_deferred_ancestor(&self, node: &NodeRef) -> bool {
+    /// Whether `node`'s style is deferred because an ancestor generates no box.
+    pub(crate) fn has_deferred_ancestor(&self, node: &NodeRef) -> bool {
         self.defer_nonrendered_descendants
             && std::iter::successors(Node::composed_parent(node), Node::composed_parent).any(
                 |ancestor| {

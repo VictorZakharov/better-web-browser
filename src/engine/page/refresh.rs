@@ -34,8 +34,10 @@ impl Page {
         self.style_for_viewport(viewport_width, viewport_width)
     }
 
+    /// The document's styles at this size, without those below `display: none`, as the cached
+    /// ones are.
     pub fn style_for_viewport(&self, viewport_width: f32, viewport_height: f32) -> StyleSet {
-        StyleSet::from_sources_for_media_environment(
+        StyleSet::from_sources_for_layout(
             &self.dom,
             &self.base_url,
             &self.stylesheet_sources,
@@ -379,12 +381,10 @@ impl Page {
                 (styles, stats)
             }
             None => {
-                let build = if layout_only {
-                    StyleSet::from_sources_for_layout
-                } else {
-                    StyleSet::from_sources_for_media_environment
-                };
-                let styles = build(
+                // Nothing below `display: none` generates a box, and closed menus can hold most
+                // of a document, so those styles wait until something reveals or asks for them.
+                // https://drafts.csswg.org/css-display-4/#valdef-display-none
+                let styles = StyleSet::from_sources_for_layout(
                     &self.dom,
                     &self.base_url,
                     &self.stylesheet_sources,

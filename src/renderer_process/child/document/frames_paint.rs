@@ -197,7 +197,10 @@ fn canvas_color_specified(styles: &crate::engine::css::StyleSet, document: &Node
             .find(|child| child.tag_name() == Some("body"))
             .cloned()
     };
-    source.is_some_and(|source| styles.get(&source).background_color.alpha > 0)
+    // A body below a `display: none` root has no style and paints nothing.
+    source
+        .and_then(|source| styles.style_if_computed(&source))
+        .is_some_and(|style| style.background_color.alpha > 0)
 }
 
 fn remap_sticky_layers(layout: &mut LayoutOutput, boundaries: &[usize]) {
@@ -345,6 +348,10 @@ mod tests {
             // The root's image-only background wins the propagation over the body's color.
             (
                 "<html style='background-image:url(a.png)'><body style='background:red'>",
+                false,
+            ),
+            (
+                "<html style='display:none'><body style='background:red'>",
                 false,
             ),
         ] {

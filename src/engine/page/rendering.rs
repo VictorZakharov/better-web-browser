@@ -257,6 +257,12 @@ mod tests {
         page.refresh_resources(800.0);
         let root = page.dom.elements_named("section").next().unwrap();
         let child = page.dom.elements_named("b").next().unwrap();
+        // A query can compute a style that rendering leaves out.
+        let (_, _, styles) = page.cached_styles.as_mut().unwrap();
+        std::rc::Rc::get_mut(styles)
+            .unwrap()
+            .computed_style_for_node(&child)
+            .unwrap();
         Node::remove_from_parent(&child);
         let mut invalidation = RenderInvalidation {
             roots: vec![root.id()],

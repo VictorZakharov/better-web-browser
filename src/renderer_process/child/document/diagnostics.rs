@@ -25,6 +25,8 @@ pub(super) fn collect(
     let Some(styles) = page.cached_style_for_viewport(style_viewport_width, viewport_height) else {
         return error("computed styles are unavailable");
     };
+    // Rendering leaves what is below `display: none` unstyled; a copy computes what is asked for.
+    let mut hidden = None;
     let diagnostics = PageDiagnostics {
         error: None,
         selectors: selectors
@@ -42,8 +44,12 @@ pub(super) fn collect(
                     .into_iter()
                     .take(MAX_MATCHES_PER_SELECTOR)
                     .filter_map(|node| {
-                        // The document may have changed since `styles` were computed.
-                        let style = styles.style_if_computed(&node)?;
+                        let style = match styles.style_if_computed(&node) {
+                            Some(style) => style,
+                            None => hidden
+                                .get_or_insert_with(|| styles.fork())
+                                .computed_style_for_node(&node)?,
+                        };
                         Some(node_details(page, layout, style, &node))
                     })
                     .collect::<Vec<_>>();
@@ -255,4 +261,33 @@ fn color_hex(color: crate::engine::css::Color) -> String {
         "#{:02x}{:02x}{:02x}{:02x}",
         color.red, color.green, color.blue, color.alpha
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_element_in_a_closed_menu_is_described_without_styling_the_page() {
+        let mut page = Page::parse(
+            "<nav style='display:none;color:red'><button id=inside>x</button></nav>",
+            "https://example.test/",
+        );
+        page.refresh_resources_for_viewport(800.0, 600.0);
+        let styled = page
+            .cached_style_for_viewport(800.0, 600.0)
+            .unwrap()
+            .styles
+            .len();
+        let found = collect(
+            &page,
+            &LayoutOutput::default(),
+            &["#inside".into()],
+            800.0,
+            600.0,
+        );
+        assert_eq!(found.selectors[0].matches.len(), 1);
+        let after = page.cached_style_for_viewport(800.0, 600.0).unwrap();
+        assert_eq!(after.styles.len(), styled);
+    }
 }

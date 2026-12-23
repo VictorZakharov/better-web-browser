@@ -269,11 +269,11 @@ impl StyleSet {
         }
     }
 
-    /// Elements whose styles were stored since the last call, or `None` when that is unknown
-    /// (too many changes) or incomplete (styles below non-rendered elements are deferred).
+    /// Elements whose styles were stored since the last call, or `None` after too many changes.
+    /// Styles deferred below a non-rendered element are logged once they are computed.
     pub(crate) fn take_style_log(&mut self) -> Option<Vec<NodeId>> {
         let log = std::mem::take(&mut self.style_log);
-        (!log.overflowed && !self.defer_nonrendered_descendants).then_some(log.nodes)
+        (!log.overflowed).then_some(log.nodes)
     }
 
     /// Script-visible computed styles must not reveal history.
