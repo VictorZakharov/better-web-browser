@@ -34,11 +34,13 @@
         const arity = webGlArities[name];
         if (arity === undefined) throw new Error('Missing WebGL IDL signature: ' + name);
         const argumentPlan = webGlArgumentPlan(name, arity);
+        // Games make thousands of these calls in a frame: classify the name once.
+        const replies = /^(create|get|is)/.test(name) || webGlResultMethods.has(name);
         const method = function(...args) {
-            webGlState(this);
+            const state = webGlState(this);
             if (args.length < arity) throw new TypeError(name + ' requires at least ' + arity + ' arguments');
             const valid=webGlConvertArguments(argumentPlan, args);
-            if (webGlState(this).lost) {
+            if (state.lost) {
                 // KHR_parallel_shader_compile requires true after loss so a
                 // retained extension's polling loop cannot wait forever.
                 if ((name === 'getProgramParameter' || name === 'getShaderParameter') && args[1] === 0x91b1)
@@ -52,7 +54,7 @@
             }
             if (!valid) {webGlError(this,0x0501);return undefined;}
             const result = Reflect.apply(implementation, this, args);
-            return /^(create|get|is)/.test(name) || webGlResultMethods.has(name) ? result : undefined;
+            return replies ? result : undefined;
         };
         Object.defineProperties(method, {name:{value:name}, length:{value:arity}});
         Object.defineProperty(webGlPrototype, name, {enumerable:true, configurable:true, writable:true, value:method});
