@@ -4,7 +4,7 @@
 //! surfaces. Direct3D 12 cannot own a keyed mutex, so a frame crosses once
 //! through an NT-handle texture and a shared fence, then one GPU copy.
 //! <https://learn.microsoft.com/windows/win32/direct3d12/shared-heaps>
-use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4,
 };
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, PCWSTR};
 
 struct SharedHandle(HANDLE);
@@ -26,14 +27,89 @@ fn message(context: &str) -> impl Fn(windows::core::Error) -> String + '_ {
     move |error| format!("{context}: {error}")
 }
 
+/// A driver that takes longer is not going to finish.
+const FINISH_TIMEOUT_MS: u32 = 2_000;
+
+/// A fence that both devices can wait for and only one of them signals.
+///
+/// A signal may lower a fence. If both devices signalled the same one, a late signal could undo
+/// a later one, and whoever waits for that value would wait until the driver is reset.
+pub(super) struct Timeline {
+    pub(super) fence12: ID3D12Fence,
+    pub(super) fence11: ID3D11Fence,
+    /// The last value the signalling device was given.
+    pub(super) value: u64,
+}
+
+impl Timeline {
+    fn new(device12: &ID3D12Device, device11: &ID3D11Device5) -> Result<Self, String> {
+        // SAFETY: both devices are live, the out-pointer refers to a live local, and the
+        // handle is closed after Direct3D 11 has taken its own reference to the fence.
+        unsafe {
+            let fence12: ID3D12Fence = device12
+                .CreateFence(0, D3D12_FENCE_FLAG_SHARED)
+                .map_err(message("create the shared fence"))?;
+            let handle = SharedHandle(
+                device12
+                    .CreateSharedHandle(&fence12, None, GENERIC_ALL.0, PCWSTR::null())
+                    .map_err(message("share the fence"))?,
+            );
+            let mut fence11 = None;
+            device11
+                .OpenSharedFence(handle.0, &mut fence11)
+                .map_err(message("open the shared fence"))?;
+            Ok(Self {
+                fence12,
+                fence11: fence11.ok_or("Direct3D 11 returned no fence")?,
+                value: 0,
+            })
+        }
+    }
+
+    pub(super) fn reached(&self) -> u64 {
+        // SAFETY: querying a live fence has no preconditions.
+        unsafe { self.fence12.GetCompletedValue() }
+    }
+
+    /// Blocks until the work up to `value` is done; false if it does not finish.
+    pub(super) fn finish(&self, value: u64) -> bool {
+        if self.reached() >= value {
+            return true;
+        }
+        // SAFETY: the fence is live, and the event outlives the wait for it. After a timeout
+        // the event is leaked, because the fence may still signal it.
+        unsafe {
+            let Ok(event) = CreateEventW(None, true, false, None) else {
+                return false;
+            };
+            let armed = self.fence12.SetEventOnCompletion(value, event).is_ok();
+            let done = armed && WaitForSingleObject(event, FINISH_TIMEOUT_MS) == WAIT_OBJECT_0;
+            if done || !armed {
+                let _ = CloseHandle(event);
+            }
+            done
+        }
+    }
+}
+
 /// One Direct3D 11 device paired with one Direct3D 12 device by adapter.
 pub(super) struct Bridge {
     pub(super) device: ID3D11Device5,
     pub(super) context: ID3D11DeviceContext4,
-    pub(super) fence12: ID3D12Fence,
-    pub(super) fence11: ID3D11Fence,
+    /// Frames that Direct3D 12 has rendered.
+    pub(super) rendered: Timeline,
+    /// Copies that Direct3D 11 has made of them.
+    pub(super) copied: Timeline,
     pub(super) adapter_low: u32,
     pub(super) adapter_high: i32,
+}
+
+impl Drop for Bridge {
+    /// Releasing the Direct3D 11 device abandons the copies it has queued, and the fence would
+    /// never reach their values. Whoever waits for this fence would then wait forever.
+    fn drop(&mut self) {
+        self.copied.finish(self.copied.value);
+    }
 }
 
 pub(super) struct SharedTexture {
@@ -74,23 +150,11 @@ impl Bridge {
                 .ok_or("Direct3D 11 returned no context")?
                 .cast()
                 .map_err(message("Direct3D 11.4 context"))?;
-            let fence12: ID3D12Fence = device12
-                .CreateFence(0, D3D12_FENCE_FLAG_SHARED)
-                .map_err(message("create the shared fence"))?;
-            let handle = SharedHandle(
-                device12
-                    .CreateSharedHandle(&fence12, None, GENERIC_ALL.0, PCWSTR::null())
-                    .map_err(message("share the fence"))?,
-            );
-            let mut fence11 = None;
-            device
-                .OpenSharedFence(handle.0, &mut fence11)
-                .map_err(message("open the shared fence"))?;
             Ok(Self {
+                rendered: Timeline::new(device12, &device)?,
+                copied: Timeline::new(device12, &device)?,
                 device,
                 context,
-                fence12,
-                fence11: fence11.ok_or("Direct3D 11 returned no fence")?,
                 adapter_low: luid.LowPart,
                 adapter_high: luid.HighPart,
             })

@@ -154,3 +154,30 @@ fn destroying_the_current_texture_keeps_the_canvas_usable() {
     assert_eq!(gpu.host.snapshot(CANVAS), None);
     assert_eq!(gpu.host.frame(CANVAS).frame, None);
 }
+
+/// A frame that never reports its completion makes every later one wait for the whole pacing
+/// timeout. Hardware drivers did that after a resize, which this software adapter does not show.
+#[test]
+fn resizing_with_frames_in_flight_keeps_the_next_frames_flowing() {
+    let mut gpu = Gpu::new();
+    let mut paced = Duration::ZERO;
+    for index in 0..60 {
+        configure(
+            &mut gpu,
+            json!({"height": 256 + 256 * (index / 2 % 2), "width": 1024}),
+        );
+        let texture = current(&mut gpu);
+        clear(&mut gpu, texture, [1.0; 4]);
+        present(&mut gpu);
+        let started = Instant::now();
+        gpu.host.pace(CANVAS);
+        paced = paced.max(started.elapsed());
+        if index % 7 == 6 {
+            gpu.send(json!({"op": "unconfigureCanvas", "canvas": CANVAS}));
+        }
+    }
+    // A canvas that fell back to CPU snapshots never has one again.
+    frame(&gpu, |export| !export.pending && export.frame.is_some());
+    assert!(paced < Duration::from_millis(200), "{paced:?}");
+    gpu.assert_clean();
+}

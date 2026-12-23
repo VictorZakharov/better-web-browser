@@ -1,12 +1,12 @@
-//! Keyed-mutex presentation slots fed by a shared Direct3D 12 texture.
+//! Keyed-mutex presentation slots fed by shared Direct3D 12 textures.
 use super::canvas::Canvas;
 use super::convert;
 use super::frames::Export;
-use super::interop::{Bridge, SharedTexture};
+use super::interop::Bridge;
+use super::shared::{Shared, shared_bytes};
+use crate::ledger;
 use crate::owner::device::Device;
 use breeze_platform::gpu_frame::{GpuFrame, SlotCharge, next_surface_id, try_acquire};
-use std::sync::Arc;
-use wgpu_core::resource::{Texture, TextureView};
 use wgpu_types as wgt;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
@@ -16,6 +16,8 @@ use windows::core::Interface;
 
 /// One shown, one possibly held by the compositor, one being written.
 const SLOTS: usize = 3;
+/// Frames on their way to a slot. The page may queue about as many, so the owner rarely waits.
+const MAX_SHARED: usize = 3;
 
 pub(super) enum Submitted {
     Fence(ID3D12Fence, u64),
@@ -28,25 +30,25 @@ struct Slot {
     handle: u64,
     id: u64,
     key: u64,
-    /// Fence value after which this slot's newest copy is complete.
+    /// Copy number after which this slot's newest copy is complete.
     writing: Option<u64>,
-    sequence: u64,
+    /// Number of the frame in this slot.
+    frame: u64,
 }
 
 pub(super) struct Exporter {
+    /// Dropped first: it waits for the copies that use the textures below.
     bridge: Bridge,
-    shared: SharedTexture,
-    texture: Arc<Texture>,
-    view: Arc<TextureView>,
+    shared: Vec<Shared>,
     slots: Vec<Slot>,
     _charge: SlotCharge,
     width: u32,
     height: u32,
-    fence_value: u64,
     latest: Option<usize>,
-    sequence: u64,
-    /// The shared image is newer than every slot because none was free.
-    waiting: bool,
+    /// The newest frame that reached a slot. Older ones are not shown any more.
+    copied_frame: u64,
+    /// The last copy whose completion somebody waits for.
+    announced: u64,
 }
 
 fn text(error: windows::core::Error) -> String {
@@ -54,7 +56,14 @@ fn text(error: windows::core::Error) -> String {
 }
 
 impl Exporter {
-    fn new(device: &Device, width: u32, height: u32) -> Result<Self, String> {
+    /// `bridge` comes from the exporter of an earlier size. The page notices a resize as one
+    /// slow frame if the presentation device is created again.
+    fn new(
+        device: &Device,
+        bridge: Option<Bridge>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
         let probe = GpuFrame {
             surface: 1,
             handle: 1,
@@ -69,64 +78,36 @@ impl Exporter {
         }
         let charge = SlotCharge::reserve(width as usize * height as usize * 4 * SLOTS)
             .ok_or("GPU frame slots exceed the renderer budget")?;
-        let bridge = Bridge::new(&device.raw_device)?;
-        let shared = bridge.texture(&device.raw_device, width, height)?;
-        let size = wgt::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+        let bridge = match bridge {
+            Some(bridge) => bridge,
+            None => Bridge::new(&device.raw_device)?,
         };
-        let format = wgt::TextureFormat::Bgra8Unorm;
-        // SAFETY: the shared texture was just created on this device in
-        // `COMMON` state, with these dimensions and render-target support.
-        let (texture, error) = unsafe {
-            let hal = wgpu_hal::dx12::Device::texture_from_raw(
-                shared.native12.clone(),
-                format,
-                wgt::TextureDimension::D2,
-                size,
-                1,
-                1,
-                None,
-            );
-            device.native.create_texture_from_hal(
-                Box::new(hal),
-                &wgt::TextureDescriptor {
-                    label: None,
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgt::TextureDimension::D2,
-                    format,
-                    usage: wgt::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: Vec::new(),
-                    texture_binding_view_dimension: None,
-                },
-                wgt::TextureUses::PRESENT,
-                true,
-            )
-        };
-        if let Some(error) = error {
-            return Err(error.to_string());
-        }
-        let view = texture.create_view(&Default::default());
         let slots = (0..SLOTS)
             .map(|_| slot(&bridge, width, height))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            bridge,
-            shared,
-            texture,
-            view,
+            shared: Vec::new(),
             slots,
             _charge: charge,
             width,
             height,
-            fence_value: 0,
             latest: None,
-            sequence: 0,
-            waiting: false,
+            copied_frame: bridge.rendered.value,
+            announced: bridge.copied.value,
+            bridge,
         })
+    }
+
+    /// Frees the textures of this size and returns the devices for the next one.
+    ///
+    /// A copy may still be reading them. Freeing a texture that Direct3D 12 shared with
+    /// Direct3D 11 during such a copy faulted on the GPU, and the driver reset stopped every
+    /// program on the machine for seconds.
+    fn retire(self) -> Result<Bridge, String> {
+        if !self.bridge.copied.finish(self.bridge.copied.value) {
+            return Err("the presentation device stopped responding".into());
+        }
+        Ok(self.bridge)
     }
 
     fn frame(&self) -> Option<GpuFrame> {
@@ -142,9 +123,58 @@ impl Exporter {
         })
     }
 
-    /// Copy the shared image into a free slot, ordered entirely on the GPU.
-    /// Returns false when the compositor still holds every other slot.
-    fn copy_to_slot(&mut self) -> Result<bool, String> {
+    /// Chooses the texture for the next frame: one that Direct3D 11 is not reading and that
+    /// holds no frame still to be shown.
+    fn next_shared(&mut self, device: &Device) -> Result<usize, String> {
+        let reached = self.bridge.copied.reached();
+        if let Some(free) = self
+            .shared
+            .iter()
+            .position(|shared| shared.busy <= reached && shared.frame <= self.copied_frame)
+        {
+            return Ok(free);
+        }
+        if self.shared.is_empty()
+            || (self.shared.len() < MAX_SHARED
+                && ledger::admits(shared_bytes(self.width, self.height)))
+        {
+            let shared = Shared::new(device, &self.bridge, self.width, self.height)?;
+            self.shared.push(shared);
+            return Ok(self.shared.len() - 1);
+        }
+        // Let the oldest frame finish and be copied. Replacing it at once could leave a busy
+        // GPU without any frame that ever completes.
+        let oldest = (0..self.shared.len())
+            .min_by_key(|&index| self.shared[index].frame)
+            .ok_or("no shared texture")?;
+        let finished = self.bridge.rendered.finish(self.shared[oldest].frame);
+        self.copy_to_slot()?;
+        if !finished || !self.bridge.copied.finish(self.shared[oldest].busy) {
+            return Err("the presentation device stopped responding".into());
+        }
+        Ok(oldest)
+    }
+
+    /// Whether a frame has not been copied to a slot yet.
+    fn waiting(&self) -> bool {
+        self.bridge.rendered.value > self.copied_frame
+    }
+
+    /// Starts copying the newest rendered frame, unless the compositor holds every other slot.
+    ///
+    /// The frame is complete before Direct3D 11 hears of it. If one device's queue waited for
+    /// the other on the GPU, a driver could block for seconds while it allocates the textures
+    /// of a new size, and then reset the presentation device.
+    fn copy_to_slot(&mut self) -> Result<(), String> {
+        let rendered = self.bridge.rendered.reached();
+        let Some(newest) = self
+            .shared
+            .iter_mut()
+            .filter(|shared| shared.frame > self.copied_frame && shared.frame <= rendered)
+            .max_by_key(|shared| shared.frame)
+        else {
+            return Ok(());
+        };
         for index in 0..self.slots.len() {
             if self.latest == Some(index) || self.slots[index].writing.is_some() {
                 continue;
@@ -155,43 +185,32 @@ impl Exporter {
             {
                 continue;
             }
-            let rendered = self.fence_value;
-            let copied = rendered + 1;
-            // SAFETY: both textures belong to this device, and the shared fence
-            // orders the copy after the Direct3D 12 conversion pass.
+            let copied = &mut self.bridge.copied;
+            let context = &self.bridge.context;
+            // SAFETY: both textures belong to this device, and Direct3D 12 has finished
+            // writing to the shared one.
             let result = unsafe {
-                self.bridge
-                    .context
-                    .Wait(&self.bridge.fence11, rendered)
-                    .map_err(text)
-                    .and_then(|()| {
-                        self.bridge
-                            .context
-                            .CopyResource(&slot.texture, &self.shared.native11);
-                        self.bridge
-                            .context
-                            .Signal(&self.bridge.fence11, copied)
-                            .map_err(text)
-                    })
-                    .map(|()| self.bridge.context.Flush())
+                context.CopyResource(&slot.texture, &newest.native.native11);
+                context.Signal(&copied.fence11, copied.value + 1)
             };
             if let Err(error) = result {
                 let _ = unsafe { slot.mutex.ReleaseSync(0) };
-                return Err(error);
+                return Err(text(error));
             }
-            self.fence_value = copied;
-            self.sequence += 1;
-            slot.writing = Some(copied);
-            slot.sequence = self.sequence;
-            return Ok(true);
+            unsafe { context.Flush() };
+            copied.value += 1;
+            newest.busy = copied.value;
+            self.copied_frame = newest.frame;
+            slot.writing = Some(copied.value);
+            slot.frame = newest.frame;
+            break;
         }
-        Ok(false)
+        Ok(())
     }
 
     fn complete(&mut self) -> Result<(), String> {
-        // SAFETY: querying a live fence has no preconditions.
-        let reached = unsafe { self.bridge.fence12.GetCompletedValue() };
-        if reached == u64::MAX {
+        let reached = self.bridge.copied.reached();
+        if reached == u64::MAX || self.bridge.rendered.reached() == u64::MAX {
             return Err("the presentation device was removed".into());
         }
         for index in 0..self.slots.len() {
@@ -203,10 +222,10 @@ impl Exporter {
             slot.key = slot.key.checked_add(1).ok_or("GPU frame key exhausted")?;
             // The key becomes visible only after every byte of the copy exists.
             unsafe { slot.mutex.ReleaseSync(slot.key) }.map_err(text)?;
-            let sequence = slot.sequence;
+            let frame = slot.frame;
             if self
                 .latest
-                .is_none_or(|latest| self.slots[latest].sequence < sequence)
+                .is_none_or(|latest| self.slots[latest].frame < frame)
             {
                 self.latest = Some(index);
             }
@@ -250,7 +269,7 @@ fn slot(bridge: &Bridge, width: u32, height: u32) -> Result<Slot, String> {
             id: next_surface_id()?,
             key: 0,
             writing: None,
-            sequence: 0,
+            frame: 0,
         })
     }
 }
@@ -281,48 +300,36 @@ impl Canvas {
         if self
             .exporter
             .as_ref()
-            .is_some_and(|exporter| (exporter.width, exporter.height) != extent)
+            .is_none_or(|exporter| (exporter.width, exporter.height) != extent)
         {
             // Release the old charge first; both sizes may not fit together.
-            self.exporter = None;
-        }
-        if self.exporter.is_none() {
-            self.exporter = Some(Exporter::new(&device, extent.0, extent.1)?);
+            let bridge = match self.exporter.take() {
+                Some(exporter) => Some(exporter.retire()?),
+                None => None,
+            };
+            self.exporter = Some(Exporter::new(&device, bridge, extent.0, extent.1)?);
         }
         let conversion = self.conversion(wgt::TextureFormat::Bgra8Unorm);
         let exporter = self.exporter.as_mut().unwrap();
         exporter.complete()?;
         let buffer = self.buffer.as_ref().ok_or("no drawing buffer")?;
-        // The previous Direct3D 11 copy must finish reading the shared image.
-        // SAFETY: the value was already submitted for signalling, so this
-        // queue wait always ends.
-        unsafe {
-            device
-                .raw_queue
-                .Wait(&exporter.bridge.fence12, exporter.fence_value)
-        }
-        .map_err(text)?;
+        let next = exporter.next_shared(&device)?;
+        let shared = &mut exporter.shared[next];
         device.privately(|| {
             let encoder = device.native.create_command_encoder(&Default::default());
             device
                 .converter
-                .draw(&device, &encoder, &buffer.view, &exporter.view, conversion);
+                .draw(&device, &encoder, &buffer.view, &shared.view, conversion);
             convert::hand_over(&encoder, &buffer.private);
-            convert::hand_over(&encoder, &exporter.texture);
+            convert::hand_over(&encoder, &shared.texture);
             device.queue.submit(&[encoder.finish(&Default::default())]);
         })?;
-        exporter.fence_value += 1;
-        unsafe {
-            device
-                .raw_queue
-                .Signal(&exporter.bridge.fence12, exporter.fence_value)
-        }
-        .map_err(text)?;
-        exporter.waiting = !exporter.copy_to_slot()?;
-        Ok(Submitted::Fence(
-            exporter.bridge.fence12.clone(),
-            exporter.fence_value,
-        ))
+        let rendered = &mut exporter.bridge.rendered;
+        rendered.value += 1;
+        // SAFETY: the queue and the fence belong to the same live device.
+        unsafe { device.raw_queue.Signal(&rendered.fence12, rendered.value) }.map_err(text)?;
+        shared.frame = rendered.value;
+        Ok(Submitted::Fence(rendered.fence12.clone(), rendered.value))
     }
 
     /// Retire completed copies and report what the compositor may show.
@@ -334,20 +341,26 @@ impl Canvas {
                 ..Export::default()
             };
         };
-        let progress = exporter.complete().and_then(|()| {
-            if exporter.waiting {
-                exporter.waiting = !exporter.copy_to_slot()?;
-            }
-            Ok(())
-        });
+        let progress = exporter.complete().and_then(|()| exporter.copy_to_slot());
         if progress.is_err() {
             self.fail_export();
             return Export::default();
         }
         Export {
             frame: exporter.frame(),
-            pending: exporter.waiting || exporter.slots.iter().any(|slot| slot.writing.is_some()),
+            pending: exporter.waiting() || exporter.slots.iter().any(|slot| slot.writing.is_some()),
             supported,
         }
+    }
+
+    /// A copy that was started since the last call, which `poll_export` can retire once the
+    /// fence reaches the value.
+    pub(super) fn started_copy(&mut self) -> Option<(ID3D12Fence, u64)> {
+        let exporter = self.exporter.as_mut()?;
+        let copied = &exporter.bridge.copied;
+        (copied.value > exporter.announced).then(|| {
+            exporter.announced = copied.value;
+            (copied.fence12.clone(), copied.value)
+        })
     }
 }
