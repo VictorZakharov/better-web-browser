@@ -20,28 +20,6 @@ impl StyleSet {
         self.remembered.borrow_mut().finish_traversal();
     }
 
-    /// Continues in another media environment, such as a resized window. The styles that the
-    /// change leaves alone are found again instead of computed.
-    pub(crate) fn change_environment(
-        &mut self,
-        document: &NodeRef,
-        document_base_url: &str,
-        external_stylesheets: &[StylesheetSource],
-        environment: MediaEnvironment,
-    ) {
-        self.compiled = sheets::collect(
-            document,
-            document_base_url,
-            external_stylesheets,
-            environment,
-        );
-        self.document_base_url = document_base_url.to_string();
-        self.viewport_width = environment.viewport_width;
-        self.viewport_height = environment.viewport_height;
-        self.resolution_dppx = environment.resolution_dppx;
-        self.clear_computed_styles();
-    }
-
     /// `node`'s style, computed with its uncached composed ancestors when needed. Pseudo-element
     /// styles are computed by the query that asks for one.
     pub(crate) fn computed_style_for_node(&mut self, node: &NodeRef) -> Option<&ComputedStyle> {
@@ -185,6 +163,10 @@ impl StyleSet {
                 self.discard_effect_styles(root);
             }
         }
+        self.recheck_cached_elements(elements);
+    }
+
+    pub(super) fn recheck_cached_elements(&mut self, mut elements: Vec<NodeRef>) {
         // Ancestors first: a changed element drops its descendants, and one below a dropped
         // element is no longer cached.
         elements.sort_by_cached_key(|node| {
@@ -208,7 +190,10 @@ impl StyleSet {
             // The rules of its pseudo-elements may still match differently.
             self.remove_generated_pseudos(&HashSet::from([id]));
         } else {
+            // Its descendants only inherit something else; the same rules match them.
+            let candidates = std::mem::take(&mut self.animation_candidates);
             self.discard_effect_styles(element);
+            self.animation_candidates = candidates;
         }
     }
 

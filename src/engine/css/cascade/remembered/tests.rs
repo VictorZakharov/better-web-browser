@@ -189,13 +189,16 @@ fn script_queries_keep_styles_across_a_resize() {
     let nodes = dom.elements_named("p").collect::<Vec<_>>();
     for width in [800.0, 1000.0, 400.0] {
         styles.change_environment(&dom.document, "", &[], environment(width));
-        let before = styles.remembered.borrow().reused;
+        let kept = nodes
+            .iter()
+            .filter(|node| styles.style_if_computed(node).is_some())
+            .count();
         let fresh = StyleSet::from_sources_for_viewport(&dom, "", &[], width, 600.0);
         for node in &nodes {
             assert_eq!(styles.computed_style_for_node(node), Some(fresh.get(node)));
         }
         if width == 1000.0 {
-            assert!(styles.remembered.borrow().reused - before >= 5);
+            assert!(kept >= 5, "{kept}");
         }
     }
 }

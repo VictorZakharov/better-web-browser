@@ -5,6 +5,8 @@ use crate::engine::css::media::MediaEnvironment;
 
 impl HostState {
     pub(super) fn change_media_environment(&mut self, environment: MediaEnvironment) {
+        // The outgoing rules decide what earlier DOM changes reached.
+        self.apply_script_style_changes();
         self.media_environment = environment;
         self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
         let sets = [&mut self.computed_styles, &mut self.offset_parent_styles];

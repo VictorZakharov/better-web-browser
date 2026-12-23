@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::dom::node::NodeSet;
 use crate::engine::invalidation::RenderInvalidation;
+mod environment;
 mod rule_diff;
 #[cfg(test)]
 mod tests;
