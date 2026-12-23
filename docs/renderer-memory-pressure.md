@@ -1,14 +1,25 @@
 # Renderer memory pressure and engine boundaries
 
 The renderer remains inside a broker-enforced Windows Job limit: 1 GiB by
-default, or 3 GiB when the user selects the opt-in 3D budget in Options and
+default, or 6 GiB when the user selects the opt-in 3D budget in Options and
 restarts the browser. The selection is persisted in the browser profile and
 passed to the Job and child from the same typed launch policy; page code cannot
 change it. Each renderer has its own limit, not a shared browser-wide allowance.
 The graphics profile previously allowed 2 GiB. High-quality fullscreen captures
 reached 2,092,449,792 bytes of private commit and still refused render-target
-storage after driver cleanup. The 3 GiB process limit allows that transient
-overlap; the independent 1280 MiB GPU storage ledger remains unchanged.
+storage after driver cleanup, so it became 3 GiB. WebGPU moved native devices and
+their video memory into the same process: a game with 50 workers, 6,900 GPU
+buffers and 430 MiB of textures held 3.8 GiB in its first town, 1.4 GiB of it on
+the GPU. The limit is therefore 6 GiB. WebGL's storage ledger, which
+counts two copies, is 2560 MiB, and WebGPU's is 2 GiB. The default stays 1 GiB with 512 MiB
+for either API.
+
+Two measures keep long-lived worker pools small. The allocator commits a page
+only as far as it is used, because every thread keeps pages for each size class.
+A worker without a task or a due timer for one second tells V8 once that memory
+is needed, which collects its garbage and drops finished compile jobs that would
+otherwise wait for the next script entry.
+
 V8's individual heap limits cannot describe that process-wide budget: dedicated
 workers, native image/Canvas resources, ANGLE, shader compilation and IPC storage
 all consume the same process. This policy is an embedder signal to V8, not a

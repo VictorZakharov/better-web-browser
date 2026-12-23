@@ -2,19 +2,22 @@
 //! outside the rectangle still participate as transparent source in destructive
 //! Porter-Duff modes; they are never silently omitted from composition.
 use super::*;
-use std::borrow::Cow;
 
 #[cfg(test)]
 fn render_region(args: &[JsValue], source: &shadow::Layer) -> Option<Vec<u8>> {
-    let destination = args.get(1)?.as_bytes()?;
-    render_region_destination(args, source, Cow::Borrowed(destination))
+    let mut output = args.get(1)?.as_bytes()?.to_vec();
+    render_region_in(args, source, &mut output, true)?;
+    Some(output)
 }
 
-pub(in crate::engine::script::canvas_host) fn render_region_destination(
+/// Changes nothing when it returns `None`. Without `everywhere`, an operator that keeps the
+/// backdrop under transparent source looks only at the pixels that the shape or shadow reaches.
+pub(in crate::engine::script::canvas_host) fn render_region_in(
     args: &[JsValue],
     source: &shadow::Layer,
-    destination: Cow<'_, [u8]>,
-) -> Option<Vec<u8>> {
+    destination: &mut [u8],
+    everywhere: bool,
+) -> Option<()> {
     let JsValue::String(operator) = args.get(3)? else {
         return None;
     };
@@ -52,10 +55,12 @@ pub(in crate::engine::script::canvas_host) fn render_region_destination(
         [offset_x, offset_y],
         color,
     )?;
-    let mut output = destination.into_owned();
-    sparse::composite(&mut output, width, height, &shadow, operator, clip, opaque)?;
-    sparse::composite(&mut output, width, height, source, operator, clip, opaque)?;
-    Some(output)
+    let everywhere = everywhere || !operator.transparent_preserves_backdrop();
+    for layer in [&shadow, source] {
+        let size = [width, height];
+        sparse::composite_in(destination, size, layer, operator, clip, opaque, everywhere)?;
+    }
+    Some(())
 }
 
 #[cfg(test)]

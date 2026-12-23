@@ -58,7 +58,7 @@ impl Page {
     /// The document base URL. Finding `<base>` walks the document, and stylesheet checks ask
     /// once per sheet, so the result is kept until the DOM or the source URL changes.
     pub(crate) fn document_base_url(&self) -> String {
-        let version = self.dom.mutation_version();
+        let version = self.dom.resource_version();
         if let Some((cached, source, base)) = &*self.document_base.borrow()
             && *cached == version
             && *source == self.source_url
@@ -81,7 +81,7 @@ impl Page {
 
     pub(crate) fn discover_stylesheet_dependencies(&mut self) {
         let key = (
-            self.dom.mutation_version(),
+            self.dom.resource_version(),
             self.stylesheet_sources.len(),
             self.media_environment,
         );

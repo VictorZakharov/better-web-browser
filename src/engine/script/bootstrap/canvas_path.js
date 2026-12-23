@@ -46,6 +46,15 @@
         closeCanvasPath(path);
         moveCanvasPath(path, x, y);
     };
+    // Holds one arc on the way in and up to 512 of its points on the way back.
+    const canvasArcNumbers = new Float64Array(1024);
+    const canvasArcCount = (values, sweep, startAngle, rotation, transform) => {
+        for (let index = 0; index < 4; index++) canvasArcNumbers[index] = values[index];
+        canvasArcNumbers[4] = startAngle; canvasArcNumbers[5] = sweep; canvasArcNumbers[6] = rotation;
+        for (let index = 0; index < 6; index++)
+            canvasArcNumbers[7+index] = transform ? transform[index] : index === 0 || index === 3 ? 1 : 0;
+        return canvasCurveHost('canvasArcPointsDirect', canvasArcNumbers);
+    };
     const ellipseCanvasPath = (path, x, y, radiusX, radiusY, rotation, startAngle, endAngle,
         counterclockwise = false, transform = null) => {
         [x, y, radiusX, radiusY, rotation, startAngle, endAngle] =
@@ -63,6 +72,18 @@
             if (counterclockwise && sweep !== 0) sweep -= tau;
         }
         startAngle %= tau; rotation %= tau;
+        const count = canvasArcCount([x, y, radiusX, radiusY], sweep, startAngle, rotation, transform);
+        if (count >= 0) {
+            const reopen = path.current !== null && path.subpaths[path.current].closed ? 1 : 0;
+            if (path.pointCount + count + reopen > MAX_CANVAS_PATH_POINTS)
+                throw new DOMException('Canvas path exceeds the geometry budget', 'NotSupportedError');
+            for (let index = 0; index < count; index++) {
+                const pointX = canvasArcNumbers[index*2], pointY = canvasArcNumbers[index*2+1];
+                if (index === 0 && path.current === null) moveCanvasPath(path, pointX, pointY);
+                else lineCanvasPath(path, pointX, pointY);
+            }
+            return;
+        }
         const native = canvasCurveHost('canvasCurvePoints', canvasCurveStringify({kind:'arc', arc:{
             center:[x,y], radii:[radiusX,radiusY], start:startAngle, sweep, rotation,
             transform:transform || [1,0,0,1,0,0]

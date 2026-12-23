@@ -1,4 +1,6 @@
 //! Pointer-free metadata for a bounded, producer-owned DXGI presentation surface.
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuFrame {
     pub surface: u64,
@@ -8,6 +10,51 @@ pub struct GpuFrame {
     pub height: u32,
     pub adapter_low: u32,
     pub adapter_high: i32,
+}
+
+/// Native bytes all presentation slots of one renderer may occupy. WebGL and
+/// WebGPU canvases draw from the same allowance.
+const MAX_SLOT_BYTES: usize = 64 * 1024 * 1024;
+static NEXT_SURFACE: AtomicU64 = AtomicU64::new(1);
+static SLOT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// The browser caches opened surfaces by this identity, so every producer in
+/// the process must allocate from one sequence.
+pub fn next_surface_id() -> Result<u64, String> {
+    NEXT_SURFACE
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| "GPU surface identity exhausted".into())
+}
+
+/// Presentation storage currently reserved by every canvas of this process.
+pub fn resident_slot_bytes() -> usize {
+    SLOT_BYTES.load(Ordering::Relaxed)
+}
+
+/// Reserved presentation storage, returned when dropped.
+pub struct SlotCharge(usize);
+
+impl SlotCharge {
+    pub fn reserve(bytes: usize) -> Option<Self> {
+        SLOT_BYTES
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                current
+                    .checked_add(bytes)
+                    .filter(|total| *total <= MAX_SLOT_BYTES)
+            })
+            .ok()
+            .map(|_| Self(bytes))
+    }
+
+    pub fn release(&mut self) {
+        SLOT_BYTES.fetch_sub(std::mem::take(&mut self.0), Ordering::Relaxed);
+    }
+}
+
+impl Drop for SlotCharge {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// A shared Canvas texture as named by a presented document.

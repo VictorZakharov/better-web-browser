@@ -2,6 +2,7 @@
 
 mod author;
 mod computed;
+mod cssom_cache;
 mod effect_cache;
 mod fallbacks;
 mod fork;
@@ -13,6 +14,7 @@ mod parts;
 mod presentational;
 mod pseudo;
 mod refresh;
+mod remembered;
 mod revert_origin;
 mod root_units;
 mod scope;
@@ -21,7 +23,7 @@ mod sheets;
 mod sources;
 mod svg_presentation;
 pub use fallbacks::InvalidationFallbacks;
-pub(crate) use sheets::AppendedChildDependencies;
+pub(crate) use sheets::{AppendedChildDependencies, RulesIdentity};
 pub use sources::StylesheetSource;
 #[cfg(test)]
 mod anonymous_text_tests;
@@ -71,6 +73,7 @@ pub struct StyleSet {
     generated_styles: NodeMap<NodeId, Arc<ComputedStyle>>,
     compiled: std::rc::Rc<sheets::CompiledRules>,
     ancestor_filters: std::cell::RefCell<super::selector_match::AncestorFilterCache>,
+    remembered: std::cell::RefCell<remembered::RememberedStyles>,
     // A shared inherited variable map is inspected by every descendant with var() rules.
     revert_layer_variables: std::cell::RefCell<InheritedLayerRevertCache>,
     revert_variables: std::cell::RefCell<InheritedLayerRevertCache>,
@@ -83,6 +86,10 @@ pub struct StyleSet {
     document_base_url: String,
     /// Rendering styles paint visited links; CSSOM styles treat every link as unvisited.
     visited_link_colors: bool,
+    /// Lazily styled nodes outside the document tree, whose changes no invalidation names.
+    detached_styles: Vec<NodeId>,
+    /// Whether each element visited by animation discovery matches a rule that can animate it.
+    animation_candidates: NodeMap<NodeId, bool>,
     viewport_width: f32,
     viewport_height: f32,
     resolution_dppx: f32,
@@ -241,6 +248,7 @@ impl StyleSet {
             generated_styles: NodeMap::default(),
             compiled,
             ancestor_filters: std::cell::RefCell::default(),
+            remembered: Default::default(),
             revert_layer_variables: std::cell::RefCell::default(),
             revert_variables: std::cell::RefCell::default(),
             revert_placeholder: Default::default(),
@@ -249,6 +257,8 @@ impl StyleSet {
             deferred_fullscreen_roots: HashSet::new(),
             document_base_url: document_base_url.to_string(),
             visited_link_colors: true,
+            detached_styles: Vec::new(),
+            animation_candidates: Default::default(),
             viewport_width: environment.viewport_width,
             viewport_height: environment.viewport_height,
             resolution_dppx: environment.resolution_dppx,
@@ -268,37 +278,6 @@ impl StyleSet {
     pub(crate) fn without_visited_link_colors(mut self) -> Self {
         self.visited_link_colors = false;
         self
-    }
-
-    pub(crate) fn clear_computed_styles(&mut self) {
-        self.has_results.clear();
-        self.styles.clear();
-        self.layout_generations.clear();
-        self.pseudo_styles.clear();
-        self.generated_styles.clear();
-    }
-
-    pub(crate) fn computed_style_for_node(&mut self, node: &NodeRef) -> Option<&ComputedStyle> {
-        if !self.styles.contains_key(&node_id(node)) {
-            let mut ancestors = std::iter::successors(Some(node.clone()), Node::composed_parent)
-                .collect::<Vec<_>>();
-            ancestors.reverse();
-            let mut parent_style = None;
-            for ancestor in ancestors {
-                let known = self.styles.get(&node_id(&ancestor)).cloned();
-                if known.is_none() {
-                    self.layout_generations.mark(&ancestor);
-                }
-                let style = known.unwrap_or_else(|| {
-                    Arc::new(self.compute_style(&ancestor, parent_style.as_deref()))
-                });
-                self.styles.insert(node_id(&ancestor), Arc::clone(&style));
-                self.style_log.record(node_id(&ancestor));
-                self.sync_generated_pseudos(&ancestor);
-                parent_style = Some(style);
-            }
-        }
-        self.styles.get(&node_id(node)).map(Arc::as_ref)
     }
 
     /// Every computed style, including generated pseudo-elements', in no particular order.

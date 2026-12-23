@@ -9,7 +9,7 @@ mod canvas_presentation;
 mod canvas_text_environment;
 pub(in crate::engine::script) mod clipboard;
 pub(super) mod compression_host;
-mod dom_queries;
+pub(super) mod dom_queries;
 pub(in crate::engine::script) mod file_picker;
 pub(in crate::engine::script) mod font_host;
 pub(in crate::engine::script) mod geolocation;
@@ -23,130 +23,20 @@ pub(in crate::engine::script) mod notification;
 pub(in crate::engine::script) mod permission;
 mod popover;
 mod protocol_handler;
+mod routes;
 pub(in crate::engine::script) mod sensor;
 pub(in crate::engine::script) mod speech;
 mod storage;
 mod task_scheduling;
 mod text_selection;
 mod user_capabilities;
+pub(super) use routes::Routes;
 pub(super) fn dispatch_host_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<JsValue> {
-    if let Some(value) = navigation::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::url_host::dispatch(operation, args)? {
-        return Ok(value);
-    }
-    if let Some(value) = task_scheduling::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = storage::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = broadcast_channel::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    super::mutation_host::enforce_tree_budget_for_operation(operation, state)?;
-    if let Some(value) = module_completion::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::network::network_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::network::websocket_host::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::network::database_host::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = user_capabilities::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = protocol_handler::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = popover::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = clipboard::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = file_picker::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = text_selection::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::wake_lock_host::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = permission::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = graph_audio::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = audio_decode::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::audio_codecs::dispatch(operation, args, &mut state.audio_codecs)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::video_codecs::dispatch(operation, args, &mut state.video_codecs)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::image_frames::dispatch(operation, args, &mut state.image_frames)? {
-        return Ok(value);
-    }
-    if let Some(value) = media_recorder::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::workers::worker_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = graphics::dispatch(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::attribute_host::attribute_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::dom_host::dom_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::shadow_host::shadow_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::cssom_host::cssom_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::style_host::style_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::viewport_host::viewport_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::mutation_host::mutation_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = super::text_encoding_host::text_encoding_host_call(
-        operation,
-        args,
-        &mut state.text_decoders,
-    )? {
-        return Ok(value);
-    }
-    if let Some(value) =
-        compression_host::dispatch(operation, args, &mut state.compression_streams)?
-    {
-        return Ok(value);
-    }
-    if let Some(value) = super::history_host::history_host_call(operation, args, state)? {
-        return Ok(value);
-    }
-    if let Some(value) = dom_queries::dispatch(operation, args, state)? {
+    if let Some(value) = routes::dispatch(operation, args, state)? {
         return Ok(value);
     }
 

@@ -14,11 +14,14 @@ function Get-TestImpactCatalog {
         'image-api' = @{ Target='lib'; Filter='engine::script::tests::webgl::'; Covers=@() }
         # Lib groups without Package test the browser library; workspace crates name theirs.
         'webgl-crate' = @{ Target='lib'; Package='breeze-webgl'; Filter=''; Covers=@() }
+        'webgpu-crate' = @{ Target='lib'; Package='breeze-webgpu'; Filter=''; Covers=@() }
+        'webgpu-lib' = @{ Target='lib'; Filter='webgpu'; Covers=@() }
         'webgl-lib' = @{ Target='lib'; Filter='webgl'; Covers=$images }
-        'script-lib' = @{ Target='lib'; Filter='engine::script::'; Covers=@('canvas-lib','webgl-lib')+$images }
+        'script-lib' = @{ Target='lib'; Filter='engine::script::'; Covers=@('canvas-lib','webgl-lib','webgpu-lib')+$images }
         'canvas-renderer' = @{ Target='renderer_process'; Filter='canvas'; Covers=@() }
         'webgl-renderer' = @{ Target='renderer_process'; Filter='webgl'; Covers=@() }
-        'renderer' = @{ Target='renderer_process'; Filter=''; Covers=@('canvas-renderer','webgl-renderer') }
+        'webgpu-renderer' = @{ Target='renderer_process'; Filter='webgpu'; Covers=@() }
+        'renderer' = @{ Target='renderer_process'; Filter=''; Covers=@('canvas-renderer','webgl-renderer','webgpu-renderer') }
         'live-runtime' = @{ Target='live_runtime'; Filter=''; Covers=@() }
         'selector' = @{ Target='selector'; Filter=''; Covers=@() }
         'full' = @{ Target='all'; Filter=''; Covers=@() }
@@ -54,6 +57,7 @@ function Get-TestImpactCatalog {
             'crates/platform/src/gpu_composition.rs','crates/platform/src/gpu_composition/*',
             'crates/webgl/src/gpu_frames.rs','crates/webgl/src/gpu_frames/*',
             'crates/webgl/src/context/gpu_surface*','crates/webgl/src/context/shared_copy.rs',
+            'crates/webgpu/src/presentation/*',
             'src/renderer_protocol/gpu.rs','src/renderer_protocol/gpu/*',
             'src/renderer_protocol/codec/payload/gpu.rs','src/renderer_process/child/connection/gpu.rs',
             'src/windows_app/gpu_composition.rs','src/windows_app/gpu_composition/*',
@@ -64,13 +68,18 @@ function Get-TestImpactCatalog {
             Groups=@('full'); Consumers=@() }
         # The foundation crate's limits and budgets reach every engine crate.
         @{ Id='platform'; Paths=@('crates/platform/*'); Groups=@('full'); Consumers=@() }
+        @{ Id='webgpu'; Paths=@('crates/webgpu/*'); Groups=@('webgpu-crate'); Consumers=@('webgpu-bindings') }
+        @{ Id='webgpu-bindings'; Paths=@('src/engine/script/webgpu_bootstrap.rs','src/engine/script/bootstrap/webgpu/*',
+            'src/engine/script/canvas_host/webgpu.rs',
+            'src/engine/script/tests/webgpu*','tests/renderer_process/webgpu.rs');
+            Groups=@('webgpu-lib','webgpu-renderer'); Consumers=@() }
         @{ Id='canvas'; Paths=@('src/engine/script/bootstrap/canvas*.js','src/engine/script/bootstrap/offscreen*.js',
             'src/engine/script/canvas_host.rs','src/engine/script/canvas_host/*',
             'src/engine/script/engine/bridge/canvas_inspect.rs',
             'src/engine/script/engine/runtime/*canvas*tests.rs','src/engine/script/tests/canvas*',
             'tests/canvas/*','benchmarks/ui/fixtures/canvas-label-atlas.html',
             'benchmarks/ui/fixtures/canvas-frame-publication.html');
-            Groups=@('canvas-lib','canvas-renderer'); Consumers=@('webgl-images') }
+            Groups=@('canvas-lib','canvas-renderer'); Consumers=@('webgl-images','webgpu-bindings') }
         @{ Id='webgl-images'; Paths=@('src/engine/script/bootstrap/webgl2_image*.js',
             'src/engine/script/bootstrap/webgl_video_sources.js',
             'src/engine/script/engine/runtime/webgl_image*tests.rs',

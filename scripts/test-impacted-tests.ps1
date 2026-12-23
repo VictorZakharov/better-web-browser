@@ -9,8 +9,9 @@ function Expect-Plan([string[]]$Paths,[string[]]$Groups,[bool]$Full=$false) {
     return $plan
 }
 $images=@('image-regions','image-rows','image-bindings','video-sources','owned-uploads','queued-uploads','float-images','image-api')
-$canvas=@('canvas-lib')+$images+@('canvas-renderer','webgl-renderer')
+$canvas=@('canvas-lib')+$images+@('webgpu-lib','canvas-renderer','webgl-renderer','webgpu-renderer')
 $uploads=$images+@('webgl-renderer')
+$webgpu=@('webgpu-crate','webgpu-lib','webgpu-renderer')
 $webgl=@('webgl-crate','webgl-lib','webgl-renderer')
 $script=@('script-lib','renderer','live-runtime')
 $full=@('full','selector')
@@ -37,7 +38,7 @@ foreach ($path in @('src/engine/rendering.rs','src/engine/rendering/tests.rs',
     $plan=Expect-Plan @($path) $full $true
     if ($plan.Unknown.Count -ne 0) {throw "Shared rendering-cadence ownership is missing: $path"}
 }
-foreach ($path in @('crates/webgl/src/gpu_frames/copy.rs','crates/platform/src/gpu_composition/frames.rs',
+foreach ($path in @('crates/webgl/src/gpu_frames/copy.rs','crates/webgpu/src/presentation/frames.rs','crates/platform/src/gpu_composition/frames.rs',
     'src/windows_app/gpu_composition/groups.rs','src/renderer_protocol/gpu/tests.rs',
     'benchmarks/ui/fixtures/canvas-gpu-composition.html','benchmarks/ui/fixtures/canvas-gpu-memory.html',
     'src/windows_app/gpu_composition/coverage/tests/benchmark.rs')) {
@@ -50,6 +51,8 @@ $null=Expect-Plan @('tests/canvas/text-shadow-regions.js') $canvas
 $null=Expect-Plan @('benchmarks/ui/fixtures/canvas-frame-publication.html') $canvas
 $null=Expect-Plan @('src/engine/script/bootstrap/webgl2_image_rows.js') $uploads
 $null=Expect-Plan @('crates/webgl/src/command_batch/uploads.rs') $webgl
+$null=Expect-Plan @('crates/webgpu/src/owner/device.rs','src/engine/script/bootstrap/webgpu/device.js') $webgpu
+$null=Expect-Plan @('src/engine/script/bootstrap/webgpu/device.js') @('webgpu-lib','webgpu-renderer')
 foreach ($path in @('crates/platform/src/limits.rs','crates/platform/Cargo.toml')) {
     $plan=Expect-Plan @($path) $full $true
     if ($plan.Unknown.Count -ne 0) {throw "Foundation crate ownership is missing: $path"}

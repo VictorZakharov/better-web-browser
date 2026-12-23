@@ -11,6 +11,17 @@ impl HostState {
         self.record_mutation_with_render(target, kind, requires_render);
     }
 
+    /// A text change of an element that had text and still has.
+    pub(in crate::engine::script) fn record_refilled_text(&mut self, target: Option<&NodeRef>) {
+        let kind = MutationKind::TextChildren;
+        let revision = self.css_animation_revision;
+        let kept = self.keeps_every_style(target, kind, true);
+        self.record_mutation(target, kind);
+        if kept {
+            self.css_animation_revision = revision;
+        }
+    }
+
     pub(in crate::engine::script) fn record_mutation_with_render(
         &mut self,
         target: Option<&NodeRef>,
@@ -26,7 +37,9 @@ impl HostState {
         }
         self.invalidate_style_rules_for_mutation(target, kind);
         if requires_render {
-            self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
+            if !self.keeps_every_style(target, kind, false) {
+                self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
+            }
             if let Some(target) = target
                 && kind == MutationKind::Attribute("style")
                 && self.inline_style_uses_target_scope()
@@ -35,13 +48,19 @@ impl HostState {
                     .record_selector_independent_style(&self.document, target);
                 self.pending_layout_invalidation
                     .record_selector_independent_style(&self.document, target);
+                self.record_script_style_change(Some(target), |changes, document| {
+                    changes.record_selector_independent_style(document, target);
+                });
             } else {
                 self.pending_invalidation
                     .record(&self.document, target, kind);
                 self.pending_layout_invalidation
                     .record(&self.document, target, kind);
+                self.record_script_style_mutation(target, kind);
             }
             self.timers.request_render();
+        } else if target.is_some() {
+            self.unrendered_mutation_count += 1;
         }
     }
 
@@ -61,9 +80,17 @@ impl HostState {
             self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
             self.pending_invalidation
                 .record_class_change(&self.document, target, tokens.clone());
-            self.pending_layout_invalidation
-                .record_class_change(&self.document, target, tokens);
+            self.pending_layout_invalidation.record_class_change(
+                &self.document,
+                target,
+                tokens.clone(),
+            );
+            self.record_script_style_change(Some(target), |changes, document| {
+                changes.record_class_change(document, target, tokens);
+            });
             self.timers.request_render();
+        } else {
+            self.unrendered_mutation_count += 1;
         }
     }
 
@@ -95,6 +122,7 @@ impl HostState {
             .record(&self.document, Some(target), kind);
         self.pending_layout_invalidation
             .record(&self.document, Some(target), kind);
+        self.record_script_style_mutation(Some(target), kind);
         if !self.is_connected(moved) {
             self.record_removed_subtree(moved);
         } else if self.mutation_requires_render(moved) {
@@ -103,6 +131,9 @@ impl HostState {
             self.pending_invalidation.extend(&self.document, moved);
             self.pending_layout_invalidation
                 .extend(&self.document, moved);
+            self.record_script_style_change(Some(moved), |changes, document| {
+                changes.extend(document, moved);
+            });
         }
         self.timers.request_render();
     }
@@ -111,6 +142,7 @@ impl HostState {
         self.pending_invalidation.record_removed_subtree(root);
         self.pending_layout_invalidation
             .record_removed_subtree(root);
+        self.record_script_style_change(None, |changes, _| changes.record_removed_subtree(root));
     }
 
     pub(in crate::engine::script) fn mutation_requires_render(&self, target: &NodeRef) -> bool {

@@ -20,7 +20,6 @@ fn arguments(shader: &str, kind: &str, packed: bool, alpha: u8) -> Vec<JsValue> 
             ("join", serde_json::json!("bevel")),
             ("dash", serde_json::json!([2.5, 1.25])),
             ("dash_offset", serde_json::json!(-0.5)),
-            ("antialias", serde_json::json!(true)),
         ] {
             shape[key] = value;
         }

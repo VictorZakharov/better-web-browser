@@ -1,11 +1,15 @@
 //! Browser-owned concurrent hardware admission, shared by Window and Worker.
 //! HTML permits a reduced count when the user agent limits concurrent workers.
-//! Do not expose more processors than our dedicated-worker admission supports.
+//! Pages size worker pools from it and start further workers for other jobs, so
+//! the admission limit is well above the largest advertised count.
 //! https://html.spec.whatwg.org/multipage/workers.html#navigator.hardwareconcurrency
 
 use std::sync::OnceLock;
 
-pub(crate) const MAX_DEDICATED_WORKERS: usize = 16;
+/// Bounds the threads and script heaps that one document can create.
+pub(crate) const MAX_DEDICATED_WORKERS: usize = 64;
+const MAX_ADVERTISED_PROCESSORS: usize = 16;
+const _: () = assert!(MAX_ADVERTISED_PROCESSORS * 4 <= MAX_DEDICATED_WORKERS);
 
 pub(in crate::engine::script) fn hardware_concurrency() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
@@ -15,7 +19,7 @@ pub(in crate::engine::script) fn hardware_concurrency() -> usize {
 }
 
 fn admitted_processors(available: Option<usize>) -> usize {
-    available.unwrap_or(1).clamp(1, MAX_DEDICATED_WORKERS)
+    available.unwrap_or(1).clamp(1, MAX_ADVERTISED_PROCESSORS)
 }
 
 #[cfg(test)]
@@ -29,13 +33,16 @@ mod tests {
     }
 
     #[test]
-    fn advertised_capacity_does_not_exceed_the_worker_admission_limit() {
+    fn advertised_capacity_is_bounded() {
         for available in 1..=256 {
             let count = admitted_processors(Some(available));
-            assert!(count >= 1 && count <= available && count <= MAX_DEDICATED_WORKERS);
-            assert_eq!(count, available.min(MAX_DEDICATED_WORKERS));
+            assert!(count >= 1 && count <= available && count <= MAX_ADVERTISED_PROCESSORS);
+            assert_eq!(count, available.min(MAX_ADVERTISED_PROCESSORS));
         }
-        assert_eq!(admitted_processors(Some(usize::MAX)), MAX_DEDICATED_WORKERS);
+        assert_eq!(
+            admitted_processors(Some(usize::MAX)),
+            MAX_ADVERTISED_PROCESSORS
+        );
     }
 
     #[test]

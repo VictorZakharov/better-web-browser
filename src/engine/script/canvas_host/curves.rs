@@ -51,6 +51,23 @@ pub(super) fn points(args: &[JsValue]) -> JsValue {
         })
 }
 
+/// Points of one elliptical arc, from numbers ordered as in [`ArcRequest`].
+pub(in crate::engine::script) fn arc_points(values: &[f64; 13]) -> Option<Vec<[f64; 2]>> {
+    let [x, y, rx, ry, start, sweep, rotation, a, b, c, d, e, f] = *values;
+    flatten_request(Request {
+        kind: "arc".into(),
+        points: Vec::new(),
+        arc: Some(ArcRequest {
+            center: [x, y],
+            radii: [rx, ry],
+            start,
+            sweep,
+            rotation,
+            transform: [a, b, c, d, e, f],
+        }),
+    })
+}
+
 fn bounded(value: f64) -> bool {
     value.is_finite() && value.abs() <= MAX_COORDINATE
 }

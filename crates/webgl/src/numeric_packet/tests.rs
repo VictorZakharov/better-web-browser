@@ -1,5 +1,16 @@
 //! Admission is independent of the GL driver; malformed tails execute nothing.
 use super::*;
+use crate::NumericCommand;
+
+fn decode(values: &[f64]) -> Option<Vec<(u32, Command)>> {
+    let packet = Packet::admit(values.to_vec())?;
+    let mut entries = Vec::new();
+    packet.run(&mut Command::default(), |id, command| {
+        entries.push((id, command.clone()));
+    });
+    assert_eq!(entries.len(), packet.len());
+    Some(entries)
+}
 
 fn record(op: &str, id: u32, integers: &[f64], floats: &[f64]) -> Vec<f64> {
     let code = operations().iter().position(|entry| entry == op).unwrap();
@@ -68,7 +79,8 @@ fn records_keep_order_context_names_and_full_precision_values() {
         entries.iter().map(|entry| entry.0).collect::<Vec<_>>(),
         [3, 9, 3]
     );
-    let mut commands = entries.into_iter().map(|entry| entry.1.into_command());
+    assert_eq!(Packet::admit(packet).unwrap().contexts(), [3, 9]);
+    let mut commands = entries.into_iter().map(|entry| entry.1);
     let first = commands.next().unwrap();
     assert_eq!(first.op, "clearColor");
     assert!(first.f[0].is_sign_negative() && first.f[1].is_nan());

@@ -1,7 +1,25 @@
+    // Parsing depends only on the attribute's text, and pages test the same few class strings
+    // every frame. Callers must not change the returned array.
+    // https://dom.spec.whatwg.org/#concept-ordered-set-parser
+    const MAX_PARSED_TOKEN_SETS = 1024;
+    const parsedTokenSets = new Map();
+    const parseTokenSet = value => {
+        let tokens = parsedTokenSets.get(value);
+        if (tokens) return tokens;
+        tokens = [...new Set(value.split(/[\t\n\f\r ]+/).filter(Boolean))];
+        if (value.length > 512) return tokens;
+        if (parsedTokenSets.size >= MAX_PARSED_TOKEN_SETS) parsedTokenSets.clear();
+        parsedTokenSets.set(value, tokens);
+        return tokens;
+    };
+    // The list behind each proxy, so its own methods do not pass through the traps again.
+    const tokenListTargets = new WeakMap();
+    const tokenListTarget = list => tokenListTargets.get(list) || list;
+
     class DOMTokenList {
         constructor(element, attribute) {
             this.element = element; this.attribute = attribute;
-            return new Proxy(this, {
+            const proxy = new Proxy(this, {
                 get(target, property, receiver) {
                     const index = collectionIndex(property);
                     if (index !== null && index < target.length) return target.item(index);
@@ -31,8 +49,13 @@
                     return !(index !== null && index < target.length) && Reflect.deleteProperty(target, property);
                 }
             });
+            tokenListTargets.set(proxy, this);
+            return proxy;
         }
-        _tokens() { return [...new Set((this.element.getAttribute(this.attribute) || '').split(/[\t\n\f\r ]+/).filter(Boolean))]; }
+        _tokens() {
+            const { element, attribute } = tokenListTarget(this);
+            return parseTokenSet(element.getAttribute(attribute) || '');
+        }
         _set(tokens) { this.element.setAttribute(this.attribute, [...new Set(tokens)].join(' ')); }
         _validated(tokens) {
             const strings = tokens.map(String);
@@ -43,7 +66,7 @@
             }
             return strings;
         }
-        contains(token) { return this._tokens().includes(String(token)); }
+        contains(token) { return tokenListTarget(this)._tokens().includes(String(token)); }
         add(...tokens) { this._set(this._tokens().concat(this._validated(tokens))); }
         remove(...tokens) {
             const remove = new Set(this._validated(tokens));
@@ -65,7 +88,7 @@
         }
           replace(oldToken, newToken) {
             [oldToken, newToken] = this._validated([oldToken, newToken]);
-            const tokens = this._tokens();
+            const tokens = [...this._tokens()];
             const index = tokens.indexOf(oldToken);
             if (index < 0) return false;
             tokens[index] = newToken;

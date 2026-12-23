@@ -53,6 +53,33 @@ fn module_worker_queues_messages_until_top_level_await_settles() {
 }
 
 #[test]
+fn imported_scripts_share_lexical_declarations_and_report_errors() {
+    let loader: Arc<WorkerSourceLoader> = Arc::new(|url, _| match url {
+        "https://example.com/util.js" => {
+            Ok("class Shape{sides=3} const two=2; let count=1;".into())
+        }
+        "https://example.com/use.js" => Ok("count+=new Shape().sides+two;".into()),
+        "https://example.com/bad.js" => Ok("throw new RangeError('imported')".into()),
+        _ => Err(format!("unexpected {url}")),
+    });
+    let (runtime, outcome) = WorkerRuntime::start(
+        "https://example.com/worker.js",
+        "importScripts('util.js','use.js');let name='';try{importScripts('bad.js')}catch(error){name=error.name}postMessage(count+name+typeof globalThis.Shape);",
+        "",
+        ScriptKind::Classic,
+        loader,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.messages.len(), 1);
+    assert!(
+        outcome.messages[0].contains("6RangeErrorundefined"),
+        "{:?}",
+        outcome.messages
+    );
+    assert!(runtime.is_some());
+}
+
+#[test]
 fn module_worker_rejects_import_scripts() {
     let loader: Arc<WorkerSourceLoader> = Arc::new(|url, _| Err(format!("unexpected {url}")));
     let (runtime, outcome) = WorkerRuntime::start(

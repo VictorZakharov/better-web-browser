@@ -2,7 +2,22 @@
 //! the cascade, rather than the resource loader's completion-order snapshot.
 use super::*;
 
+/// Which compiled rules a style set uses. The weak reference keeps the address from being given
+/// to other rules, so equal identities are the same rules.
+#[derive(Debug, Clone)]
+pub(crate) struct RulesIdentity(std::rc::Weak<super::CompiledRules>);
+
+impl PartialEq for RulesIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl StyleSet {
+    pub(crate) fn rules_identity(&self) -> RulesIdentity {
+        RulesIdentity(Rc::downgrade(&self.compiled))
+    }
+
     pub(crate) fn document_font_faces(&self) -> Vec<crate::engine::font::WebFontFace> {
         self.compiled.font_faces.clone()
     }

@@ -37,7 +37,7 @@ fn timer_batch_flushes_mutations_and_microtasks_before_later_geometry_reads() {
         } else {
             300.0
         };
-        Some(HashMap::from([(
+        Some(crate::engine::dom::node::NodeMap::from_iter([(
             target_id,
             RectF {
                 width,
@@ -90,7 +90,7 @@ fn published_geometry_does_not_replay_old_text_layout_but_new_text_still_invalid
     let builds = Rc::new(Cell::new(0));
     let callback_builds = Rc::clone(&builds);
     let geometry = move |width| {
-        HashMap::from([(
+        crate::engine::dom::node::NodeMap::from_iter([(
             target_id,
             RectF {
                 width,

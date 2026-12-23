@@ -31,7 +31,17 @@ fn dedicated_worker_and_page_share_browser_owned_indexed_db() {
                         const write = db.transaction('items', 'readwrite');
                         write.objectStore('items').put({ answer: 43 }, 'page');
                         write.onerror = () => fail(write.error);
-                        write.oncomplete = () => worker.postMessage('read-page');
+                        write.oncomplete = () => {
+                            // Too large for one storage request: the write fails like one over
+                            // the quota, and the database stays usable.
+                            const large = db.transaction('items', 'readwrite');
+                            let name = 'no error';
+                            const put = large.objectStore('items').put('x'.repeat(5 << 20), 'page');
+                            put.onerror = () => { name = put.error.name; };
+                            large.oncomplete = () => fail('oversize write was stored');
+                            large.onabort = () => name === 'QuotaExceededError'
+                                ? worker.postMessage('read-page') : fail(name);
+                        };
                     };
                 };
             } else if (event.data.phase === 'done' && event.data.answer === 43) {

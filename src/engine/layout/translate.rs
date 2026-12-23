@@ -53,8 +53,17 @@ pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, 
                 continue;
             }
             DisplayItem::Control(spec) => &mut spec.rect,
-            DisplayItem::BeginCssMask { bounds, layers } => {
+            DisplayItem::BeginCssMask {
+                bounds,
+                layers,
+                outline,
+                ..
+            } => {
                 translate_display_items(layers, offset_x, offset_y);
+                for point in outline.iter_mut().flat_map(|outline| &mut outline.points) {
+                    point[0] += offset_x;
+                    point[1] += offset_y;
+                }
                 bounds
             }
             DisplayItem::CssBoxShadow { bounds, edge, .. } => {

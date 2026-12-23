@@ -9,7 +9,8 @@
 // can match the subjects of those ancestor-position rules. Those are restyled as element roots:
 // recalculated alone, with their subtree following only when their own style changes.
 // A keyless subject (`.a > :not(.b)`) reached only through child combinators is bounded by its
-// depth below the element, so only the elements at that depth are restyled.
+// depth below the element, so only the elements at that depth are restyled. One below another
+// compound that has a key (`.a .b *`) is bounded by the subtrees of that compound's elements.
 // A use followed by a sibling combinator restyles the element's later siblings or its own
 // subtree (see `siblings`). `:has()` and nested complex selectors keep the parent-subtree scope.
 // An attribute selector on `class` (`[class*=x]`) can match differently after any token change,
@@ -26,7 +27,7 @@
 use super::subject_keys::{KeyIndex, SubjectKey, ascii_lowercase};
 use super::*;
 use crate::engine::css::cascade::InvalidationFallbacks;
-use crate::engine::css::selector_model::Combinator;
+use crate::engine::css::selector_model::{Combinator, CompoundSelector};
 use std::collections::{HashMap, HashSet};
 
 mod features;
@@ -48,6 +49,9 @@ struct ClassUse {
     descendant_subjects: Vec<SubjectKey>,
     /// Depths below the element of keyless subjects reached only through child combinators.
     keyless_child_depths: Vec<usize>,
+    /// Keys of compounds between the token and a keyless subject, all of whose descendants the
+    /// subject may match.
+    subtree_scopes: Vec<SubjectKey>,
     /// Whether a rule follows the token with a sibling combinator (see `siblings`).
     siblings: bool,
     /// Subject keys of rules that reach the element's later siblings from the token.
@@ -103,7 +107,8 @@ impl ClassInvalidation {
 
     fn include(&mut self, selector: &Selector) {
         let last = selector.compounds.len().saturating_sub(1);
-        let subject = &selector.compounds[last];
+        let subjects = SubjectKey::all_of(&selector.compounds[last]);
+        let keyless = subjects.iter().any(SubjectKey::matches_any);
         for (position, compound) in selector.compounds.iter().enumerate() {
             let siblings = SiblingPath::of(&selector.combinators[position..]);
             let mut tokens = Feature::Class.of(compound);
@@ -120,25 +125,31 @@ impl ClassInvalidation {
             let record = |class_use: &mut ClassUse| {
                 if let Some(path) = siblings {
                     class_use.siblings = true;
-                    let key = SubjectKey::of(subject);
+                    let subjects = subjects.iter().cloned();
                     match path {
-                        SiblingPath::Down => class_use.descendant_subjects.push(key),
+                        SiblingPath::Down => class_use.descendant_subjects.extend(subjects),
                         SiblingPath::Later { descends } => {
-                            class_use.later_sibling_subjects.push(key);
+                            class_use.later_sibling_subjects.extend(subjects);
                             class_use.later_sibling_descendants |= descends;
                         }
                     }
                 } else if position == last {
                     class_use.subject = true;
                 } else {
-                    let key = SubjectKey::of(subject);
                     let children_only = selector.combinators[position..]
                         .iter()
                         .all(|combinator| matches!(combinator, Combinator::Child));
-                    if key.matches_any() && children_only {
+                    if keyless && children_only {
                         class_use.keyless_child_depths.push(last - position);
+                    } else if let Some(scope) = keyless
+                        .then(|| nearest_keyed(&selector.compounds[position + 1..last]))
+                        .flatten()
+                    {
+                        class_use.subtree_scopes.extend(scope);
                     } else {
-                        class_use.descendant_subjects.push(key);
+                        class_use
+                            .descendant_subjects
+                            .extend(subjects.iter().cloned());
                     }
                 }
             };
@@ -179,6 +190,7 @@ impl ClassInvalidation {
         }
         let mut keys = HashSet::new();
         let mut depths = HashSet::new();
+        let mut scopes = HashSet::new();
         let mut later_keys = HashSet::new();
         let mut later_descendants = false;
         let mut siblings = false;
@@ -203,6 +215,7 @@ impl ClassInvalidation {
             later_descendants |= class_use.later_sibling_descendants;
             keys.extend(class_use.descendant_subjects.iter());
             depths.extend(class_use.keyless_child_depths.iter().copied());
+            scopes.extend(class_use.subtree_scopes.iter());
         }
         // `attr(class)` and presentational state still read the element's own attribute.
         let mut roots = ClassChangeRoots {
@@ -217,6 +230,13 @@ impl ClassInvalidation {
             roots.subtrees.push(node.clone());
             roots.keyless_subtrees += 1;
             return Ok(roots);
+        }
+        if !scopes.is_empty() {
+            let index = KeyIndex::new(scopes);
+            let below = Node::descendants(node).skip(1);
+            roots
+                .subtrees
+                .extend(below.filter(|descendant| index.may_match(descendant)));
         }
         let mut level = vec![node.clone()];
         for depth in 1..=depths.iter().copied().max().unwrap_or(0) {
@@ -245,6 +265,15 @@ impl ClassInvalidation {
             }));
         Ok(roots)
     }
+}
+
+/// The keys of the last of `compounds` that has any.
+fn nearest_keyed(compounds: &[CompoundSelector]) -> Option<Vec<SubjectKey>> {
+    compounds
+        .iter()
+        .rev()
+        .map(SubjectKey::all_of)
+        .find(|keys| !keys.iter().any(SubjectKey::matches_any))
 }
 
 /// Adds the later siblings of `node` (and their descendants when `descendants`) that can match

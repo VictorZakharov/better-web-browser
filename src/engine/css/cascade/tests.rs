@@ -94,11 +94,9 @@ fn generated_pseudos_invalidate_geometry_only_when_boxes_or_text_change() {
     // CSSOM style queries can clear computed styles while retaining generated node identity.
     styles.clear_computed_styles();
     styles.computed_style_for_node(&node).unwrap();
-    assert!(
-        styles
-            .generated_pseudo(&node, PseudoElement::Before)
-            .is_some()
-    );
+    styles
+        .computed_style_for_pseudo(&node, PseudoElement::Before)
+        .unwrap();
     styles.compute_subtree(&dom.document, None);
     for (attribute, value, expected) in [
         ("data-unused", "changed", false),

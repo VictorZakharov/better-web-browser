@@ -1,12 +1,14 @@
 use super::*;
 use crate::engine::script::{ScriptFetchOptions, ScriptKind};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 fn start(layout: bool) -> (dom::Dom, ScriptRuntime) {
     let dom = dom::parse_with_scripting("<body><script></script></body>", true);
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.test/");
     if layout {
-        runtime.set_layout_flush_callback(Box::new(|_, _| Some(HashMap::new())));
+        runtime.set_layout_flush_callback(Box::new(|_, _| {
+            Some(crate::engine::dom::node::NodeMap::default())
+        }));
     }
     let outcome = runtime.execute_initial_before_document_completion(&[ScriptInput {
         node: dom.elements_named("script").next().unwrap(),
@@ -82,13 +84,13 @@ fn published_layout_releases_initial_ready_once_without_requiring_an_author_time
         None,
         "the renderer owns the next layout"
     );
-    runtime.set_layout_geometry(&HashMap::new());
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::default());
     assert_eq!(runtime.next_timer_delay(), Some(Duration::ZERO));
     settle(&mut runtime);
     assert_eq!(ready(&dom).as_deref(), Some("true:complete"));
     // The ready callback itself mutates the document. That does not retract a
     // fulfilled promise or require recurring notifications at the same state.
-    runtime.set_layout_geometry(&HashMap::new());
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::default());
     settle(&mut runtime);
     assert_eq!(runtime.next_timer_delay(), None);
 }
@@ -98,7 +100,7 @@ fn cancelling_a_document_does_not_schedule_environment_settlement() {
     let (dom, mut runtime) = start(true);
     runtime.cancel_document();
     runtime.set_font_stylesheets_pending(false);
-    runtime.set_layout_geometry(&HashMap::new());
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::default());
     assert_eq!(runtime.next_timer_delay(), None);
     assert_eq!(ready(&dom), None);
 }

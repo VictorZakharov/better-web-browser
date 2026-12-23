@@ -368,6 +368,16 @@ pub struct ComposedDescendants {
     stack: Vec<NodeRef>,
 }
 
+impl ComposedDescendants {
+    /// The next node outside the subtrees whose root answers true to `pruned`.
+    pub(crate) fn next_outside(&mut self, pruned: impl Fn(&NodeRef) -> bool) -> Option<NodeRef> {
+        while self.stack.last().is_some_and(&pruned) {
+            self.stack.pop();
+        }
+        self.next()
+    }
+}
+
 impl Iterator for ComposedDescendants {
     type Item = NodeRef;
 

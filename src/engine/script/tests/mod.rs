@@ -68,6 +68,7 @@ mod canvas_image_draw_bindings;
 mod canvas_image_paint;
 mod canvas_image_rectangles;
 mod canvas_image_usability;
+mod canvas_later;
 mod canvas_line_state;
 mod canvas_mask_reuse;
 mod canvas_native_stroke;
@@ -75,6 +76,7 @@ mod canvas_offscreen_bindings;
 mod canvas_origin_clean;
 mod canvas_origin_clean_intrinsics;
 mod canvas_packed_geometry;
+mod canvas_path_batch;
 mod canvas_path_bindings;
 mod canvas_patterns;
 mod canvas_presentation;
@@ -351,6 +353,8 @@ mod webgl_texture_restoration;
 mod webgl_uniform_reflection;
 #[cfg(windows)]
 mod webgl_vertex_arrays;
+#[cfg(windows)]
+mod webgpu;
 mod websocket;
 mod window_named_access;
 mod workers;

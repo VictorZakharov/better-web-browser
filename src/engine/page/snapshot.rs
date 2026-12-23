@@ -46,10 +46,12 @@ impl Page {
             styled_version: None,
             style_seed: self.style_seed_for_snapshot(),
             deferred_style_invalidation: None,
+            changed_nodes: Default::default(),
             images: layout_image_metadata(&self.images),
             canvas_gpu_frames: HashMap::new(),
             image_origin_clean: HashMap::new(),
             image_updates: HashSet::new(),
+            filter_sources: Default::default(),
             scripting_enabled: self.scripting_enabled,
             hidden_media_video: self.hidden_media_video.clone(),
             inline_svgs: self.inline_svgs.snapshot(),
@@ -143,6 +145,25 @@ impl Page {
         // A different flush viewport takes the cached path's media-environment refresh.
         self.cached_styles = Some((seed.width, seed.height, std::rc::Rc::new(styles.fork())));
         true
+    }
+
+    /// Seeds a snapshot whose seed the page has replaced since the last synchronization, which a
+    /// checkpoint that restyles the page and keeps its layout does. Returns whether it did.
+    pub(crate) fn renew_style_seed(&mut self, source: &Self) -> bool {
+        let lost = self.cached_styles.is_none()
+            && self.previous_styles.is_none()
+            && self
+                .style_seed
+                .as_ref()
+                .is_some_and(|seed| seed.styles.strong_count() == 0);
+        if !lost
+            || self.stylesheet_sources != source.stylesheet_sources
+            || self.media_environment != source.media_environment
+        {
+            return false;
+        }
+        self.style_seed = source.style_seed_for_snapshot();
+        self.style_seed.is_some()
     }
 
     /// Whether the next flush will start from a seed of the current document. Every mutation

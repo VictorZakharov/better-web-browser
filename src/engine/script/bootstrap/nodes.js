@@ -148,7 +148,7 @@
             scriptChildrenChanged(characterData ? this.parentNode : this);
         }
         get isConnected() {
-            return this.getRootNode({ composed: true })?.nodeType === 9;
+            return host('isConnected', nodeId(this));
         }
         appendChild(child) {
             if (!(isNode(child))) throw new TypeError('appendChild requires a Node');

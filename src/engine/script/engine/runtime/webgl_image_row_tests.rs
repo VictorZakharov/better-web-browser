@@ -1,5 +1,6 @@
 //! Bulk RGBA8 DOM uploads preserve source selection, orientation and ownership.
 use super::webgl_owned_copy_tests::both;
+use super::webgl2_bindings_tests::{check, document};
 
 const SETUP: &str = r#"
     const gl=new OffscreenCanvas(2,2).getContext('webgl2',{antialias:false});
@@ -104,4 +105,40 @@ fn rgba8_row_copy_uses_captured_intrinsics_and_keeps_premultiply_conversion() {
         expect(1,1,[60,30,15,128]);
     "#
     ));
+}
+
+#[test]
+fn remembered_unpack_state_follows_errors_and_buffer_deletion() {
+    let (mut context, _host) = document();
+    check(
+        &mut context,
+        r#"
+        const gl=new OffscreenCanvas(2,2).getContext('webgl2');
+        gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+        const source=new ImageData(new Uint8ClampedArray([1,2,3,255, 4,5,6,255]),2,1);
+        const upload=(width,expected,label)=>{
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,width,1,0,gl.RGBA,gl.UNSIGNED_BYTE,source);
+            const error=gl.getError();
+            if(error!==expected)throw Error(label+' '+error);
+        };
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS,1);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS,-1);
+        if(gl.getError()!==gl.INVALID_VALUE)throw Error('negative skip accepted');
+        upload(2,gl.INVALID_OPERATION,'the earlier skip still applies');
+        upload(1,gl.NO_ERROR,'one pixel after the skip');
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS,0);
+        upload(2,gl.NO_ERROR,'skip removed');
+        const buffer=gl.createBuffer();
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,buffer);
+        upload(2,gl.INVALID_OPERATION,'bound pixel buffer');
+        gl.deleteBuffer(buffer);
+        upload(2,gl.NO_ERROR,'deleting the buffer unbound it');
+        // A buffer that belongs to another target cannot be bound here.
+        const vertices=gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,vertices);
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,vertices);
+        if(gl.getError()!==gl.INVALID_OPERATION)throw Error('retargeted buffer');
+        upload(2,gl.NO_ERROR,'a failed binding binds nothing');
+    "#,
+    );
 }

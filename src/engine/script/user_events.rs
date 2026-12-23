@@ -185,6 +185,7 @@ fn pointer_boundary(state: &mut HostState, target: Option<NodeRef>) -> serde_jso
                 Some(node),
                 MutationKind::PointerDesignation,
             );
+            state.record_script_style_mutation(Some(node), MutationKind::PointerDesignation);
             state.timers.request_render();
         }
     }

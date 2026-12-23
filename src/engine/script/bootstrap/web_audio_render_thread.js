@@ -2,8 +2,8 @@
     const audioThreadNodes = new Map();
     const audioThreadAssets = new Map();
     const audioThreadWaveIds = new Set();
-    let audioThreadEdges = '';
     let audioThreadEvents = [];
+    let audioThreadListenerId = 0;
     const audioThreadNode = id => {
         const reference = audioThreadNodes.get(id)?.node;
         return reference && derefAudioSource(reference);
@@ -50,9 +50,9 @@
             state.duration = extra.duration ?? Infinity;
             if (!previous || previous.acquired !== extra.acquired) {
                 releaseBufferSourceContent(node);
-                state.acquired = audioThreadAsset(extra.acquired);
-                if (state.acquired) {
-                    audioContextState.get(node.context).sourceSnapshotBytes += state.acquired.bytes;
+                const snapshot = audioThreadAsset(extra.acquired);
+                if (snapshot) {
+                    holdBufferSourceContent(audioContextState.get(node.context), node, snapshot);
                     state.position = Math.min(state.offset,
                         state.acquired.length / state.acquired.sampleRate) * state.acquired.sampleRate;
                 }
@@ -115,10 +115,22 @@
             }
         }
     };
+    const audioThreadForget = id => {
+        const entry = audioThreadNodes.get(id);
+        const node = entry && derefAudioSource(entry.node);
+        audioThreadNodes.delete(id);
+        if (!node) return;
+        node.disconnect();
+        if (node !== audioThreadContext.destination)
+            deactivateAudioVoiceNode(audioContextState.get(audioThreadContext), node);
+    };
     const audioThreadApplyGraph = serialized => {
-        const graph = audioRenderParse(serialized);
+        const changes = audioRenderParse(serialized);
         const context = audioThreadContext;
-        for (const control of graph.nodes) {
+        const state = audioContextState.get(context);
+        if (changes.reset) for (const id of [...audioThreadNodes.keys()]) audioThreadForget(id);
+        for (const id of changes.removed) audioThreadForget(id);
+        for (const control of changes.nodes) {
             let entry = audioThreadNodes.get(control.id);
             if (!entry) {
                 const node = audioThreadCreate(control);
@@ -129,6 +141,7 @@
             const node = derefAudioSource(entry.node);
             if (!node) continue;
             Object.assign(audioNodeState.get(node), control.channels);
+            if (control.channels.channelCount > 2) state.wideBuses = true;
             audioThreadSetParameters(node, control.parameters);
             audioThreadSetExtra(node, control, entry.extra);
             entry.extra = control.extra;
@@ -138,32 +151,33 @@
                 schedule.stop = control.schedule.stop ?? Infinity;
             }
         }
-        audioThreadSetParameters(context.listener, graph.listener.parameters);
-        const edges = audioRenderStringify(graph.edges);
-        if (edges !== audioThreadEdges) {
-            for (const entry of audioThreadNodes.values()) {
-                const node = derefAudioSource(entry.node);
-                if (node) node.disconnect();
-            }
-            for (const [sourceId, destinationId, parameter, output, input] of graph.edges) {
-                const source = audioThreadNode(sourceId);
-                const destination = destinationId === graph.listener.id ? context.listener :
+        if (changes.listener) {
+            audioThreadListenerId = changes.listener.id;
+            audioThreadSetParameters(context.listener, changes.listener.parameters);
+        }
+        // Only a source whose own routes changed is reconnected: cutting every
+        // route on each edit re-planned the whole graph for one new voice.
+        for (const [sourceId, routes] of changes.edges) {
+            const source = audioThreadNode(sourceId);
+            if (!source) continue;
+            source.disconnect();
+            for (const [destinationId, parameter, output, input] of routes) {
+                const destination = destinationId === audioThreadListenerId ? context.listener :
                     audioThreadNode(destinationId);
-                if (!source || !destination) continue;
+                if (!destination) continue;
                 if (parameter) source.connect(destination[parameter], output);
                 else source.connect(destination, output, input);
             }
-            audioThreadEdges = edges;
         }
-        const state = audioContextState.get(context);
         for (const entry of audioThreadNodes.values())
             if (state.nodes.has(derefAudioSource(entry.node))) entry.retired = false;
         state.graphRevision++;
         state.graphPlan = null;
-        for (const id of audioThreadAssets.keys())
-            if (!graph.assets.includes(id)) audioThreadAssets.delete(id);
-        const alive = new Set(graph.nodes.map(node => node.id));
-        for (const id of audioThreadNodes.keys()) if (!alive.has(id)) audioThreadNodes.delete(id);
+        if (changes.assets) {
+            const kept = new Set(changes.assets);
+            for (const id of audioThreadAssets.keys())
+                if (!kept.has(id)) audioThreadAssets.delete(id);
+        }
     };
     if (audioRenderThread) Object.defineProperties(globalThis, {
         __audioThreadInit: { configurable: true, value: rate => {

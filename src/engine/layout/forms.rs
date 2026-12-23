@@ -168,8 +168,27 @@ pub(super) fn nearest_form(node: &NodeRef) -> Option<NodeRef> {
 }
 
 pub(super) fn collect_forms(page: &Page) -> HashMap<NodeId, FormSpec> {
-    page.dom
-        .elements_named("form")
+    let forms: Vec<_> = page.dom.elements_named("form").collect();
+    if forms.is_empty() {
+        return HashMap::new();
+    }
+    // One walk serves every form of the document.
+    let mut hidden_fields = HashMap::<NodeId, Vec<(String, String)>>::new();
+    for input in page.dom.elements_named("input") {
+        if input
+            .attr("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
+            && let Some(name) = input.attr("name")
+            && let Some(form) = nearest_form(&input)
+        {
+            hidden_fields
+                .entry(form.id())
+                .or_default()
+                .push((name, input.attr("value").unwrap_or_default()));
+        }
+    }
+    forms
+        .into_iter()
         .map(|form| {
             let node_id = node_id(&form);
             let action = form
@@ -180,17 +199,7 @@ pub(super) fn collect_forms(page: &Page) -> HashMap<NodeId, FormSpec> {
                 .attr("method")
                 .unwrap_or_else(|| "get".into())
                 .to_ascii_lowercase();
-            let hidden_fields = Node::descendants(&page.dom.document)
-                .filter(|node| node.tag_name() == Some("input"))
-                .filter(|node| nearest_form(node).is_some_and(|owner| owner.id() == form.id()))
-                .filter(|node| {
-                    node.attr("type")
-                        .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
-                })
-                .filter_map(|node| {
-                    Some((node.attr("name")?, node.attr("value").unwrap_or_default()))
-                })
-                .collect();
+            let hidden_fields = hidden_fields.remove(&form.id()).unwrap_or_default();
             (
                 node_id,
                 FormSpec {

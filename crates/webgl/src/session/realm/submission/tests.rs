@@ -22,9 +22,11 @@ fn stage(realm: &mut Contexts, ids: &[u32], expired: bool) -> mpsc::SyncSender<R
         Instant::now() + Duration::from_secs(5)
     };
     let (sender, reply) = Submitted::test_pending(deadline);
-    realm.inflight = Some(Flight {
+    realm.inflight.push_back(Flight {
         reply,
         ids: ids.iter().copied().collect(),
+        upload_bytes: 0,
+        frame: None,
     });
     sender
 }
@@ -36,14 +38,14 @@ fn a_pending_poll_keeps_one_flight_and_does_not_discard_valid_work() {
     realm.pending.push(SECOND, r#"{"op":"clear","i":[16384]}"#);
     for _ in 0..100 {
         realm.reap_pending(false);
-        assert!(realm.inflight.is_some());
+        assert!(!realm.inflight.is_empty());
         assert_eq!(realm.live.len(), 2);
     }
     sender
         .send(Reply::Batch(Vec::new()))
         .unwrap_or_else(|_| panic!("receiver"));
     realm.reap_pending(false);
-    assert!(realm.inflight.is_none());
+    assert!(realm.inflight.is_empty());
     assert_eq!(realm.pending.take().len(), 1);
     assert_eq!(realm.live.len(), 2);
 }
@@ -82,7 +84,7 @@ fn timeout_disconnection_and_wrong_reply_retire_only_the_flights_ids() {
                 .unwrap_or_else(|_| panic!("receiver")),
         }
         realm.reap_pending(false);
-        assert!(realm.inflight.is_none());
+        assert!(realm.inflight.is_empty());
         assert_eq!(realm.live.iter().copied().collect::<Vec<_>>(), [RESTORED]);
         assert_eq!(
             realm
@@ -102,7 +104,7 @@ fn clearing_a_realm_cancels_inflight_and_unsent_batches_without_waiting() {
     let sender = stage(&mut realm, &[FIRST], false);
     realm.pending.push(SECOND, r#"{"op":"clear","i":[16384]}"#);
     realm.clear();
-    assert!(realm.inflight.is_none() && realm.pending.take().is_empty());
+    assert!(realm.inflight.is_empty() && realm.pending.take().is_empty());
     assert!(realm.live.is_empty() && realm.leases.is_empty());
     assert!(sender.send(Reply::Batch(Vec::new())).is_err());
 }
@@ -112,7 +114,7 @@ fn retiring_one_context_does_not_cancel_a_peers_inflight_reply() {
     let mut realm = realm(&[FIRST, SECOND]);
     let sender = stage(&mut realm, &[FIRST, SECOND], false);
     realm.remove(FIRST);
-    assert!(realm.inflight.is_some());
+    assert!(!realm.inflight.is_empty());
     realm.live.insert(RESTORED);
     realm.leases.insert(RESTORED, Arc::new(()));
     sender

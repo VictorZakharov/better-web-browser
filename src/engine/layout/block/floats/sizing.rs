@@ -33,7 +33,18 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             style.font_size,
             insets,
             style.box_sizing,
-        );
+        )
+        .or_else(|| {
+            let vertical_insets = style.padding.resolve(basis, style.font_size).vertical()
+                + table::resolved_table_borders(node, &style, basis).vertical();
+            aspect_ratio::automatic_outer_width(
+                &style,
+                None,
+                self.viewport,
+                insets,
+                vertical_insets,
+            )
+        });
         let (mut minimum, mut preferred) = if matches!(
             node.tag_name(),
             Some("img" | "image" | "video" | "svg" | "input" | "textarea" | "select")
@@ -117,11 +128,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         self.begin_reads();
         let basis = percentage_basis.unwrap_or(0.0);
-        if matches!(
-            self.styles.get(node).display,
-            Display::Table | Display::InlineTable
-        ) {
-            let widths = self.table_intrinsic_widths(node, basis);
+        let style = self.styles.get(node);
+        let own_context = match style.display {
+            Display::Table | Display::InlineTable => Some(self.table_intrinsic_widths(node, basis)),
+            Display::Grid if node.element().is_some() => {
+                Some(self.grid_content_widths(node, style))
+            }
+            _ => None,
+        };
+        if let Some(widths) = own_context {
             let reads = self.end_reads();
             self.intrinsic_widths
                 .insert(node.id(), percentage_basis, false, widths, reads);

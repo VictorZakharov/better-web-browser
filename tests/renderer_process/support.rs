@@ -91,7 +91,17 @@ pub(super) fn load_scripted_html_document(
     value: u64,
     html: &str,
 ) -> RendererPresentation {
-    let mut presentation = load_html_document(session, value, html);
+    load_scripted_html_document_with_selectors(session, value, html, Vec::new())
+}
+
+pub(super) fn load_scripted_html_document_with_selectors(
+    session: &RendererSession,
+    value: u64,
+    html: &str,
+    diagnostic_selectors: Vec<String>,
+) -> RendererPresentation {
+    let mut presentation =
+        load_html_document_with_selectors(session, value, html, diagnostic_selectors);
     let document = presentation.document;
     acknowledge(session, &presentation);
     assert!(

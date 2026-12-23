@@ -19,6 +19,7 @@ mod protocol_handler;
 mod runtime;
 mod sensor;
 mod speech;
+mod stage_reports;
 mod state;
 mod task_diagnostics;
 mod wake_lock;
@@ -48,6 +49,7 @@ const PROCESSED_WORK_ACK_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) struct ChildConnection {
     reader: FrameReader<File>,
     writer: writer::SharedWriter,
+    stages: stage_reports::StageReports,
     test_mode: bool,
     stopping: bool,
     /// See `BrowserMessage::AccessibilityPolicy`; new documents start with it.
@@ -82,9 +84,17 @@ impl ChildConnection {
     ) -> Self {
         let writer = writer::SharedWriter::new(writer);
         let media = media.map(|client| media::AsyncMediaClient::new(client, writer.clone()));
+        let stage_writer = writer.clone();
+        let stages = stage_reports::StageReports::new(move |stage| {
+            // A closed pipe ends the renderer at its next message; the step is only a hint.
+            if let Ok(diagnostic) = RendererDiagnostic::new(RENDERER_DIAGNOSTIC_TASK_STAGE, stage) {
+                let _ = stage_writer.send_renderer(&RendererMessage::Diagnostic(diagnostic));
+            }
+        });
         Self {
             reader,
             writer,
+            stages,
             test_mode,
             stopping: false,
             accessibility_enabled: false,
@@ -138,7 +148,9 @@ impl ChildConnection {
                     .send_renderer(&RendererMessage::Diagnostic(diagnostic))
                     .map_err(|error| error.to_string())?;
             }
-            if let Err(error) = self.handle(message) {
+            let handled = self.handle(message);
+            self.stages.finish();
+            if let Err(error) = handled {
                 self.send_diagnostic(RENDERER_DIAGNOSTIC_INTERNAL_ERROR, &error);
                 return Err(error);
             }

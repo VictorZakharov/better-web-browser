@@ -56,18 +56,7 @@ fn frames(
 impl HostState {
     pub(in crate::engine::script) fn css_animation_rendered(&mut self, node: &NodeRef) -> bool {
         let (version, mut styles) = self.take_computed_styles();
-        let mut current = Some(node.clone());
-        let mut rendered = self.is_connected(node);
-        while let Some(ancestor) = current {
-            if styles
-                .computed_style_for_node(&ancestor)
-                .is_some_and(|style| style.display == crate::engine::css::Display::None)
-            {
-                rendered = false;
-                break;
-            }
-            current = Node::composed_parent(&ancestor);
-        }
+        let rendered = self.is_connected(node) && styles.rendered_style_for_node(node).is_some();
         self.computed_styles = Some((version, styles));
         rendered
     }
@@ -136,6 +125,19 @@ impl HostState {
         self.computed_styles = Some((version, styles));
         values
     }
+    /// The snapshot, or null when it equals the last one the caller applied. Pages that write to
+    /// their document every frame then exchange no keyframes.
+    pub(in crate::engine::script) fn changed_css_animation_snapshot(
+        &mut self,
+        applied: bool,
+    ) -> JsValue {
+        let snapshot = self.css_animation_snapshot();
+        if applied && self.delivered_animation_snapshot.as_ref() == Some(&snapshot) {
+            return JsValue::null();
+        }
+        self.delivered_animation_snapshot = Some(snapshot.clone());
+        snapshot
+    }
     pub(in crate::engine::script) fn css_animation_snapshot(&mut self) -> JsValue {
         let (version, mut styles) = self.take_computed_styles();
         let mut output = Vec::new();
@@ -145,31 +147,26 @@ impl HostState {
             self.computed_styles = Some((version, styles));
             return JsValue::Array(output);
         }
-        for node in Node::composed_descendants(&self.document).take(100_000) {
-            if node.element().is_none() || !styles.may_have_css_animation(&node) {
+        let mut elements = 0;
+        let mut nodes = Node::composed_descendants(&self.document);
+        for _ in 0..100_000 {
+            // Closed menus can hold most of a document, and nothing in them animates.
+            let Some(node) = nodes.next_outside(|node| styles.is_known_hidden(node)) else {
+                break;
+            };
+            if node.element().is_none() {
+                continue;
+            }
+            elements += 1;
+            if !styles.is_animation_candidate(&node) {
                 continue;
             }
             let Some(settings) = styles
-                .computed_style_for_node(&node)
+                .rendered_style_for_node(&node)
                 .map(|style| Arc::clone(&style.animation))
             else {
                 continue;
             };
-            let mut current = Some(node.clone());
-            let mut rendered = true;
-            while let Some(ancestor) = current {
-                if styles
-                    .computed_style_for_node(&ancestor)
-                    .is_some_and(|style| style.display == crate::engine::css::Display::None)
-                {
-                    rendered = false;
-                    break;
-                }
-                current = Node::composed_parent(&ancestor);
-            }
-            if !rendered {
-                continue;
-            }
             // Discovery is synchronous: no author callback can change the
             // cascade between this target's blocks or animation names. A new
             // snapshot creates new inputs, including inherited parent effects.
@@ -227,6 +224,7 @@ impl HostState {
                 break;
             }
         }
+        styles.trim_animation_candidates(elements);
         self.computed_styles = Some((version, styles));
         JsValue::Array(output)
     }
@@ -369,6 +367,35 @@ mod tests {
                 .impact
                 .is_style_only()
         );
+    }
+
+    #[test]
+    fn text_advances_the_discovery_revision_only_for_rules_that_read_it() {
+        for (rule, reads_text) in [("p{color:red}", false), ("p:empty{color:red}", true)] {
+            let dom = crate::engine::dom::parse(&format!(
+                "<style>@keyframes fade{{to{{opacity:0}}}}{rule}</style><p>1</p>"
+            ));
+            let mut state = HostState::new(
+                dom.document.clone(),
+                "https://example.test/",
+                "UTF-8",
+                Rc::new(module_loader::WebModuleLoader::new()),
+            );
+            state.css_animation_snapshot();
+            let revision = state.css_animation_revision;
+            let text = dom.elements_named("p").next().unwrap();
+            state.record_mutation(Some(&text), MutationKind::TextChildren);
+            assert_eq!(
+                state.css_animation_revision != revision,
+                reads_text,
+                "{rule}"
+            );
+            // `:empty` cannot tell one text from another.
+            state.css_animation_snapshot();
+            let revision = state.css_animation_revision;
+            state.record_refilled_text(Some(&text));
+            assert_eq!(state.css_animation_revision, revision, "{rule}");
+        }
     }
 
     #[test]

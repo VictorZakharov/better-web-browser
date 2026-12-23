@@ -126,7 +126,7 @@ fn animation_overlays_cannot_force_layout_when_the_real_cascade_stays_equal() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_scripted_html_document_with_selectors(
         &session,
         353,
         r#"<!doctype html><style>canvas{display:block;opacity:1!important}</style>
@@ -141,7 +141,6 @@ fn animation_overlays_cannot_force_layout_when_the_real_cascade_stays_equal() {
         </script>"#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(unchanged(&blue), "{:?}", blue.runtime.diagnostics);
     assert!(blue.style.recomputed_styles > 0);

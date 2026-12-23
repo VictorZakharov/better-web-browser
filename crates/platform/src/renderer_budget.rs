@@ -19,7 +19,7 @@ impl RendererBudget {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Standard => "Renderer: 1 GiB (default)",
-            Self::Graphics => "Renderer: 3 GiB (3D workloads)",
+            Self::Graphics => "Renderer: 6 GiB (3D workloads)",
         }
     }
 
@@ -34,20 +34,20 @@ impl RendererBudget {
     pub const fn bytes(self) -> usize {
         match self {
             Self::Standard => crate::limits::RENDERER_MEMORY_LIMIT_BYTES,
-            // This process also owns ANGLE and its transient target storage.
-            // A measured High-quality fullscreen workload exceeded 2 GiB's
-            // soft headroom despite fitting the independent GPU ledger.
-            Self::Graphics => 3 * 1024 * 1024 * 1024,
+            // This process also owns the native GPU devices, and Windows charges their video
+            // memory to it as private commit. A measured WebGPU game with 50 workers reached
+            // 3.8 GiB in its first town, 1.4 GiB of that on the GPU, so 3 and 4 GiB ended it.
+            Self::Graphics => 6 * 1024 * 1024 * 1024,
         }
     }
 
     pub const fn gpu_context_bytes(self) -> usize {
         match self {
             Self::Standard => 256 * 1024 * 1024,
-            // Storage reservations count two copies and lifetime high-water
-            // capacities. Permit HiDPI render targets without enlarging the
-            // selected Job or bypassing the independent private-headroom guard.
-            Self::Graphics => 1280 * 1024 * 1024,
+            // Storage reservations count two copies and lifetime high-water capacities, so this
+            // is 1.25 GiB of storage. A measured WebGL 2 game at High used 1280 MiB before its
+            // last meshes and shaders were in. The private-headroom guard still applies.
+            Self::Graphics => 2560 * 1024 * 1024,
         }
     }
 
@@ -55,6 +55,15 @@ impl RendererBudget {
         match self {
             Self::Standard => 512 * 1024 * 1024,
             Self::Graphics => self.gpu_context_bytes(),
+        }
+    }
+
+    /// Storage of all WebGPU devices together. Charges include D3D12's 64 KiB minimum for each
+    /// buffer, and the measured game had 6,900 buffers beside 430 MiB of textures.
+    pub const fn webgpu_bytes(self) -> usize {
+        match self {
+            Self::Standard => self.gpu_owner_bytes(),
+            Self::Graphics => 2 * 1024 * 1024 * 1024,
         }
     }
 
@@ -67,7 +76,8 @@ impl RendererBudget {
         }
     }
 
-    /// Decoded DOM, CSS, SVG and Canvas snapshots share this document allowance.
+    /// Decoded DOM, CSS, SVG and Canvas snapshots share this document allowance. Images generated
+    /// for CSS painting are held to a second allowance of the same size.
     /// HiDPI graphics surfaces can coexist during an author-created transition;
     /// the opt-in graphics profile must budget those pixels as well as GPU data.
     pub const fn decoded_image_bytes(self) -> usize {
@@ -108,7 +118,7 @@ mod tests {
         );
         // This cache is outside the child Job; changing it cannot enlarge that Job.
         assert_eq!(RendererBudget::Standard.bytes(), 1024 * 1024 * 1024);
-        assert_eq!(RendererBudget::Graphics.bytes(), 3 * 1024 * 1024 * 1024);
+        assert_eq!(RendererBudget::Graphics.bytes(), 6 * 1024 * 1024 * 1024);
     }
 
     #[test]
@@ -118,13 +128,14 @@ mod tests {
             assert_eq!(RendererBudget::parse(mode.setting()), Some(mode));
             assert!(mode.gpu_context_bytes() <= mode.gpu_owner_bytes());
             assert!(mode.gpu_owner_bytes() < mode.bytes());
+            assert!(mode.webgpu_bytes() < mode.bytes());
             assert!(mode.decoded_image_bytes() < mode.bytes());
         }
         for invalid in ["", "0", "unlimited", "4294967296", "Graphics", "graphics\0"] {
             assert_eq!(RendererBudget::parse(invalid), None);
         }
         assert_eq!(RendererBudget::Standard.bytes(), 1024 * 1024 * 1024);
-        assert_eq!(RendererBudget::Graphics.bytes(), 3 * 1024 * 1024 * 1024);
+        assert_eq!(RendererBudget::Graphics.bytes(), 6 * 1024 * 1024 * 1024);
         assert_eq!(
             RendererBudget::Standard.decoded_image_bytes(),
             64 * 1024 * 1024

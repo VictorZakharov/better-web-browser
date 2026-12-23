@@ -27,7 +27,7 @@ fn native_scroll_observer_task_sees_nested_promise_geometry_changes_after_input(
             document.dispatchEvent(new Event('scroll', {bubbles:true}));
         </script></body>"#,
         |dom| {
-            HashMap::from([(
+            crate::engine::dom::node::NodeMap::from_iter([(
                 dom.elements_named("span").next().unwrap().id(),
                 box_at(10.0, 1000.0),
             )])
@@ -41,7 +41,10 @@ fn native_scroll_observer_task_sees_nested_promise_geometry_changes_after_input(
     runtime.set_layout_flush_callback(Box::new(move |_, _| {
         observed_flushes.set(observed_flushes.get() + 1);
         assert!(target.attr("style").unwrap().contains("800px"));
-        Some(HashMap::from([(target.id(), box_at(10.0, 800.0))]))
+        Some(crate::engine::dom::node::NodeMap::from_iter([(
+            target.id(),
+            box_at(10.0, 800.0),
+        )]))
     }));
 
     let input = runtime.dispatch_user_input(UserInputEvent::Scroll { x: 0.0, y: 600.0 });

@@ -3,7 +3,7 @@
 //! policy checks. These paints retain no author handles and have no DOM effects.
 use super::*;
 
-type Painter = fn(&mut [JsValue]) -> JsValue;
+pub(super) type Painter = fn(&mut [JsValue]) -> JsValue;
 
 pub(in crate::engine::script) fn painter(operation: &str) -> Option<Painter> {
     Some(match operation {

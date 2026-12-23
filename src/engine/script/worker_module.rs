@@ -12,7 +12,7 @@ pub(super) fn evaluate(
     source_url: &str,
     source: &str,
 ) -> Result<(), String> {
-    for _ in 0..MAX_DYNAMIC_SCRIPTS {
+    for _ in 0..crate::limits::MAX_MODULES {
         let missing = match context
             .evaluate_module(source_url, source, &module_loader.sources())
             .map_err(|error| error.to_string())?

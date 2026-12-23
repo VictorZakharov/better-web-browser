@@ -1,6 +1,6 @@
 use super::windows::{
     AppContainerSid, InheritedOutputPipe, LaunchAttributes, PipeSet, create_renderer_job,
-    last_error, random_nonce, raw, set_handle_inheritance,
+    grant_shader_compiler_access, last_error, random_nonce, raw, set_handle_inheritance,
 };
 use crate::branding::UserAgentMode;
 use crate::limits::{
@@ -122,6 +122,7 @@ pub(super) fn launch(options: &RendererLaunchOptions) -> Result<LaunchedRenderer
     }
     let job = create_renderer_job(options.memory_budget)?;
     let sid = AppContainerSid::create_renderer()?;
+    grant_shader_compiler_access(&options.executable, &sid);
     let mut inherited_handles = media_handles.clone();
     inherited_handles.push(raw(&diagnostics.child_output));
     let attributes = LaunchAttributes::with_inherited(

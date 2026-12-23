@@ -17,7 +17,6 @@ fn arguments(kind: &str, packed: bool) -> Vec<JsValue> {
             ("transform", serde_json::json!([1, 0.1, -0.2, 1, 11, 12])),
             ("dash", serde_json::json!([2.5, 1.25])),
             ("dash_offset", serde_json::json!(-0.5)),
-            ("antialias", serde_json::json!(true)),
         ] {
             request[name] = value;
         }

@@ -92,6 +92,23 @@ pub(super) fn render_sparse_layer(
     )
 }
 
+/// Whether the blurred shape stays inside the working budget, whatever it covers.
+pub(super) fn fits([width, height]: [u32; 2], blur: f64, offset: [f64; 2]) -> bool {
+    if !blur.is_finite() || blur < 0.0 || offset.iter().any(|value| !value.is_finite()) {
+        return false;
+    }
+    let padding = padding(blur.min(MAX_SIGMA * 2.0) / 2.0);
+    (width as usize + padding as usize * 2)
+        .checked_mul(height as usize + padding as usize * 2)
+        .is_some_and(|pixels| pixels <= MAX_WORKING_PIXELS)
+}
+
+/// The Gaussian kernel is truncated at three standard deviations. Retain
+/// transparent border pixels so edge extension cannot feed alpha back in.
+fn padding(sigma: f64) -> u32 {
+    (sigma * 3.0).ceil() as u32 + 3
+}
+
 /// A source rectangle is storage only: omitted pixels are transparent. Its
 /// origin remains in whole-bitmap coordinates throughout Gaussian sampling.
 pub(super) fn render_region_layer(
@@ -140,9 +157,7 @@ pub(super) fn render_region_layer(
         return Some(Layer::empty());
     }
     let sigma = blur.min(MAX_SIGMA * 2.0) / 2.0;
-    // The Gaussian kernel is truncated at three standard deviations. Retain
-    // transparent border pixels so edge extension cannot feed alpha back in.
-    let padding = (sigma * 3.0).ceil() as u32 + 3;
+    let padding = padding(sigma);
     let mask_width = bounds[2] - bounds[0] + padding * 2;
     let mask_height = bounds[3] - bounds[1] + padding * 2;
     let mask_pixels = (mask_width as usize).checked_mul(mask_height as usize)?;

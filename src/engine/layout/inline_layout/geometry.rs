@@ -4,7 +4,7 @@
 use super::*;
 
 pub(in crate::engine::layout) fn include(
-    bounds: &mut HashMap<NodeId, RectF>,
+    bounds: &mut crate::engine::dom::node::NodeMap<NodeId, RectF>,
     id: NodeId,
     rect: RectF,
 ) {

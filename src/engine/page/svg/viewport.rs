@@ -2,9 +2,10 @@
 //! SVG 2 §8.3/§8.12: the containing CSS box establishes the initial viewport;
 //! neither that used size nor device density changes the element's intrinsic size.
 //! https://www.w3.org/TR/SVG2/coords.html#SVGViewport
+use super::references::{Dependencies, Touched};
 use super::*;
 use crate::engine::dom::NodeId;
-use crate::engine::layout::{DisplayItem, LayoutOutput};
+use crate::engine::layout::{DisplayItem, LayoutOutput, block::filter::ImageFilter};
 use std::collections::HashMap;
 use std::sync::Arc;
 mod raster;
@@ -16,6 +17,8 @@ const MAX_RETAINED_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub(in crate::engine::page) struct State {
     pub versions: HashMap<NodeId, u64>,
     pub enabled: bool,
+    /// What each serialized drawing uses outside itself.
+    dependencies: HashMap<NodeId, Dependencies>,
     entries: HashMap<String, Entry>,
     intrinsic: HashMap<String, (u32, u32)>,
 }
@@ -42,8 +45,36 @@ impl State {
 
     pub fn retain(&mut self, ids: &HashSet<NodeId>, keys: &HashSet<String>) {
         self.versions.retain(|id, _| ids.contains(id));
+        self.dependencies.retain(|id, _| ids.contains(id));
         self.entries.retain(|key, _| keys.contains(key));
         self.intrinsic.retain(|key, _| keys.contains(key));
+    }
+
+    /// Whether a change to `touched` alone can alter any drawing, or have added one.
+    pub fn reached_by(&self, touched: &Touched) -> bool {
+        !touched.svg_elements.is_empty()
+            || self
+                .dependencies
+                .values()
+                .any(|dependencies| dependencies.touched_by(touched))
+    }
+
+    /// Whether `node`'s last image is still right after a change to `touched` alone.
+    pub fn is_untouched(&self, node: NodeId, touched: &Touched) -> bool {
+        self.versions.contains_key(&node)
+            && !touched.svg_elements.contains(&node)
+            && self
+                .dependencies
+                .get(&node)
+                .is_some_and(|dependencies| !dependencies.touched_by(touched))
+    }
+
+    /// Without `dependencies` the drawing is checked after every change.
+    pub fn note_dependencies(&mut self, node: NodeId, dependencies: Option<Dependencies>) {
+        match dependencies {
+            Some(dependencies) => self.dependencies.insert(node, dependencies),
+            None => self.dependencies.remove(&node),
+        };
     }
 
     pub fn forget(&mut self, key: &str) {
@@ -156,15 +187,21 @@ impl Requests {
     fn collect(&mut self, items: &[DisplayItem], density: f32) {
         for item in items {
             match item {
-                DisplayItem::Image { rect, url, .. }
-                    if url.starts_with("inline-svg:") && rect.width > 0. && rect.height > 0. =>
-                {
+                DisplayItem::Image { rect, url, .. } => {
+                    // A filtered image is derived from the raster its source is painted at.
+                    let (mut rect, mut url) = (*rect, url.as_str());
+                    while let Some((filter, source)) = ImageFilter::parse(url) {
+                        (rect, url) = (filter.source_rect(rect), source);
+                    }
+                    if !url.starts_with("inline-svg:") || rect.width <= 0. || rect.height <= 0. {
+                        continue;
+                    }
                     let request = Request::new(rect.width, rect.height, density);
                     if let Some(&index) = self.indices.get(url) {
                         self.ordered[index].1 = request;
                     } else if self.ordered.len() < MAX_INLINE_SVGS {
-                        self.indices.insert(url.clone(), self.ordered.len());
-                        self.ordered.push((url.clone(), request));
+                        self.indices.insert(url.to_owned(), self.ordered.len());
+                        self.ordered.push((url.to_owned(), request));
                     }
                 }
                 DisplayItem::BeginCssMask { layers, .. } => self.collect(layers, density),

@@ -22,6 +22,10 @@ pub(super) fn copy(style: &mut ComputedStyle, source: &ComputedStyle, property: 
         "mask" | "-webkit-mask" => {
             style.mask_image.clone_from(&source.mask_image);
             style.mask_layers.clone_from(&source.mask_layers);
+            style.mask_composites.clone_from(&source.mask_composites);
+        }
+        "mask-composite" | "-webkit-mask-composite" => {
+            style.mask_composites.clone_from(&source.mask_composites);
         }
         "mask-image" | "-webkit-mask-image" => style.mask_image.clone_from(&source.mask_image),
         "mask-position" | "-webkit-mask-position" => {

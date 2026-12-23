@@ -24,6 +24,7 @@ pub(super) fn resolve(
     contributions: &[(usize, usize, f32)],
     gap: f32,
     available: Option<f32>,
+    stretch: bool,
 ) {
     let mut spans = contributions.to_vec();
     spans.sort_by_key(|&(start, end, _)| end - start);
@@ -63,6 +64,10 @@ pub(super) fn resolve(
             flex_size.max((height - nonflex - gap * (end - start - 1) as f32) / factors.max(1.0));
     }
     if let Some(available) = available {
+        if stretch && !(0..heights.len()).any(|i| fraction(tracks.get(i)) > 0.0) {
+            stretch_automatic_rows(tracks, heights, gap, available);
+            return;
+        }
         let nonflex: f32 = heights
             .iter()
             .enumerate()
@@ -105,6 +110,30 @@ pub(super) fn resolve(
     }
 }
 
+/// Rows with an automatic maximum share the leftover space equally.
+/// https://drafts.csswg.org/css-grid-1/#algo-stretch
+fn stretch_automatic_rows(tracks: &[GridTrack], heights: &mut [f32], gap: f32, available: f32) {
+    let automatic = |index: usize| {
+        let track = tracks.get(index);
+        match track {
+            Some(GridTrack::MinMax(_, maximum)) => matches!(**maximum, GridTrack::Auto),
+            Some(track) => matches!(track, GridTrack::Auto),
+            None => true,
+        }
+    };
+    let count = (0..heights.len()).filter(|&index| automatic(index)).count();
+    let used = heights.iter().sum::<f32>() + gap * heights.len().saturating_sub(1) as f32;
+    let free = available - used;
+    if count == 0 || free <= 0.0 {
+        return;
+    }
+    for (index, height) in heights.iter_mut().enumerate() {
+        if automatic(index) {
+            *height += free / count as f32;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +163,24 @@ mod tests {
     }
 
     #[test]
+    fn automatic_rows_stretch_into_a_definite_container_only() {
+        let tracks = [
+            GridTrack::Auto,
+            GridTrack::Fixed(Length::Px(20.0)),
+            GridTrack::Auto,
+        ];
+        let resolved = |available, stretch| {
+            let mut sizes = [10.0, 20.0, 30.0];
+            resolve(&tracks, &mut sizes, &[], 5.0, available, stretch);
+            sizes
+        };
+        assert_eq!(resolved(Some(110.0), true), [30.0, 20.0, 50.0]);
+        assert_eq!(resolved(Some(110.0), false), [10.0, 20.0, 30.0]);
+        assert_eq!(resolved(Some(40.0), true), [10.0, 20.0, 30.0]);
+        assert_eq!(resolved(None, true), [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
     fn intrinsic_spans_respect_fixed_rows_and_flex_ratios() {
         let mut sizes = [20.0, 10.0, 0.0];
         resolve(
@@ -146,6 +193,7 @@ mod tests {
             &[(0, 3, 100.0)],
             5.0,
             None,
+            true,
         );
         assert_eq!(sizes, [20.0, 40.0, 30.0]);
         let mut sizes = [30.0, 0.0, 0.0];
@@ -159,6 +207,7 @@ mod tests {
             &[(0, 3, 180.0)],
             0.0,
             None,
+            true,
         );
         assert_eq!(sizes, [30.0, 100.0, 50.0]);
     }

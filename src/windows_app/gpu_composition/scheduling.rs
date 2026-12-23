@@ -23,7 +23,9 @@ impl BrowserState {
 
     pub(in crate::windows_app) unsafe fn request_gpu_composition(&mut self) {
         if self.processing_background_tab
-            || (self.gpu_canvases.is_empty() && self.gpu_compositor.is_none())
+            || (self.gpu_canvases.is_empty()
+                && self.gpu_compositor.is_none()
+                && !self.gpu_page.is_promoted())
         {
             return;
         }
@@ -32,6 +34,17 @@ impl BrowserState {
             .get_or_insert(Instant::now());
         self.paint_opportunity.request(Instant::now());
         SetTimer(self.window, RETRY_TIMER, 8, null());
+    }
+
+    /// Repaints an active composition at the current scroll position. The CPU painter leaves
+    /// page content alone while one is active, so moving retained window pixels cannot scroll it.
+    pub(in crate::windows_app) unsafe fn compose_gpu_scroll(&mut self) -> bool {
+        if !self.gpu_content_active() {
+            return false;
+        }
+        self.request_gpu_composition();
+        self.flush_gpu_composition();
+        self.gpu_content_active()
     }
 
     pub(in crate::windows_app) unsafe fn flush_gpu_composition(&mut self) {

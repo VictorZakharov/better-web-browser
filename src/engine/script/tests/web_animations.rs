@@ -384,3 +384,25 @@ fn adding_a_property_to_running_effect_uses_its_underlying_value() {
         Some("30px:0.5")
     );
 }
+
+#[test]
+fn a_target_outside_the_document_shows_its_current_value_once_it_is_back() {
+    let (dom, outcome) = execute_html(
+        r#"<body><div id=target></div><script>
+        const target = document.getElementById('target');
+        const animation = target.animate([{opacity: 0}, {opacity: 1}], {duration: 1000, iterations: Infinity});
+        target.remove();
+        let frames = 0;
+        const step = () => {
+            if (++frames < 5) return requestAnimationFrame(step);
+            document.body.append(target);
+            const shown = Number(getComputedStyle(target).opacity), now = animation.currentTime % 1000 / 1000;
+            document.body.setAttribute('data-result', now > 0 && Math.abs(shown - now) < .05 ? 'pass' : `${shown} ${now}`);
+        };
+        requestAnimationFrame(step);
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let body = dom.elements_named("body").next().unwrap();
+    assert_eq!(body.attr("data-result").as_deref(), Some("pass"));
+}

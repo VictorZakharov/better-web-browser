@@ -8,8 +8,8 @@ license = "MIT"
 [workspace]
 # Engine areas that rarely depend upward live in their own crates so an edit
 # there rebuilds and tests only that crate. See docs/crate-layout.md.
-members = [".", "crates/platform", "crates/webgl"]
-default-members = [".", "crates/platform", "crates/webgl"]
+members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
+default-members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
 
 [workspace.dependencies]
 # BSD-3-Clause ANGLE/GLES2 + WebGL shader validation, built from locked source.
@@ -49,6 +49,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Isolation",
     "Win32_System_Console",
@@ -136,6 +137,7 @@ webm-iterable = "=0.7.1"
 
 [target.'cfg(windows)'.dependencies]
 breeze-webgl = { version = "0.1.0", path = "crates/webgl" }
+breeze-webgpu = { version = "0.1.0", path = "crates/webgpu" }
 accesskit = "0.24.1"
 accesskit_windows = "0.34.0"
 fontique = { version = "0.11.1", default-features = false, features = ["system"] }
@@ -171,6 +173,15 @@ mozangle = { git = "https://github.com/VictorZakharov/mozangle", rev = "3bd11ac7
 paste = { path = "vendor/paste-complete" }
 # Pinned usvg with a documented descendant textLength layout correction.
 usvg = { path = "vendor/usvg" }
+# wgpu 31.0.1 with specification fixes. Provenance: docs/wgpu-patch.md.
+naga = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+naga-types = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-core = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-core-deps-windows = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-hal = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-naga-bridge = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-sync = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
+wgpu-types = { git = "https://github.com/VictorZakharov/wgpu", rev = "6f62967c3466074d678c74fccfd96d40109e9b36" }
 
 [lib]
 name = "better_web_browser"

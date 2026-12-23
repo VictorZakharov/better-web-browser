@@ -17,7 +17,7 @@ pub(super) fn dispatch(
     }
     if operation == "fontFaceCSSFaces" {
         // Workers have FontFaceSource, but no CSS-connected faces or document.
-        return Ok(Some(js_string("[]".into())));
+        return Ok(Some(JsValue::null()));
     }
     if let Some((value, _)) =
         host_call::font_host::resources::dispatch(operation, args, &mut state.loaded_web_fonts)?
@@ -37,6 +37,9 @@ pub(super) fn dispatch(
         return Ok(Some(value));
     }
     if let Some(value) = canvas_host::webgl::dispatch(operation, args, &mut state.webgl)? {
+        return Ok(Some(value));
+    }
+    if let Some(value) = canvas_host::webgpu::dispatch(operation, args, &mut state.webgpu)? {
         return Ok(Some(value));
     }
     if let Some(value) = image_frames::dispatch(operation, args, &mut state.image_frames)? {

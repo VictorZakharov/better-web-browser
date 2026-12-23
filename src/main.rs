@@ -6,11 +6,25 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Commit an allocator page only as far as it is used. Every thread keeps pages for each size
+/// class, so a renderer with 50 workers otherwise holds about 200 MB of untouched ones.
+#[cfg(target_os = "windows")]
+fn commit_allocator_pages_on_demand() {
+    /// `mi_option_page_commit_on_demand` in mimalloc 3, which the crate does not name.
+    const PAGE_COMMIT_ON_DEMAND: std::ffi::c_int = 40;
+    unsafe extern "C" {
+        fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+    }
+    // SAFETY: mimalloc is this binary's allocator, and options may change at any time.
+    unsafe { mi_option_set(PAGE_COMMIT_ON_DEMAND, 1) };
+}
+
 #[cfg(target_os = "windows")]
 mod windows_app;
 
 #[cfg(target_os = "windows")]
 fn main() {
+    commit_allocator_pages_on_demand();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(result) = better_web_browser::capture_process::run_child_from_args(&arguments) {
         if result.is_err() {

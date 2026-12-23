@@ -177,7 +177,7 @@ fn rejected_channel_options_do_not_consume_graph_node_slots() {
                 if (!rejected) throw Error('invalid channel count accepted');
             }
         }
-        for (let i = 0; i < 255; ++i) context.createGain();
+        for (let i = 0; i < 1023; ++i) context.createGain();
         let name;
         try { context.createGain(); } catch (error) { name = error.name; }
         if (name !== 'NotSupportedError') throw Error('graph node quota not enforced');

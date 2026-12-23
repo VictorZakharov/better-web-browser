@@ -133,7 +133,7 @@ fn element_and_range_expose_static_branded_rectangle_lists() {
     );
     let target = dom.elements_named("div").next().unwrap();
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.test/");
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 10.0,

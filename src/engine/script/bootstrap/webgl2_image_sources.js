@@ -14,7 +14,8 @@
     const webGl2ImagePixels = (context,source,width,height,depth,format,type,volume) => {
         // A DOM overload is incompatible with PIXEL_UNPACK_BUFFER, even when
         // the source has no decoded frame. Validate without reading any pixels.
-        if (webGlCall(context,'getParameter',[0x88ef])) { webGlError(context,0x0502); return null; }
+        const unpack=webGlState(context).unpack;
+        if (unpack.buffer ?? webGlCall(context,'getParameter',[0x88ef])) { webGlError(context,0x0502); return null; }
         const rgba8=format===0x1908 && type===0x1401;
         const borrowedCanvas=rgba8 && (canvasSourceSetHas(offscreenCanvasBrands,source) ||
             canvasSourceElement(source,'canvas'));
@@ -36,9 +37,9 @@
         if (!components || !constructor || integer && type!==0x1401) { webGlError(context,0x0502); return null; }
         if (width===undefined) width=snapshot.width;
         if (height===undefined) height=snapshot.height;
-        const skipPixels=webGlCall(context,'getParameter',[0x0cf4]), skipRows=webGlCall(context,'getParameter',[0x0cf3]);
-        const imageHeight=volume ? webGlCall(context,'getParameter',[0x806e])||height : height;
-        const skipImages=volume ? webGlCall(context,'getParameter',[0x806d]) : 0;
+        const skipPixels=unpack[0x0cf4], skipRows=unpack[0x0cf3];
+        const imageHeight=volume ? unpack[0x806e]||height : height;
+        const skipImages=volume ? unpack[0x806d] : 0;
         if (width<0 || height<0 || depth<0) { webGlError(context,0x0501); return null; }
         const lastRow=skipRows+skipImages*imageHeight+(canvasPrivateMath.max(1,depth)-1)*imageHeight+height;
         if (skipPixels+width>snapshot.width || lastRow>snapshot.height ||

@@ -38,6 +38,12 @@ impl Coverage {
         while cursor < length {
             if bytes[cursor] == 0 {
                 cursor += 1;
+                while bytes
+                    .get(cursor..cursor + 8)
+                    .is_some_and(|word| word == [0; 8])
+                {
+                    cursor += 8;
+                }
                 continue;
             }
             let start = cursor;
@@ -76,6 +82,14 @@ impl Coverage {
 
     pub(super) fn len(&self) -> usize {
         self.length
+    }
+
+    /// Stored samples: all of them, or only the covered runs of a sparse mask.
+    pub(super) fn samples(&self) -> usize {
+        match &self.storage {
+            Storage::Dense(bytes) => bytes.len(),
+            Storage::Sparse { samples, .. } => samples.len(),
+        }
     }
 
     /// Actual retained payload storage, including span records. Boxed slices

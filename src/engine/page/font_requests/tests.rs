@@ -44,7 +44,7 @@ fn font_usage_does_not_hydrate_a_sparse_display_none_subtree() {
     let hidden = page.dom.elements_named("p").next().unwrap();
     let count = styles.styles.len();
     assert!(!styles.styles.contains_key(&hidden.id()));
-    page.request_visible_fonts(&mut styles);
+    page.request_visible_fonts(&mut styles, None);
     assert_eq!(styles.styles.len(), count);
     assert!(!styles.styles.contains_key(&hidden.id()));
     let fonts = page

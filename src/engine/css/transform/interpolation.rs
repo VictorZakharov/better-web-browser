@@ -2,14 +2,40 @@
 //! Percentage translations remain deferred; they must not become pixels at parse time.
 use super::*;
 use crate::engine::css::values::math::Expression;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 mod matrix;
+
+const MAX_PARSED_ENDPOINTS: usize = 128;
+
+/// `parse_transform`, remembered: a running animation interpolates the same endpoints every
+/// frame.
+fn parse_endpoint(value: &str) -> Option<Rc<TransformList>> {
+    thread_local! {
+        static PARSED: RefCell<HashMap<String, Option<Rc<TransformList>>>> = RefCell::default();
+    }
+    PARSED.with_borrow_mut(|parsed| {
+        if let Some(known) = parsed.get(value) {
+            return known.clone();
+        }
+        let list = parse_transform(value).map(Rc::new);
+        if parsed.len() >= MAX_PARSED_ENDPOINTS {
+            parsed.clear();
+        }
+        if value.len() <= 1024 {
+            parsed.insert(value.to_owned(), list.clone());
+        }
+        list
+    })
+}
 
 pub(crate) fn interpolate(from: &str, to: &str, progress: f64) -> Option<String> {
     if !progress.is_finite() || progress.abs() > f64::from(f32::MAX) {
         return None;
     }
-    let first = parse_transform(from)?;
-    let last = parse_transform(to)?;
+    let first = parse_endpoint(from)?;
+    let last = parse_endpoint(to)?;
     if first.is_none() && last.is_none() {
         return Some("none".into());
     }
@@ -68,11 +94,29 @@ pub(crate) fn interpolate(from: &str, to: &str, progress: f64) -> Option<String>
             break;
         }
     }
+    // Plain numbers and lengths always pass admission.
+    let plain = result.len() <= 16 && result.iter().all(is_plain);
     let result = serialize_transform(&TransformList(result));
+    if plain {
+        return Some(result);
+    }
     // Composed authored expressions can exceed the ordinary admission budget.
     // Keep its fail-closed contract; a rejected interpolation stays discrete.
     parse_transform(&result)?;
     Some(result)
+}
+
+fn is_plain(operation: &Operation) -> bool {
+    match operation {
+        Operation::Translate(translate) => [&translate.x, &translate.y]
+            .into_iter()
+            .all(|length| matches!(length, Length::Px(value) if value.is_finite())),
+        Operation::Scale(values) | Operation::Skew(values) => {
+            values.iter().all(|value| value.is_finite())
+        }
+        Operation::Rotate(value) => value.is_finite(),
+        Operation::Matrix(_) => false,
+    }
 }
 
 fn primitive(a: &Operation, b: &Operation, p: f64) -> Option<Operation> {

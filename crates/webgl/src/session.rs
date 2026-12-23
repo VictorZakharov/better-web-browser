@@ -4,18 +4,22 @@ use super::{
 };
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, OnceLock, Weak, mpsc},
     time::Duration,
 };
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A batch may hold shader compiles and uploads that each had the time above to themselves.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(10);
 static OWNER: OnceLock<Option<mpsc::SyncSender<Request>>> = OnceLock::new();
 static RETIRED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 type Bitmap = (u32, u32, Vec<u8>);
 enum Operation {
     Create(u32, u32, String, Weak<()>, bool),
     Command(u32, String, Option<Vec<u8>>),
+    /// A query whose asker may stop waiting for the answer.
+    Poll(u32, String),
     Batch(Vec<(u32, super::command_batch::Entry)>),
     Pixels(u32, String, Option<Vec<u8>>),
     Snapshot(u32, bool),
@@ -35,7 +39,7 @@ enum Reply {
     Snapshot(Option<Bitmap>),
     GpuFrame(Result<super::GpuFrameExport, String>),
     PaintFallback(Result<Option<Bitmap>, String>),
-    TaskBoundary(Vec<u32>),
+    TaskBoundary(Vec<u32>, FenceNews),
     ResourceDiagnostics(Vec<String>),
     Profiling,
     #[cfg(test)]
@@ -50,6 +54,7 @@ struct Request {
 mod ownership_tests;
 mod realm;
 pub use realm::Contexts;
+pub(super) use realm::FenceNews;
 mod submission;
 use submission::{Submitted, submit};
 
@@ -60,9 +65,9 @@ fn request(operation: Operation) -> Option<Reply> {
 fn owner() -> Option<&'static mpsc::SyncSender<Request>> {
     OWNER
         .get_or_init(|| {
-            // Only one pending large upload is admitted. This thread owns display creation,
+            // Realms bound their own queues, see `MAX_FLIGHTS`. This thread owns display creation,
             // GLSL compiler TLS, drawing and final destruction for every realm in the renderer.
-            let (sender, incoming) = mpsc::sync_channel(1);
+            let (sender, incoming) = mpsc::sync_channel(256);
             std::thread::Builder::new()
                 .name("breeze-webgl".into())
                 .stack_size(8 * 1024 * 1024)
@@ -104,7 +109,11 @@ fn run(incoming: mpsc::Receiver<Request>) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let batch_ids: HashSet<_> = match &operation {
-            Operation::Batch(commands) => commands.iter().map(|(id, _)| *id).collect(),
+            Operation::Batch(commands) => commands
+                .iter()
+                .flat_map(super::command_batch::contexts)
+                .copied()
+                .collect(),
             _ => HashSet::new(),
         };
         let (response, orphan) = match operation {
@@ -124,6 +133,9 @@ fn run(incoming: mpsc::Receiver<Request>) {
                 Reply::Command(backend.execute_owned(id, &command, bytes)),
                 Some(id),
             ),
+            Operation::Poll(id, command) => {
+                (Reply::Command(backend.execute(id, &command, None)), None)
+            }
             Operation::Batch(commands) => (Reply::Batch(backend.execute_batch(commands)), None),
             Operation::Snapshot(id, straight_alpha) => (
                 Reply::Snapshot(if straight_alpha {
@@ -138,11 +150,11 @@ fn run(incoming: mpsc::Receiver<Request>) {
                 (Reply::PaintFallback(backend.paint_fallback(id)), Some(id))
             }
             Operation::TaskBoundary(ids) => {
-                let lost = backend.complete_task(&ids);
+                let (lost, news) = backend.complete_task(&ids);
                 for id in &lost {
                     leases.remove(id);
                 }
-                (Reply::TaskBoundary(lost), None)
+                (Reply::TaskBoundary(lost, news), None)
             }
             Operation::ResourceDiagnostics(ids) => (
                 Reply::ResourceDiagnostics(backend.resource_diagnostics(&ids)),

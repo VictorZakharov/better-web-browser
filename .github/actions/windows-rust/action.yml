@@ -61,6 +61,14 @@ runs:
     - name: Check ANGLE binding compiler
       shell: pwsh
       run: ./scripts/prepare-angle.ps1
+    - name: Restore shader compiler
+      uses: actions/cache@v6
+      with:
+        path: target/native-cache/dxc-*
+        key: windows-dxc-${{ hashFiles('scripts/prepare-dxc.ps1') }}
+    - name: Prepare shader compiler
+      shell: pwsh
+      run: ./scripts/prepare-dxc.ps1 -Profile debug
     - name: Flush Cargo source volume before caching
       if: inputs.populate-source-cache == 'true' && steps.sources.outputs.cache-hit != 'true'
       shell: pwsh

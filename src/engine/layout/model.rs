@@ -75,6 +75,10 @@ pub enum DisplayItem {
     BeginCssMask {
         bounds: RectF,
         layers: Vec<DisplayItem>,
+        /// How each layer combines with the ones before it; missing entries use `add`.
+        operators: Vec<crate::engine::css::MaskComposite>,
+        /// A `clip-path` polygon. The mask is then its coverage alone and `layers` is empty.
+        outline: Option<crate::engine::css::ClipOutline>,
     },
     BeginMask {
         bounds: RectF,
@@ -162,12 +166,12 @@ pub struct LayoutOutput {
     pub(crate) transformed: super::transforms::Geometry,
     /// Immutable when published to script; never serialized to the browser process.
     pub fragments: std::sync::Arc<FragmentGeometry>,
-    pub(crate) sticky_offsets: HashMap<NodeId, (f32, f32)>,
+    pub(crate) sticky_offsets: crate::engine::dom::node::NodeMap<NodeId, (f32, f32)>,
     pub sticky_layers: Vec<super::StickyLayer>,
     /// Renderer-local scrollports; positions are unscrolled document coordinates.
-    pub scroll_boxes: HashMap<NodeId, super::ScrollBox>,
+    pub scroll_boxes: crate::engine::dom::node::NodeMap<NodeId, super::ScrollBox>,
     /// Native rectangular clip paths, retained for input hit testing.
-    pub clip_paths: HashMap<NodeId, RectF>,
+    pub clip_paths: crate::engine::dom::node::NodeMap<NodeId, RectF>,
     /// Computed visibility and pointer-events eligibility for input hit testing.
     pub hit_excluded: HashSet<NodeId>,
     pub items: Vec<DisplayItem>,
@@ -175,9 +179,9 @@ pub struct LayoutOutput {
     pub background: Color,
     pub forms: HashMap<NodeId, FormSpec>,
     /// Renderer-local element border boxes used only by opt-in page diagnostics.
-    pub node_bounds: HashMap<NodeId, RectF>,
+    pub node_bounds: crate::engine::dom::node::NodeMap<NodeId, RectF>,
     /// Untransformed used boxes, retained in the renderer for ResizeObserver (never sent over IPC).
-    pub resize_boxes: HashMap<NodeId, ResizeBox>,
+    pub resize_boxes: crate::engine::dom::node::NodeMap<NodeId, ResizeBox>,
     /// Renderer-local back-to-front element order used by fallback hit testing. This stays next
     /// to layout rather than the wire presentation so input and paint use one stacking result.
     pub node_paint_order: Vec<NodeId>,

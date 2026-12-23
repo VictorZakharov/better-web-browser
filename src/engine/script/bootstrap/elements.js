@@ -139,7 +139,7 @@
         }
         getAttribute(name) {
             name = normalizedQualifiedName(this, name);
-            return host('attrGet', nodeId(this), name);
+            return attributeText(this, name);
         }
         getAttributeNS(namespace, localName) {
             namespace = normalizedNamespace(namespace);
@@ -197,7 +197,7 @@
             maybeRefreshNamedProperties(this, record.namespace, record.localName, record.value, null);
             if (record.namespace === null) maybeRefreshPatternVerdict(this, record.localName);
         }
-        hasAttribute(name) { return host('attrHas', nodeId(this), normalizedQualifiedName(this, name)); }
+        hasAttribute(name) { return attributeText(this, normalizedQualifiedName(this, name)) !== null; }
         hasAttributeNS(namespace, localName) {
             namespace = normalizedNamespace(namespace);
             return host('attrHasNs', nodeId(this), namespace || '', String(localName));

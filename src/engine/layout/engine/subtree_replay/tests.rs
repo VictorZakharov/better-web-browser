@@ -99,7 +99,7 @@ fn normalized(value: &impl std::fmt::Debug) -> String {
     output
 }
 
-fn sorted<V: std::fmt::Debug>(map: &HashMap<NodeId, V>) -> Vec<String> {
+fn sorted<V: std::fmt::Debug>(map: &crate::engine::dom::node::NodeMap<NodeId, V>) -> Vec<String> {
     let mut entries = map
         .iter()
         .map(|(id, value)| normalized(&(id, value)))

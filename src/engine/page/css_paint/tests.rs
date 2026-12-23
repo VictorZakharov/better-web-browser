@@ -185,7 +185,14 @@ fn resizing_retires_previous_generation_and_non_css_resources_survive() {
 fn excessive_dimensions_omit_paint_without_allocating_or_crossing_ipc() {
     let mut page = Page::parse("", "https://example.test/");
     let mut layout = LayoutOutput {
-        items: vec![item(100_000.0, 100_000.0)],
+        items: vec![DisplayItem::CssGradient {
+            clip_rect: rect(100_000.0, 100_000.0),
+            tile_rect: rect(100_000.0, 100_000.0),
+            gradient: gradient("linear-gradient(red, blue)", 100_000.0, 100_000.0),
+            radius: 1.0,
+            repeat_x: true,
+            repeat_y: true,
+        }],
         ..Default::default()
     };
     page.prepare_css_images(&mut layout);
@@ -197,4 +204,108 @@ fn excessive_dimensions_omit_paint_without_allocating_or_crossing_ipc() {
             ..
         }
     ));
+}
+
+#[test]
+fn reduced_gradients_match_device_resolution_when_the_nearest_texel_is_repeated() {
+    let (width, height) = (400_u32, 300_u32);
+    for (value, most_texels) in [
+        ("linear-gradient(#10141c, #1c1410)", 40),
+        ("linear-gradient(to right, transparent, #00000080)", 600),
+        ("linear-gradient(105deg, #000000b0, #0000)", 60_000),
+        (
+            "radial-gradient(circle at 30% 40%, #ffb06430, transparent 60%)",
+            60_000,
+        ),
+        ("linear-gradient(to right, red 50%, blue 50%)", 400),
+        ("repeating-linear-gradient(red 0 2px, blue 2px 4px)", 300),
+    ] {
+        let bounds = rect(width as f32, height as f32);
+        let gradient = gradient(value, bounds.width, bounds.height);
+        let item = DisplayItem::CssGradient {
+            clip_rect: bounds,
+            tile_rect: bounds,
+            gradient: gradient.clone(),
+            radius: 0.0,
+            repeat_x: true,
+            repeat_y: true,
+        };
+        let (texels_x, texels_y) = gradients::sufficient_size(&item, width, height);
+        assert!(
+            texels_x * texels_y <= most_texels,
+            "{value}: {texels_x}x{texels_y}"
+        );
+        let paint = |width, height| {
+            raster(bounds, bounds, &gradient, 0.0, true, true, width, height).unwrap()
+        };
+        let (full, reduced) = (paint(width, height), paint(texels_x, texels_y));
+        for y in 0..height {
+            for x in 0..width {
+                let expected = pixel(&full, x as usize, y as usize);
+                let shown = pixel(
+                    &reduced,
+                    (x * texels_x / width) as usize,
+                    (y * texels_y / height) as usize,
+                );
+                let error = expected
+                    .iter()
+                    .zip(shown)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max();
+                assert!(
+                    error <= Some(2),
+                    "{value} at {x},{y}: {expected:?} {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rounded_and_tiled_gradients_keep_device_resolution() {
+    for (radius, tile_width) in [(4.0, 100.0), (0.0, 20.0)] {
+        let DisplayItem::CssGradient { gradient, .. } = item(100.0, 50.0) else {
+            unreachable!()
+        };
+        let item = DisplayItem::CssGradient {
+            clip_rect: rect(100.0, 50.0),
+            tile_rect: rect(tile_width, 50.0),
+            gradient,
+            radius,
+            repeat_x: true,
+            repeat_y: true,
+        };
+        assert_eq!(gradients::sufficient_size(&item, 125, 63), (125, 63));
+    }
+}
+
+#[test]
+fn a_corner_ornament_takes_an_image_of_its_own_size() {
+    let mut page = Page::parse("", "https://example.test/");
+    let mut layout = LayoutOutput {
+        items: vec![DisplayItem::CssGradient {
+            clip_rect: rect(400.0, 500.0),
+            tile_rect: RectF {
+                x: 390.0,
+                y: 6.0,
+                width: 20.0,
+                height: 12.0,
+            },
+            gradient: gradient("linear-gradient(45deg, red 50%, blue 50%)", 20.0, 12.0),
+            radius: 0.0,
+            repeat_x: false,
+            repeat_y: false,
+        }],
+        ..Default::default()
+    };
+    page.prepare_css_images(&mut layout);
+    let DisplayItem::Image { rect, url, .. } = &layout.items[0] else {
+        panic!("the ornament is painted");
+    };
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (390.0, 6.0, 10.0, 12.0)
+    );
+    let image = &page.images[url];
+    assert_eq!((image.width, image.height), (10, 12));
 }

@@ -1,5 +1,7 @@
 use super::*;
+mod anonymous;
 mod columns;
+mod intrinsic;
 mod limits;
 mod placement;
 mod rows;
@@ -22,6 +24,28 @@ fn grid_cell(columns: &[f32], gap: f32, item: &GridItemPlacement) -> (f32, f32) 
     let width = columns[item.column..item.column_end].iter().sum::<f32>()
         + gap * item.column_end.saturating_sub(item.column + 1) as f32;
     (offset, width)
+}
+
+fn aligned_inline_size(
+    alignment: AlignItems,
+    cell_x: f32,
+    cell_width: f32,
+    item_width: f32,
+) -> (f32, f32, Option<UsedInlineSize>) {
+    let free_space = (cell_width - item_width).max(0.0);
+    let offset = match alignment {
+        AlignItems::Center => free_space / 2.0,
+        AlignItems::End => free_space,
+        AlignItems::Start | AlignItems::Stretch => 0.0,
+    };
+    (
+        cell_x + offset,
+        item_width,
+        Some(UsedInlineSize {
+            outer: item_width,
+            percentage_basis: cell_width,
+        }),
+    )
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
@@ -114,22 +138,38 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     .flex_item_basis(item, child_style, cell_width)
                     .min(cell_width)
                     .max(0.0);
-                let free_space = (cell_width - item_width).max(0.0);
-                let offset = match alignment {
-                    AlignItems::Center => free_space / 2.0,
-                    AlignItems::End => free_space,
-                    AlignItems::Start | AlignItems::Stretch => 0.0,
-                };
-                (
-                    cell_x + offset,
-                    item_width,
-                    Some(UsedInlineSize {
-                        outer: item_width,
-                        percentage_basis: cell_width,
-                    }),
-                )
+                aligned_inline_size(alignment, cell_x, cell_width, item_width)
             }
         }
+    }
+
+    fn ratio_item_inline_size(
+        &mut self,
+        container: &ComputedStyle,
+        item: &GridItemPlacement,
+        x: f32,
+        columns: &[f32],
+        gap: f32,
+        area_height: f32,
+    ) -> (f32, f32, Option<UsedInlineSize>) {
+        let (offset, cell_width) = grid_cell(columns, gap, item);
+        let style = self.styles.get(&item.node);
+        let padding = style.padding.resolve(cell_width, style.font_size);
+        let border = style.border_width.resolve(cell_width, style.font_size);
+        let width = aspect_ratio::automatic_outer_width(
+            style,
+            Some(area_height),
+            self.viewport,
+            padding.horizontal() + border.horizontal(),
+            padding.vertical() + border.vertical(),
+        )
+        .unwrap_or(0.0)
+            + style
+                .margin
+                .resolve(cell_width, style.font_size)
+                .horizontal();
+        let alignment = style.justify_self.unwrap_or(container.justify_items);
+        aligned_inline_size(alignment, x + offset, cell_width, width)
     }
 
     pub(super) fn layout_grid(
@@ -254,6 +294,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             &contributions,
             row_gap,
             containing_height,
+            style.align_content.stretches_tracks(),
         );
         let bottom =
             y + row_heights.iter().sum::<f32>() + row_gap * row_count.saturating_sub(1) as f32;
@@ -270,6 +311,17 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let area_height = row_heights[item.row..item.row_end].iter().sum::<f32>()
                 + row_gap * (item.row_end - item.row - 1) as f32;
             let child_style = self.styles.get(&item.node);
+            let (item_x, item_width, used_inline_size) = if used_inline_size.is_some()
+                && child_style.height.has_percentage()
+                && child_style.width == Length::Auto
+                && child_style.aspect_ratio != AspectRatio::Auto
+            {
+                // The row now gives the percentage height a basis, and through the aspect ratio
+                // the height gives the width.
+                self.ratio_item_inline_size(style, item, x, &column_widths, column_gap, area_height)
+            } else {
+                (item_x, item_width, used_inline_size)
+            };
             let alignment = child_style.align_self.unwrap_or(style.align_items);
             let stretch = alignment == AlignItems::Stretch
                 && child_style.height == Length::Auto

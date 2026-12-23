@@ -105,6 +105,8 @@ pub(super) struct DocumentRuntime {
     navigation: Option<navigation::StreamingInput>,
     pending_dynamic_script_fetch: Vec<PendingDynamicScriptFetch>,
     pending_resource_preloads: Vec<PendingResourceFetch>,
+    /// Pictures decoded for the responses about to be installed, by request.
+    decoded_images: HashMap<u64, Result<crate::engine::DecodedImage, String>>,
     resource_render_pending: bool,
     resource_event_pending: bool,
     resource_style_refresh_pending: bool,
@@ -246,6 +248,7 @@ impl DocumentRuntime {
         // Color-only retained presentations can refresh SVG input without
         // rebuilding geometry. Publish their current device rasters as well.
         self.page.prepare_inline_svg_images(&self.layout);
+        self.page.prepare_filtered_images(&self.layout);
         self.page.title = self.page.dom.title();
         if !self.diagnostic_selectors.is_empty()
             && outcome.diagnostics.len() < MAX_RUNTIME_REPORT_ENTRIES

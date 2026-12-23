@@ -13,6 +13,19 @@ pub(super) fn dispatch(
     mut output: v8::ReturnValue,
 ) {
     let input = v8::Local::new(scope, arguments.get(1));
+    if operation == "arrayBufferLock" {
+        // V8 then refuses every detach that does not name the same key.
+        // https://gpuweb.github.io/gpuweb/#dom-gpubuffer-getmappedrange
+        if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(input) {
+            let key: v8::Local<v8::Value> = if arguments.get(2).is_true() {
+                v8::Symbol::new(scope, None).into()
+            } else {
+                v8::undefined(scope).into()
+            };
+            buffer.set_detach_key(key);
+        }
+        return;
+    }
     let result = convert(scope, operation, input);
     match result {
         Ok(value) => output.set(value),
@@ -50,8 +63,10 @@ fn convert<'s>(
     if operation == "arrayBufferDetach" {
         let buffer = v8::Local::<v8::ArrayBuffer>::try_from(input)
             .map_err(|_| "transfer value is not an ArrayBuffer")?;
-        let _ = buffer.detach(None);
-        return Ok(v8::undefined(scope).into());
+        return match buffer.detach(None) {
+            Some(true) => Ok(v8::undefined(scope).into()),
+            _ => Err("transfer value cannot be detached"),
+        };
     }
     if operation == "cloneBinaryEncode" {
         let view = v8::Local::<v8::ArrayBufferView>::try_from(input)

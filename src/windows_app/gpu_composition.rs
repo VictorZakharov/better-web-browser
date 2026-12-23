@@ -11,6 +11,7 @@ mod leaves;
 mod painting;
 mod presentation;
 mod primitives;
+pub(super) mod promotion;
 mod shapes;
 
 use super::*;
@@ -37,13 +38,15 @@ impl Compositor {
     fn new(
         window: Hwnd,
         document: DocumentId,
-        frame: &PresentedGpuCanvas,
+        frame: Option<&PresentedGpuCanvas>,
         width: u32,
         height: u32,
         top: i32,
         budget: better_web_browser::renderer_budget::RendererBudget,
     ) -> Result<Self, String> {
-        let device = Device::hardware(Some((frame.frame.adapter_low, frame.frame.adapter_high)))?;
+        let device = Device::hardware(
+            frame.map(|canvas| (canvas.frame.adapter_low, canvas.frame.adapter_high)),
+        )?;
         let target = Target::new(&device, width, height)?;
         let presentation = presentation::Presentation::new(&device, window, width, height, top)?;
         Ok(Self {

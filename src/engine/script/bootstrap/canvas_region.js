@@ -14,7 +14,11 @@
         if (canvasPixelLength(region) <= MAX_CANVAS_REGION_SCRATCH_BYTES)
             canvasRegionScratch = region;
     };
-    const paintCanvasRegion = (state, left, top, right, bottom, paint) => {
+    // `paint` receives the region's pixels and returns them with the shape drawn source-over.
+    // For another operator it draws the shape alone, and the native compositor applies that.
+    // Operators that change pixels outside the shape never come here: they need a layer of
+    // the whole bitmap, see `canvasNeedsSourceLayer`.
+    const paintCanvasRegion = (state, left, top, right, bottom, paint, operator = 'source-over') => {
         const width = right - left, height = bottom - top, length = width * height * 4;
         const region = takeCanvasRegion(length);
         try {
@@ -27,7 +31,9 @@
                     copyCanvasPixelRow(region, row * width * 4, state.pixels,
                         ((row + top) * state.width + left) * 4, width * 4);
             }
-            const painted = paint(region);
+            const painted = operator === 'source-over' ? paint(region) :
+                canvasCompositeLayerHost('canvasCompositeLayer', region, paint(new canvasPixelArray(length)),
+                    operator, null, canvasBitmapIsOpaque(state.pixels));
             if (!painted || canvasPixelLength(painted) !== length) return false;
             if (width === state.width) {
                 copyCanvasPixelRow(state.pixels, top * width * 4, painted, 0, length);

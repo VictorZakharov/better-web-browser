@@ -54,6 +54,7 @@
             value = audioEnumAttribute(value, biquadTypes);
             if (value === null) return;
             state.type = value;
+            touchAudioNode(this);
         }
         getFrequencyResponse(frequencyHz, magResponse, phaseResponse) {
             if (!audioBiquadState.has(this))

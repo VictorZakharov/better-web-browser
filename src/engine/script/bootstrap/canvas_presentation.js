@@ -14,9 +14,26 @@
     const pendingGpuCanvases = new WeakSet();
     const placeholderOwners = new WeakMap();
 
+    // Whether a canvas is in a document changes only with a tree, so each paint checkpoint need
+    // not walk the ancestors of every canvas the page ever drew.
+    const canvasConnections = new WeakMap();
+    let canvasConnectionEpoch = -1, canvasConnectionParserEpoch = -1, canvasConnectionRound = 0;
+    const canvasConnected = canvas => {
+        if (canvasConnectionEpoch !== childListEpoch ||
+            canvasConnectionParserEpoch !== parserCollectionEpoch) {
+            canvasConnectionEpoch = childListEpoch;
+            canvasConnectionParserEpoch = parserCollectionEpoch;
+            canvasConnectionRound++;
+        }
+        const known = canvasPrivateWeakGet(canvasConnections, canvas);
+        if (known?.round === canvasConnectionRound) return known.connected;
+        const connected = host('isConnected', nodeId(canvas));
+        canvasPrivateWeakSet(canvasConnections, canvas, { round: canvasConnectionRound, connected });
+        return connected;
+    };
     const forgetDetachedCanvases = () => {
         canvasPrivateSetEach(presentedCanvases, canvas => {
-            if (canvas.isConnected) return;
+            if (canvasConnected(canvas)) return;
             canvasPrivateSetAdd(detachedCanvases, new canvasPrivateWeakRef(canvas));
             canvasPrivateSetDelete(presentedCanvases, canvas);
             canvasPrivateSetDelete(dirtyCanvases, canvas);
@@ -34,7 +51,7 @@
         canvasPrivateSetEach(detachedCanvases, reference => {
             const canvas = canvasPrivateDeref(reference);
             if (!canvas) { canvasPrivateSetDelete(detachedCanvases, reference); return; }
-            if (!canvas.isConnected || canvasPrivateSetSize(presentedCanvases) >= MAX_PRESENTED_CANVASES) return;
+            if (!canvasConnected(canvas) || canvasPrivateSetSize(presentedCanvases) >= MAX_PRESENTED_CANVASES) return;
             canvasPrivateSetAdd(presentedCanvases, canvas);
             canvasPrivateSetAdd(dirtyCanvases, canvas);
             canvasPrivateSetDelete(detachedCanvases, reference);
@@ -71,6 +88,13 @@
     // Extension draws use private context brands and are not methods of the
     // WebGLRenderingContext prototype. They still schedule the same paint checkpoint.
     dirtyWebGlCanvas = context => dirtyCanvas(webGlState(context).canvas);
+    // Tells WebGPU whether a paint checkpoint will end the canvas's frame.
+    dirtyWebGpuCanvas = surface => {
+        dirtyCanvas(surface);
+        const canvas = surface instanceof OffscreenCanvas
+            ? canvasPrivateWeakGet(placeholderOwners, surface) : surface;
+        return !!canvas && canvasPrivateSetHas(presentedCanvases, canvas) && canvasConnected(canvas);
+    };
     for (const name of ['clearRect', 'fillRect', 'strokeRect', 'putImageData',
         'fill', 'stroke', 'drawImage', 'fillText', 'strokeText', 'drawFocusIfNeeded', 'reset'])
         paintMethod(CanvasRenderingContext2D.prototype, name);
@@ -156,7 +180,9 @@
             if (!gpuFallback && !pendingGpu && canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height &&
                 backing?.mode === 'webgl') {
                 const native = webGlContexts.get(backing.context);
-                if (native && !native.lost && webGlCall(backing.context, 'drawingBufferDirty') === false) {
+                // The owner checks this itself for a frame it publishes.
+                if (native && !native.lost && (native.api !== 'webgl2' || native.framesDeclined || !host('canvasSharesFrames')) &&
+                    !canvasPrivateWeakSetHas(gpuPresentedCanvases, canvas) && webGlCall(backing.context, 'drawingBufferDirty') === false) {
                     canvasPrivateSetDelete(dirtyCanvases, canvas);
                     continue;
                 }
@@ -172,17 +198,26 @@
             // A dirty native WebGL frame needs no JavaScript pixel cache for
             // painting. The embedder owns this bounded transfer until the hook
             // returns; public bitmap/export consumers still snapshot independently.
-            const transfer = !canvasOffscreenDetached(placeholder) && width && height &&
-                output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
-                    canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu) : null;
+            const paintable = !canvasOffscreenDetached(placeholder) && width && height;
+            const transfer = paintable && output.mode === 'webgpu'
+                // The first frame crosses as pixels. A resized canvas that already
+                // shares frames keeps its last one until the new size is ready:
+                // reading pixels back waits for the GPU.
+                ? webGpuCanvas.paint(output, nodeId(canvas), gpuFallback || !canvasPrivateWeakSetHas(exportedBitmaps, canvas) ||
+                    (previous?.[0] !== width || previous?.[1] !== height) && !canvasPrivateWeakSetHas(gpuPresentedCanvases, canvas))
+                : paintable && output.mode === 'webgl' ? webGlPaintSnapshot(output, nodeId(canvas),
+                    canvasPrivateWeakSetHas(exportedBitmaps, canvas) && previous?.[0] === width && previous?.[1] === height, gpuFallback, pendingGpu,
+                    canvasPrivateSetHas(dirtyCanvases, canvas)) : null;
             if (transfer) {
                 const asynchronous = transfer.length > 4;
                 if (asynchronous) {
                     if (transfer[4]) canvasPrivateWeakSetAdd(pendingGpuCanvases, canvas);
                     else canvasPrivateWeakSetDelete(pendingGpuCanvases, canvas);
+                    // Also before the first answer: a repair must then ask for the frame
+                    // under way, whose drawing buffer may already be cleared.
+                    canvasPrivateWeakSetAdd(gpuPresentedCanvases, canvas);
                     if (transfer[5]) {
-                        webGlPresented(output);
-                        canvasPrivateWeakSetAdd(gpuPresentedCanvases, canvas);
+                        webGlPresented(output, true);
                         canvasPrivateSetDelete(dirtyCanvases, canvas);
                     }
                     // No completed token yet: retain the last displayed bitmap.
@@ -210,6 +245,7 @@
                 continue;
             }
             if (output.mode === 'webgl') synchronizeWebGlCanvas(output);
+            else if (output.mode === 'webgpu') webGpuCanvas.synchronize(output);
             let pixels = output.pixels;
             if (canvasOffscreenDetached(placeholder) || !output.width || !output.height ||
                 !width || !height || !pixels)

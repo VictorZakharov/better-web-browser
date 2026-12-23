@@ -31,7 +31,7 @@ try {
     # each runs whole in the serial native worker slot, like integration targets.
     $crateLibraries = @($artifacts | Where-Object { $_.target.kind -contains 'lib' -and $_.target.name -ne 'better_web_browser' })
     foreach ($crate in $crateLibraries) {
-        if ($crate.target.name -cnotin @('breeze_platform', 'breeze_webgl')) {
+        if ($crate.target.name -cnotin @('breeze_platform', 'breeze_webgl', 'breeze_webgpu')) {
             throw "Unclassified workspace library $($crate.target.name). Classify it in run-full-tests.ps1 before using it."
         }
     }

@@ -15,7 +15,7 @@ fn fragment_navigation_updates_url_scroll_and_queued_hashchange_without_reloadin
     runtime.set_layout_viewport(800.0, 600.0);
     runtime.set_layout_content_height(2000.0);
     let heading = dom.elements_named("h2").next().unwrap();
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         heading.id(),
         RectF {
             y: 900.0,

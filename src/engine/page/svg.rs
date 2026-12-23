@@ -31,6 +31,7 @@ mod text_length_tests;
 mod text_tests;
 mod urls;
 mod viewport;
+pub(super) use references::Touched;
 pub(super) use viewport::State;
 
 const MAX_INLINE_SVG_DIAGNOSTICS: usize = 8;
@@ -42,11 +43,13 @@ impl Page {
     /// an empty already-discovered cache cannot acquire a new SVG in this case.
     pub(crate) fn refresh_inline_svg_colors(&mut self) {
         if !self.inline_svgs.versions.is_empty() {
-            self.refresh_inline_svgs();
+            self.refresh_inline_svgs(None);
         }
     }
 
-    pub(super) fn refresh_inline_svgs(&mut self) {
+    /// Updates the inline SVG images. `touched` holds everything that can have changed since the
+    /// last call; without it every image is checked.
+    pub(super) fn refresh_inline_svgs(&mut self, touched: Option<&references::Touched>) {
         let mut svgs = self.inline_svg_elements();
         svgs.truncate(MAX_INLINE_SVGS);
         let active_ids = svgs.iter().map(|svg| svg.id()).collect::<HashSet<_>>();
@@ -60,6 +63,9 @@ impl Page {
         let font_input = fonts::Input::new(&self.fonts);
         let mut reference_index = references::IndexCache::default();
         for svg in svgs {
+            if touched.is_some_and(|touched| self.inline_svgs.is_untouched(svg.id(), touched)) {
+                continue;
+            }
             let key = inline_svg_key(&svg);
             let styles = self.cached_styles.as_ref().map(|(_, _, styles)| &**styles);
             if styles.is_some_and(|styles| super::render_visibility::suppressed(&svg, styles)) {
@@ -69,8 +75,11 @@ impl Page {
                 // https://www.w3.org/TR/SVG2/render.html#Rendered-vs-NonRendered
                 continue;
             }
-            let input = InlineSvgInput::with_index(&svg, styles, &font_input, &mut reference_index);
+            let mut input =
+                InlineSvgInput::with_index(&svg, styles, &font_input, &mut reference_index);
             let version = input.version;
+            self.inline_svgs
+                .note_dependencies(svg.id(), input.dependencies.take());
             let changed = self.inline_svgs.versions.get(&svg.id()).copied() != Some(version);
             if !changed {
                 continue;
@@ -130,6 +139,8 @@ pub(crate) fn inline_svg_key(node: &NodeRef) -> String {
 pub(super) struct InlineSvgInput {
     pub version: u64,
     source: Result<String, String>,
+    /// What the drawing uses outside itself; `None` when that is not known.
+    dependencies: Option<references::Dependencies>,
     fonts: std::sync::Arc<[crate::engine::font::WebFont]>,
 }
 
@@ -172,7 +183,11 @@ impl InlineSvgInput {
         // sample stalls the rendering checkpoint and the document's script tasks.
         // Serialization includes author attributes, text and resolved currentColor,
         // so real drawing changes still invalidate the cached pixels.
-        let source = serialize::source_with_index(node, styles, reference_index);
+        let (source, dependencies) =
+            match serialize::source_with_index(node, styles, reference_index) {
+                Ok((source, dependencies)) => (Ok(source), dependencies),
+                Err(error) => (Err(error), None),
+            };
         source.hash(&mut hash);
         let has_text = source
             .as_ref()
@@ -186,6 +201,7 @@ impl InlineSvgInput {
         Self {
             version: hash.finish(),
             source,
+            dependencies,
             fonts,
         }
     }

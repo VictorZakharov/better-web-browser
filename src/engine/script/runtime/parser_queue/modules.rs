@@ -1,7 +1,7 @@
 //! Shared fetch-completion-driven module graphs. Compiling never evaluates a module.
 use super::*;
 use crate::engine::dom::NodeId;
-use crate::limits::MAX_DYNAMIC_SCRIPTS;
+use crate::limits::MAX_MODULES;
 
 pub(crate) struct ModuleGraphs {
     requested: HashSet<PageResource>,
@@ -102,7 +102,7 @@ impl ModuleGraphs {
         script: &PageScript,
     ) -> Result<bool, String> {
         runtime.register_module_options(&script.source_url, script.fetch_options);
-        for _ in 0..MAX_DYNAMIC_SCRIPTS {
+        for _ in 0..MAX_MODULES {
             let missing = match runtime
                 .prepare_module_graph(&script.source_url, script.code.as_deref().unwrap())
             {
@@ -123,9 +123,7 @@ impl ModuleGraphs {
                     fetch_options: script.fetch_options,
                     script_source: crate::fetch::csp::ScriptSource::default(),
                 };
-                if !self.requested.contains(&resource)
-                    && self.requested.len() >= MAX_DYNAMIC_SCRIPTS
-                {
+                if !self.requested.contains(&resource) && self.requested.len() >= MAX_MODULES {
                     return Err("module graph exceeds the dependency-count limit".into());
                 }
                 self.requested.insert(resource.clone());

@@ -32,9 +32,10 @@ impl Page {
         };
         // Unchanged styles name only images found by an earlier pass, unless that pass stopped
         // at the per-pass limit. Styles of removed elements are gone from the set.
-        match styles.take_style_log() {
+        let restyled = styles.take_style_log();
+        match &restyled {
             Some(changed) if !self.style_images_pending => {
-                for id in changed {
+                for &id in changed {
                     if let Some(style) = styles.styles.get(&id) {
                         discover(style, &mut self.resources);
                     }
@@ -61,11 +62,18 @@ impl Page {
         self.install_embedded_images();
         self.resource_profile.finish(Phase::EmbeddedImages, started);
         let started = self.resource_profile.start();
-        self.request_visible_fonts(&mut styles);
+        let changed = self.take_changed_nodes(restyled.as_deref(), &styles);
+        let drawings = changed.as_deref().map(super::scope::touched_by);
+        self.request_visible_fonts(&mut styles, changed);
         self.resource_profile.finish(Phase::Fonts, started);
         self.store_styles(viewport_width, viewport_height, styles);
         let started = self.resource_profile.start();
-        self.refresh_inline_svgs();
+        if drawings
+            .as_ref()
+            .is_none_or(|touched| self.inline_svgs.reached_by(touched))
+        {
+            self.refresh_inline_svgs(drawings.as_ref());
+        }
         self.resource_profile.finish(Phase::Svg, started);
     }
 }

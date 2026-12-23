@@ -60,11 +60,23 @@ fn finish(args: &[JsValue], destination: Cow<'_, [u8]>) -> JsValue {
         .map_or(JsValue::Null, JsValue::Bytes)
 }
 
-fn render(
-    request: &Request,
-    destination: Cow<'_, [u8]>,
-    clip: Option<&super::raster_clip::Clip<'_>>,
-) -> Option<Vec<u8>> {
+/// Whether nothing about this rectangle can be declined. A turned one can, pixel by pixel.
+pub(super) fn is_certain(args: &[JsValue]) -> bool {
+    let Some(JsValue::String(encoded)) = args.get(1) else {
+        return false;
+    };
+    encoded.len() <= 2048
+        && serde_json::from_str::<Request>(encoded)
+            .is_ok_and(|request| prepare(&request).is_some_and(|shape| shape.aligned))
+}
+
+struct Shape {
+    inverse: [f64; 6],
+    polygon: [[f64; 2]; 4],
+    aligned: bool,
+}
+
+fn prepare(request: &Request) -> Option<Shape> {
     let pixels = (request.width as usize).checked_mul(request.height as usize)?;
     if pixels == 0
         || pixels > MAX_CANVAS_PIXELS
@@ -72,7 +84,6 @@ fn render(
         || request.height > 16384
         || request.left.checked_add(request.width)? > 16384
         || request.top.checked_add(request.height)? > 16384
-        || destination.len() != pixels.checked_mul(4)?
         || !request.opacity.is_finite()
         || !(0.0..=1.0).contains(&request.opacity)
         || request
@@ -87,7 +98,6 @@ fn render(
                 .iter()
                 .any(|v| !v.is_finite() || !(0.0..=255.0).contains(v))
         })
-        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
     {
         return None;
     }
@@ -115,18 +125,62 @@ fn render(
     {
         return None;
     }
-    let [min_x, min_y, max_x, max_y] = geometry::bounds(&polygon);
     let aligned = b == 0.0 && c == 0.0 || a == 0.0 && d == 0.0;
     // Bound convex clipping work independently of the bitmap memory limit.
     // Oversized affine paints keep the interruptible scalar fallback.
     if request.color.is_some() && !aligned && pixels > 1024 * 1024 {
         return None;
     }
+    Some(Shape {
+        inverse,
+        polygon,
+        aligned,
+    })
+}
+
+fn render(
+    request: &Request,
+    destination: Cow<'_, [u8]>,
+    clip: Option<&super::raster_clip::Clip<'_>>,
+) -> Option<Vec<u8>> {
+    let Shape {
+        inverse,
+        polygon,
+        aligned,
+    } = prepare(request)?;
+    if destination.len() != request.width as usize * request.height as usize * 4
+        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
+    {
+        return None;
+    }
+    let [min_x, min_y, max_x, max_y] = geometry::bounds(&polygon);
     let [ia, ib, ic, id, ie, iff] = inverse;
     let [rx, ry, rw, rh] = request.rect;
     // Validate options before mutating the Rust-owned bridge allocation. If
     // bounded geometry declines later, no partial bitmap is returned to V8.
     let mut output = destination.into_owned();
+    if let (Some(color), true) = (request.color, aligned) {
+        let overlap = |first: i32, low: f64, high: f64| {
+            move |index: usize| {
+                let start = index as f64 + f64::from(first);
+                ((start + 1.0).min(high) - start.max(low)).max(0.0)
+            }
+        };
+        let width = request.width as usize;
+        let across = overlap(request.left as i32, min_x, max_x);
+        let across = (0..width).map(across).collect::<Vec<_>>();
+        let down = overlap(request.top as i32, min_y, max_y);
+        for (row, pixels) in output.chunks_exact_mut(width * 4).enumerate() {
+            let down = down(row);
+            for (column, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let coverage = across[column] * down;
+                if coverage > 0.0 && clip.is_none_or(|clip| clip.allows(row * width + column)) {
+                    super::solid_mask::source_over(pixel, color, request.opacity * coverage);
+                }
+            }
+        }
+        return Some(output);
+    }
     for (index, pixel) in output.chunks_exact_mut(4).enumerate() {
         if clip.is_some_and(|clip| !clip.allows(index)) {
             continue;
@@ -134,12 +188,7 @@ fn render(
         let x = (index % request.width as usize) as f64 + f64::from(request.left);
         let y = (index / request.width as usize) as f64 + f64::from(request.top);
         if let Some(color) = request.color {
-            let coverage = if aligned {
-                ((x + 1.0).min(max_x) - x.max(min_x)).max(0.0)
-                    * ((y + 1.0).min(max_y) - y.max(min_y)).max(0.0)
-            } else {
-                geometry::area(&polygon, x, y)?
-            };
+            let coverage = geometry::area(&polygon, x, y)?;
             if coverage > 0.0 {
                 super::solid_mask::source_over(pixel, color, request.opacity * coverage);
             }

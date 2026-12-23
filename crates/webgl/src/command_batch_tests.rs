@@ -177,3 +177,42 @@ fn peer_contexts_and_task_stable_sync_queries_keep_their_own_order() {
             .all(|p| p == [255, 0, 0, 255])
     );
 }
+
+#[test]
+fn queued_samplers_and_typed_clears_keep_their_order_and_errors() {
+    let mut contexts = Contexts::default();
+    let id = create(&mut contexts, "webgl2");
+    let mut call = |op: &str, i: serde_json::Value, f: serde_json::Value| {
+        // The bridge writes the operation first; only that form is queued.
+        let command = format!(r#"{{"op":"{op}","i":{i},"f":{f}}}"#);
+        execute(&mut contexts, id, &command)
+    };
+    let sampler = call("createSampler", json!([]), json!([]));
+    call(
+        "samplerParameteri",
+        json!([sampler, 0x2801, 0x2600]),
+        json!([]),
+    );
+    call("bindSampler", json!([1, sampler]), json!([]));
+    assert_eq!(
+        call("getSamplerParameter", json!([sampler, 0x2801]), json!([])),
+        json!(0x2600)
+    );
+    // The deletion waits for its own reply, after the binding queued before it.
+    call("deleteSampler", json!([sampler]), json!([]));
+    assert_eq!(call("getError", json!([]), json!([])), json!(0));
+    call("bindSampler", json!([1, sampler]), json!([]));
+    assert_eq!(call("getError", json!([]), json!([])), json!(0x0502));
+    call("clearBufferfv", json!([0x1800, 0]), json!([1, 0, 0, 1]));
+    call("clearBufferfv", json!([0x1800, 0]), json!([0, 0, 1, 1]));
+    call("clearBufferfv", json!([0x1802, 0]), json!([0]));
+    assert_eq!(call("getError", json!([]), json!([])), json!(0x0500));
+    assert!(
+        contexts
+            .snapshot(id)
+            .unwrap()
+            .2
+            .chunks_exact(4)
+            .all(|pixel| pixel == [0, 0, 255, 255])
+    );
+}

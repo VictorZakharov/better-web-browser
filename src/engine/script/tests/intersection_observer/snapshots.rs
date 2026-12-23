@@ -36,7 +36,7 @@ fn evaluate(dom: &dom::Dom, runtime: &mut ScriptRuntime, code: &str) {
 
 fn sample(dom: &dom::Dom, runtime: &mut ScriptRuntime, top: f32) {
     let target = dom.elements_named("div").next().unwrap();
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 10.0,

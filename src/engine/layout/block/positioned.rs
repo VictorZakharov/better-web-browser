@@ -1,6 +1,7 @@
 //! Block position resolution for normal, floating, relative, absolute, and fixed boxes.
 
 use super::super::*;
+use super::static_position;
 #[cfg(test)]
 #[path = "positioned_tests.rs"]
 mod tests;
@@ -92,7 +93,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         &mut self,
         node: &NodeRef,
         (containing_block, containing_depth): (RectF, usize),
-        static_position: (f32, f32),
+        content_box: RectF,
         in_flow_paint_start: usize,
         in_flow_node_start: usize,
     ) {
@@ -117,6 +118,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 nodes: self.output.node_paint_order.drain(group.nodes).collect(),
             });
         }
+        let container_style = self.styles.get(node);
         for (source_order, child) in children.into_iter().enumerate() {
             let child_style = self.styles.get(&child);
             if matches!(child_style.position, Position::Absolute | Position::Fixed)
@@ -133,7 +135,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     self.note_containing_block(containing_depth);
                     containing_block
                 };
-                self.layout_block(
+                let metrics = self.layout_block(
                     &child,
                     containing_block.x,
                     containing_block.y,
@@ -141,17 +143,33 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     Some(containing_block.height),
                     None,
                 );
+                let margins = child_style
+                    .margin
+                    .resolve(containing_block.width, child_style.font_size);
+                let border_box = metrics
+                    .border_box
+                    .or_else(|| self.output.node_bounds.get(&child.id()).copied())
+                    .unwrap_or_default();
+                let aligned = static_position::aligned_offset(
+                    container_style,
+                    child_style,
+                    content_box,
+                    (
+                        border_box.width + margins.horizontal(),
+                        border_box.height + margins.vertical(),
+                    ),
+                );
                 // When both insets on an axis are auto, the hypothetical in-flow
                 // position supplies that axis. Definite insets still resolve from
                 // the actual containing block, which can differ for fixed boxes.
                 // https://www.w3.org/TR/CSS22/visudet.html#abs-non-replaced-width
                 let dx = if child_style.left == Length::Auto && child_style.right == Length::Auto {
-                    static_position.0 - containing_block.x
+                    content_box.x + aligned.0 - containing_block.x
                 } else {
                     0.0
                 };
                 let dy = if child_style.top == Length::Auto && child_style.bottom == Length::Auto {
-                    static_position.1 - containing_block.y
+                    content_box.y + aligned.1 - containing_block.y
                 } else {
                     0.0
                 };

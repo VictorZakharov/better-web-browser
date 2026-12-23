@@ -12,6 +12,11 @@ pub(in crate::engine::script) struct FontEnvironment {
         HashSet<crate::engine::font::loading_identity::FontLoadIdentity>,
     revision: u64,
     published_revision: u64,
+    /// Changes with the `@font-face` rules and with what is loaded of them. Starts above the
+    /// revision of a FontFaceSet that has read nothing.
+    css_faces_revision: u64,
+    /// The rules `css_faces_revision` was given for.
+    css_faces_rules: Option<crate::engine::css::cascade::RulesIdentity>,
     pub(in crate::engine::script) notified_pending: Option<bool>,
     pub(in crate::engine::script) observing: bool,
 }
@@ -24,13 +29,32 @@ impl Default for FontEnvironment {
             requested_css_fonts: HashSet::new(),
             revision: 0,
             published_revision: 0,
+            css_faces_revision: 1,
+            css_faces_rules: None,
             notified_pending: None,
             observing: true,
         }
     }
 }
 
+impl FontEnvironment {
+    /// A font was requested, arrived, failed or was removed.
+    pub(in crate::engine::script) fn loading_changed(&mut self) {
+        self.css_faces_revision += 1;
+    }
+}
+
 impl HostState {
+    /// Changes whenever the `fontFaceCSSFaces` reply can.
+    pub(in crate::engine::script) fn css_font_faces_revision(&mut self) -> u64 {
+        let rules = self.style_rules_identity();
+        if self.font_environment.css_faces_rules.as_ref() != Some(&rules) {
+            self.font_environment.css_faces_rules = Some(rules);
+            self.font_environment.loading_changed();
+        }
+        self.font_environment.css_faces_revision
+    }
+
     pub(in crate::engine::script) fn connected_font_faces(
         &mut self,
     ) -> Vec<crate::engine::font::WebFontFace> {

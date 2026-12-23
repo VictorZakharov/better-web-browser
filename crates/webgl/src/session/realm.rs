@@ -1,6 +1,10 @@
 //! Realm registry, leases and ordered submission; native objects remain on the owner.
 use super::*;
 use crate::{ApiVersion, Options, command_batch, sync_reply_cache};
+mod build_polls;
+mod frames;
+mod local_replies;
+pub(crate) use local_replies::FenceNews;
 mod submission;
 use submission::Flight;
 #[cfg(test)]
@@ -15,11 +19,15 @@ pub struct Contexts {
     asynchronous: HashSet<u32>,
     sync_replies: sync_reply_cache::Cache,
     pending: command_batch::Pending,
-    inflight: Option<Flight>,
+    inflight: VecDeque<Flight>,
+    fences: local_replies::Fences,
+    polls: build_polls::BuildPolls,
+    frames: frames::Frames,
     profiling: bool,
 }
 impl Contexts {
     pub fn paint_fallback(&mut self, id: u32) -> Result<Option<Bitmap>, String> {
+        self.frames.forget(id);
         self.flush_pending();
         if !self.live.contains(&id) {
             return Err("GPU Canvas owner is unavailable".into());
@@ -27,16 +35,6 @@ impl Contexts {
         match request(Operation::PaintFallback(id)).ok_or("GPU Canvas owner did not reply")? {
             Reply::PaintFallback(bitmap) => bitmap,
             _ => Err("GPU Canvas owner returned an invalid fallback reply".into()),
-        }
-    }
-    pub fn gpu_frame(&mut self, id: u32) -> Result<crate::GpuFrameExport, String> {
-        self.flush_pending();
-        if !self.live.contains(&id) {
-            return Err("GPU Canvas owner is unavailable".into());
-        }
-        match request(Operation::GpuFrame(id)).ok_or("GPU Canvas owner did not reply")? {
-            Reply::GpuFrame(frame) => frame,
-            _ => Err("GPU Canvas owner returned an invalid frame reply".into()),
         }
     }
     pub fn set_profiling(&mut self, enabled: bool) {
@@ -100,13 +98,19 @@ impl Contexts {
         if self.live.remove(&id) {
             self.leases.remove(&id);
             self.asynchronous.remove(&id);
+            self.fences.remove(id);
+            self.polls.remove(id);
+            self.frames.forget(id);
             retire(std::iter::once(id));
         }
     }
     pub fn clear(&mut self) {
         self.pending.clear();
-        self.inflight = None;
+        self.inflight.clear();
         self.sync_replies.clear();
+        self.fences.clear();
+        self.polls.clear();
+        self.frames.clear();
         if self.live.is_empty() {
             return;
         }
@@ -117,19 +121,22 @@ impl Contexts {
     /// Called by the embedder only after an HTML task and its microtask checkpoint.
     /// Ordinary commands, presentation and nested checkpoints never publish results.
     pub fn complete_task(&mut self) {
-        self.flush_pending();
+        self.submit_pending();
+        self.fences.publish();
         self.sync_replies.clear();
         if self.asynchronous.is_empty() {
             return;
         }
-        let ids: Vec<_> = self.asynchronous.iter().copied().collect();
-        let lost = match request(Operation::TaskBoundary(ids.clone())) {
-            Some(Reply::TaskBoundary(lost)) => lost,
-            // A stopped/timed-out owner cannot leave usable cached GPU handles.
-            _ => ids,
-        };
-        for id in lost {
-            self.remove(id);
+        // Later queries wait behind the boundary, so they see what it publishes.
+        let ids = self.asynchronous.clone();
+        self.send(
+            Operation::TaskBoundary(ids.iter().copied().collect()),
+            ids,
+            0,
+        );
+        if self.fences.take_wait() {
+            self.reap_pending(true);
+            self.fences.publish();
         }
     }
     pub fn execute(&mut self, id: u32, command: &str, bytes: Option<&[u8]>) -> Value {
@@ -151,6 +158,38 @@ impl Contexts {
             self.submit_pending();
         }
         self.live.contains(&id)
+    }
+    /// Queue a page's own batch. Returns its contexts that turned out to be lost.
+    pub fn execute_packet(&mut self, packet: crate::numeric_packet::Packet) -> Vec<u32> {
+        let ids: smallvec::SmallVec<[u32; 2]> = packet.contexts().into();
+        if !self.pending.packet_fits(&packet) {
+            self.submit_pending();
+        } else {
+            self.reap_pending(false);
+        }
+        if ids.iter().any(|id| self.live.contains(id)) {
+            for id in &ids {
+                self.sync_replies.remove(*id);
+            }
+            self.pending.push_packet(packet);
+            if self.pending.full() {
+                self.submit_pending();
+            }
+        }
+        ids.into_iter()
+            .filter(|id| !self.live.contains(id))
+            .collect()
+    }
+    fn queue(&mut self, id: u32, command: &str) {
+        self.sync_replies.remove(id);
+        if !self.pending.upload_fits(command.len()) {
+            self.submit_pending();
+        }
+        self.pending.push(id, command);
+        // An author's flush asks for the work so far to start now.
+        if self.pending.full() || command.starts_with("{\"op\":\"flush\"") {
+            self.submit_pending();
+        }
     }
     fn execute_data(
         &mut self,
@@ -185,20 +224,26 @@ impl Contexts {
             };
         }
         if bytes.is_none() && command_batch::Pending::candidate(command) {
-            self.sync_replies.remove(id);
-            self.pending.push(id, command);
-            if self.pending.full() {
-                self.submit_pending();
-            }
+            self.queue(id, command);
             return if self.live.contains(&id) {
                 Value::Null
             } else {
                 json!({"lost":true})
             };
         }
+        if bytes.is_none()
+            && let Some(value) = self
+                .answer_locally(id, command)
+                .or_else(|| self.poll_build(id, command))
+        {
+            return value;
+        }
         self.flush_pending();
         if !self.live.contains(&id) {
             return json!({"lost":true});
+        }
+        if command.starts_with("{\"op\":\"finish\"") {
+            self.fences.note_wait();
         }
         // Reject before copying data into the bounded submission queue.
         let (serialized, bytes) = if command.len() > MAX_COMMAND_BYTES
@@ -252,6 +297,7 @@ impl Contexts {
             self.execute(id, r#"{"op":"bridgeError","i":[1285]}"#, None);
             return PixelReply::Error;
         }
+        self.fences.note_wait();
         match request(Operation::Pixels(
             id,
             command.into(),
@@ -275,6 +321,7 @@ impl Contexts {
         self.snapshot_pixels(id, false)
     }
     pub fn canvas_snapshot(&mut self, id: u32) -> Option<Bitmap> {
+        self.frames.forget(id);
         self.snapshot_pixels(id, true)
     }
     fn snapshot_pixels(&mut self, id: u32, straight_alpha: bool) -> Option<Bitmap> {

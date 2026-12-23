@@ -112,8 +112,15 @@ pub(super) fn apply(
                 _ => return true,
             }
         }
-        "text-decoration" | "text-decoration-line" => {
-            style.text_decoration_underline = value.contains("underline");
+        "text-decoration"
+        | "-webkit-text-decoration"
+        | "text-decoration-line"
+        | "-webkit-text-decoration-line"
+        | "text-decoration-style"
+        | "-webkit-text-decoration-style"
+        | "text-decoration-color"
+        | "-webkit-text-decoration-color" => {
+            values::text_decoration::apply(style, name, value);
         }
         "text-overflow" => {
             if let Some(overflow) = TextOverflow::parse(value) {

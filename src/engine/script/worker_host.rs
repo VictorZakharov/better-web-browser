@@ -34,6 +34,7 @@ pub(super) struct WorkerHostState {
     pub(super) image_frames: super::image_frames::ImageFrames,
     pub(super) audio_codecs: super::audio_codecs::AudioCodecs,
     pub(super) webgl: super::canvas_host::webgl::Contexts,
+    pub(super) webgpu: super::canvas_host::webgpu::WebGpu,
     pub(super) loaded_web_fonts: Vec<crate::engine::WebFont>,
     #[cfg(windows)]
     pub(super) canvas_text: Option<super::canvas_host::text::CanvasTextFonts>,
@@ -63,7 +64,10 @@ impl WorkerHostState {
         policy: Arc<crate::fetch::csp::PolicyContainer>,
     ) -> Self {
         #[cfg(all(test, windows))]
-        crate::engine::webgl::unit_test_backend::select();
+        {
+            crate::engine::webgl::unit_test_backend::select();
+            breeze_webgpu::select_software_for_tests();
+        }
         Self {
             source_url: source_url.into(),
             creator_secure_context,
@@ -85,6 +89,7 @@ impl WorkerHostState {
             image_frames: Default::default(),
             audio_codecs: Default::default(),
             webgl: Default::default(),
+            webgpu: Default::default(),
             loaded_web_fonts: Vec::new(),
             #[cfg(windows)]
             canvas_text: None,
@@ -168,7 +173,10 @@ pub(super) fn dispatch_worker_host_call(
         )?)),
         "performanceNow" => Ok(JsValue::from(state.performance_clock.now())),
         "performanceTimeOrigin" => Ok(JsValue::from(state.performance_clock.time_origin())),
-        "performanceTaskSchedule" | "mediaCapabilitiesTaskSchedule" | "fontTaskSchedule" => {
+        "performanceTaskSchedule"
+        | "mediaCapabilitiesTaskSchedule"
+        | "fontTaskSchedule"
+        | "webGpuTaskSchedule" => {
             let id = argument_id(args, 1);
             if id == 0 {
                 return Err(JsNativeError::range()
@@ -178,9 +186,15 @@ pub(super) fn dispatch_worker_host_call(
             let source = match operation {
                 "performanceTaskSchedule" => TaskSource::PerformanceTimeline,
                 "fontTaskSchedule" => TaskSource::FontLoading,
+                "webGpuTaskSchedule" => TaskSource::WebGpu,
                 _ => TaskSource::MediaElement,
             };
-            let handle = state.timers.queue_task(source, Duration::ZERO, id);
+            let delay = if source == TaskSource::WebGpu {
+                super::binding_helpers::argument_duration(args, 2)
+            } else {
+                Duration::ZERO
+            };
+            let handle = state.timers.queue_task(source, delay, id);
             state.timer_handles.insert(id, handle);
             Ok(JsValue::from(id))
         }
@@ -318,6 +332,7 @@ pub(super) fn dispatch_worker_host_call(
             state.image_frames.cancel_all();
             state.audio_codecs.cancel_all();
             state.webgl.clear();
+            state.webgpu.clear();
             state.video_codecs.cancel_all();
             Ok(JsValue::undefined())
         }

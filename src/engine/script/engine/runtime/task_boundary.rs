@@ -7,4 +7,8 @@ impl super::Context {
         self.complete_gpu_task()?;
         self.agent.borrow_mut().memory_pressure_checkpoint()
     }
+
+    pub(in crate::engine::script) fn release_idle_memory(&mut self) -> super::JsResult<()> {
+        self.agent.borrow_mut().release_idle_memory()
+    }
 }

@@ -1,6 +1,7 @@
 // core.js through tasks.js share one root IIFE, with nested private helpers. The DOMException
 // prefix and subsequent network/worker extensions own independent IIFEs. V8 compiles the result.
 include!("webgl_bootstrap.rs");
+include!("webgpu_bootstrap.rs");
 
 pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     // The browser's native bridge is captured only by bootstrap closures. A
@@ -13,6 +14,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/url_pattern.js"),
     include_str!("bootstrap/idl_sequence.js"),
     include_str!("bootstrap/core.js"),
+    include_str!("bootstrap/attribute_reads.js"),
     include_str!("bootstrap/collections.js"),
     include_str!("bootstrap/events.js"),
     include_str!("bootstrap/event_handlers.js"),
@@ -84,6 +86,8 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/canvas_rounded_path.js"),
     include_str!("bootstrap/canvas_region.js"),
     include_str!("bootstrap/canvas_solid_mask.js"),
+    include_str!("bootstrap/canvas_path_batch.js"),
+    include_str!("bootstrap/canvas_later.js"),
     include_str!("bootstrap/canvas_native_path.js"),
     include_str!("bootstrap/canvas_gradient_mask.js"),
     include_str!("bootstrap/canvas_pattern_mask.js"),
@@ -134,6 +138,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/canvas_context_bindings.js"),
     webgl_bootstrap!(),
     include_str!("bootstrap/canvas_presentation.js"),
+    include_str!("bootstrap/webgl_direct_calls.js"),
     include_str!("bootstrap/traversal.js"),
     include_str!("bootstrap/traversal_iterator.js"),
     include_str!("bootstrap/dom_implementation.js"),
@@ -205,6 +210,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/detached_images.js"),
     include_str!("bootstrap/timers.js"),
     include_str!("bootstrap/animation_frames.js"),
+    webgpu_bootstrap!("windowObject.navigator"),
     include_str!("bootstrap/tasks.js"),
     include_str!("bootstrap/web_audio_base.js"),
     include_str!("bootstrap/web_audio_buffer.js"),
@@ -242,6 +248,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/web_audio_decode.js"),
     include_str!("bootstrap/web_audio_media_stream_source.js"),
     include_str!("bootstrap/web_audio_render_model.js"),
+    include_str!("bootstrap/web_audio_render_changes.js"),
     include_str!("bootstrap/web_audio_render_thread.js"),
     include_str!("bootstrap/web_audio_render_callbacks.js"),
     include_str!("bootstrap/web_audio_render_feedback.js"),

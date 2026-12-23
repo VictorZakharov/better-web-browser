@@ -14,7 +14,7 @@ impl BackendContexts {
             text: String::new(),
         };
         for (id, entry) in commands {
-            if lost.contains(&id) {
+            if lost.contains(&id) && !matches!(entry, Entry::Packet(_)) {
                 continue;
             }
             let value = match entry {
@@ -28,12 +28,39 @@ impl BackendContexts {
                     current = Some(id);
                     result
                 }
+                Entry::Packet(packet) => {
+                    packet.run(&mut converted, |id, command| {
+                        if lost.contains(&id) {
+                            return;
+                        }
+                        let value =
+                            self.execute_command_bound(id, command, None, current == Some(id));
+                        current = Some(id);
+                        if value.is_object() {
+                            lost.insert(id);
+                            current = None;
+                        }
+                    });
+                    continue;
+                }
                 Entry::Json(source) => {
                     // Do not infer a binding guarantee from a serialized string.
                     // The ordinary parser/dispatcher keeps its full admission
                     // and activation path, even for a canonical setter.
                     current = None;
                     self.execute(id, &source, None)
+                }
+                Entry::Named(name, source) => {
+                    current = None;
+                    let value =
+                        crate::objects::with_browser_name(name, || self.execute(id, &source, None));
+                    if value.is_null()
+                        && source.starts_with("{\"op\":\"fenceSync\"")
+                        && let Some(context) = self.contexts.get_mut(&id)
+                    {
+                        context.sync_objects.refuse(name);
+                    }
+                    value
                 }
                 Entry::Upload(source, bytes) => {
                     current = None;

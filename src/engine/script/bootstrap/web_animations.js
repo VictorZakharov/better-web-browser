@@ -9,11 +9,11 @@
     const animationNow = () => performance.now();
     const animationEndTime = timing => Math.max(0,
         timing.delay + animationActiveDuration(timing) + timing.endDelay);
-    const applyAnimationStyles = target => {
+    const applyAnimationStyles = (target, animations = documentAnimations) => {
         if (!target) return;
         if (animationSamplingTargets !== null) { animationSamplingTargets.add(target); return; }
         const declarations = new Map();
-        const ordered = [...documentAnimations].filter(animation => animation.effect?.target === target)
+        const ordered = [...animations].filter(animation => animation.effect?.target === target)
             .sort(compareAnimationOrder);
         for (const animation of ordered) {
             if (animation.effect?.target !== target || animation.replaceState === 'removed') continue;
@@ -60,6 +60,13 @@
         }
         for (const target of changed) applyAnimationStyles(target);
     };
+    const parkedAnimationTargets = new Set();
+    resumeParkedAnimations = () => {
+        for (const target of parkedAnimationTargets) if (host('isConnected', nodeId(target))) {
+            parkedAnimationTargets.delete(target);
+            applyAnimationStyles(target);
+        }
+    };
     const scheduleAnimationTick = () => {
         if (animationFrameHandle !== null || ![...documentAnimations].some(animation =>
             animation.playState === 'running' && animation.playbackRate !== 0 &&
@@ -75,7 +82,21 @@
                 targets = animationSamplingTargets;
                 animationSamplingTargets = null;
             }
-            for (const target of targets) applyAnimationStyles(target);
+            // Group once: filtering every animation for every target is quadratic.
+            const byTarget = new Map();
+            for (const animation of documentAnimations) {
+                const target = animation.effect?.target;
+                if (!targets.has(target)) continue;
+                const group = byTarget.get(target);
+                if (group) group.push(animation);
+                else byTarget.set(target, [animation]);
+            }
+            // Nothing shows an element outside the document, so its style waits until it is back.
+            parkedAnimationTargets.clear();
+            for (const target of targets) {
+                if (target && !host('isConnected', nodeId(target))) parkedAnimationTargets.add(target);
+                else applyAnimationStyles(target, byTarget.get(target) ?? []);
+            }
             scheduleAnimationTick();
         });
     };

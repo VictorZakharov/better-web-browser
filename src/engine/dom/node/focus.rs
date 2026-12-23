@@ -14,7 +14,7 @@ impl Node {
         if element.hovered.replace(hovered) == hovered {
             return false;
         }
-        self.mark_mutated();
+        self.mark_presentation_mutated();
         true
     }
 
@@ -35,7 +35,7 @@ impl Node {
             if let Some(element) = previous.element()
                 && element.focused.replace(false)
             {
-                previous.mark_mutated();
+                previous.mark_presentation_mutated();
             }
             set_focus_within_path(previous, false);
         }
@@ -43,7 +43,7 @@ impl Node {
             if let Some(element) = next.element()
                 && !element.focused.replace(true)
             {
-                next.mark_mutated();
+                next.mark_presentation_mutated();
             }
             set_focus_within_path(next, true);
         }
@@ -60,7 +60,7 @@ fn set_focus_within_path(node: &NodeRef, focused: bool) {
         if let Some(element) = current.element()
             && element.focus_within.replace(focused) != focused
         {
-            current.mark_mutated();
+            current.mark_presentation_mutated();
         }
         ancestor = current.shadow_including_parent();
     }

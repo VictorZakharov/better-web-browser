@@ -182,3 +182,36 @@ fn navigation_wakes_a_credit_blocked_fetch_producer() {
     session.ping(Duration::from_secs(1)).unwrap();
     session.shutdown().unwrap();
 }
+
+#[test]
+fn a_message_to_a_worker_that_closed_itself_does_not_replace_its_last_reply() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut session = RendererSession::launch(options()).unwrap();
+    // The page stays busy while the worker replies and ends, then sends once more before it can
+    // receive that reply.
+    let initial = load_html_document(
+        &session,
+        187,
+        "<div id='status'>pending</div><script>const w = new Worker('/worker.js'), seen = [];
+         const show = () => document.querySelector('#status').textContent = seen.join();
+         w.onerror = () => { seen.push('error'); show(); };
+         w.onmessage = ({ data }) => {
+             seen.push(data); show();
+             if (data !== 'ready') return;
+             w.postMessage('go');
+             setTimeout(() => {
+                 const end = performance.now() + 500;
+                 while (performance.now() < end);
+                 w.postMessage('late');
+             });
+         };</script>",
+    );
+    serve_worker(
+        &session,
+        initial.document,
+        b"onmessage = () => { postMessage('done'); close(); }; postMessage('ready');",
+    );
+    text(&session, initial.document, "ready,done");
+    session.ping(Duration::from_secs(1)).unwrap();
+    session.shutdown().unwrap();
+}

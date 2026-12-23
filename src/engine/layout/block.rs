@@ -2,6 +2,7 @@ mod children;
 mod control;
 mod decoration;
 mod effects;
+pub(crate) mod filter;
 pub(super) mod floats;
 pub(super) mod margins;
 pub(super) mod paint_order;
@@ -10,6 +11,7 @@ pub(super) use positioned::AbsoluteScope;
 mod positioned_width;
 mod replaced;
 mod sizing;
+mod static_position;
 
 use super::*;
 
@@ -30,7 +32,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> BlockMetrics {
         let style = self.styles.get(node).clone();
         if style.display == Display::None {
-            return BlockMetrics { bottom: y };
+            return BlockMetrics::flowing_to(y);
         }
         let own_context = self.block_establishes_context(node);
         let outer_floats = own_context.then(|| std::mem::take(&mut self.floats));
@@ -74,7 +76,17 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 vertical_insets,
             )
         });
-        let automatic_width = if node.tag_name() == Some("select") && style.width == Length::Auto {
+        let ratio_width = aspect_ratio::automatic_outer_width(
+            &style,
+            percentage_height_basis,
+            self.viewport,
+            horizontal_insets,
+            vertical_insets,
+        )
+        .filter(|_| block_image.is_none());
+        let automatic_width = if let Some(width) = ratio_width {
+            width
+        } else if node.tag_name() == Some("select") && style.width == Length::Auto {
             select_data(node).preferred_width(style.font_size) + horizontal_insets
         } else if (authored_button || node.is_popover_open()) && style.width == Length::Auto {
             self.fit_content_width(node, percentage_basis, available_width)
@@ -341,7 +353,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             self.layout_positioned_children(
                 node,
                 (positioning_box, positioning_depth),
-                (content_x, content_y),
+                RectF {
+                    x: content_x,
+                    y: content_y,
+                    width: content_width,
+                    height: content_height,
+                },
                 in_flow_paint_start,
                 in_flow_node_start,
             );
@@ -390,6 +407,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             self.floats = outer;
         }
         BlockMetrics {
+            border_box: Some(rect),
             bottom: if matches!(style.position, Position::Absolute | Position::Fixed) {
                 y
             } else {

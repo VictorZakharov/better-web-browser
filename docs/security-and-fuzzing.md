@@ -50,7 +50,9 @@ that stopped the runtime, not whether every task succeeded. A value of `false` a
 execution-time-limit entry in `javascript_errors` is a failed invocation, not a clean run. Review
 those errors and the visible result together. The retained-runtime timeout regression covers partial
 mutations, an uncatchable interruption, and successful execution of a later independent timer.
-The production author-task deadline is ten seconds per V8 entry; its implementation lives in
+The production author-task deadline is ten seconds per V8 entry for a document. A worker has ten
+minutes, because long computation is what workers are for and one never blocks its page; closing or
+terminating it still interrupts it at once. The implementation lives in
 `src/engine/script/engine/watchdog.rs`. Explicit agent cancellation is different: it permanently
 retires the agent and interrupts active JavaScript from another thread. Worker termination does
 not depend on admission to its bounded command mailbox. See [script execution policy](script-execution-policy.md)

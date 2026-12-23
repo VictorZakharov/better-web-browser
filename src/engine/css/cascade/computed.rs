@@ -3,16 +3,28 @@ use super::*;
 use crate::engine::css::selector_match::visited;
 
 impl StyleSet {
-    pub(super) fn compute_style(
+    /// The full cascade; `compute_style` reuses an earlier result where it can.
+    pub(super) fn cascade_style(
         &self,
         node: &NodeRef,
         parent: Option<&ComputedStyle>,
     ) -> ComputedStyle {
-        let mut style = self.compute_style_with_effects(node, parent, true);
+        self.cascade_matching(node, parent, &self.matching_rules(node, None))
+    }
+
+    /// The full cascade from rules `matching_rules` already found.
+    pub(super) fn cascade_matching(
+        &self,
+        node: &NodeRef,
+        parent: Option<&ComputedStyle>,
+        matching: &[&Rule],
+    ) -> ComputedStyle {
+        let mut style = self.compute_style_with_effects(node, parent, matching, true);
         // The rendering cascade styles a visited link twice; see `selector_match::visited`.
         if self.visited_link_colors && visited::is_visited_link(node, &self.document_base_url) {
             let visited = visited::with_visited_link(node, || {
-                self.compute_style_with_effects(node, parent, true)
+                let matching = self.matching_rules(node, None);
+                self.compute_style_with_effects(node, parent, &matching, true)
             });
             visited::adopt_visited_colors(&mut style, &visited);
         }
@@ -22,13 +34,15 @@ impl StyleSet {
     pub(crate) fn underlying_style_for_node(&mut self, node: &NodeRef) -> ComputedStyle {
         let parent = Node::composed_parent(node)
             .and_then(|parent| self.computed_style_for_node(&parent).cloned());
-        self.compute_style_with_effects(node, parent.as_ref(), false)
+        let matching = self.matching_rules(node, None);
+        self.compute_style_with_effects(node, parent.as_ref(), &matching, false)
     }
 
     fn compute_style_with_effects(
         &self,
         node: &NodeRef,
         parent: Option<&ComputedStyle>,
+        matching: &[&Rule],
         effects: bool,
     ) -> ComputedStyle {
         let mut style = ComputedStyle::inherit_from(parent);
@@ -41,10 +55,14 @@ impl StyleSet {
                 !matches!(parent.display, Display::Contents | Display::None)
                     && parent.text_decoration_underline
             });
+            if style.text_decoration_underline {
+                style.text_decoration = parent
+                    .map(|parent| parent.text_decoration)
+                    .unwrap_or_default();
+            }
         }
         style.root_font_size = root_font_size_for(&self.styles, node, parent);
         user_agent::apply_user_agent_defaults(node, &mut style, parent);
-        let matching = self.matching_rules(node, None);
         let inline_declarations = node
             .attr("style")
             .map(|inline| parse_declarations(&inline))
@@ -64,7 +82,7 @@ impl StyleSet {
             .may_read_revert_origin(
                 node,
                 &style,
-                &matching,
+                matching,
                 [
                     &inline_declarations,
                     &animation_declarations,
@@ -81,7 +99,7 @@ impl StyleSet {
                 node,
                 parent,
                 lower_origin: lower_origin.as_ref().unwrap_or(&*self.revert_placeholder),
-                matching: &matching,
+                matching,
                 inline_declarations: &inline_declarations,
                 animation_declarations: &animation_declarations,
                 element_presentation: true,

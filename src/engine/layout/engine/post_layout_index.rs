@@ -27,8 +27,8 @@ const MIN_RETAINED_NODES: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct PostLayoutIndex {
-    composed: HashMap<NodeId, Rc<ComposedNodes>>,
-    excluded: HashMap<NodeId, Rc<ExcludedNodes>>,
+    composed: crate::engine::dom::node::NodeMap<NodeId, Rc<ComposedNodes>>,
+    excluded: crate::engine::dom::node::NodeMap<NodeId, Rc<ExcludedNodes>>,
     /// Nodes rebuilt since the index was created.
     #[cfg(test)]
     opened: usize,
@@ -133,6 +133,15 @@ fn stamp(node: &NodeRef, in_document_tree: bool, styles: &StyleSet) -> Option<St
     }
     let generation = styles.subtree_layout_generation(node.id())?;
     Some((node.subtree_mutation_version(), generation))
+}
+
+/// Whether a pass over `root` visits the whole document. Only such a pass can tell how many of
+/// the retained entries are stale; a partial layout visits few nodes of a page still in use.
+fn covers_document(root: &NodeRef) -> bool {
+    matches!(root.data, NodeData::Document)
+        || root
+            .parent()
+            .is_some_and(|parent| matches!(parent.data, NodeData::Document))
 }
 
 trait Entry {
@@ -240,7 +249,7 @@ impl PostLayoutIndex {
                 }
             },
         );
-        if self.composed.len() > 2 * result.nodes + 1024 {
+        if covers_document(root) && self.composed.len() > 2 * result.nodes + 1024 {
             // Removed nodes leave entries behind; drop them all once they dominate.
             self.composed.clear();
         }
@@ -283,7 +292,7 @@ impl PostLayoutIndex {
                 }
             },
         );
-        if self.excluded.len() > 2 * result.nodes + 1024 {
+        if covers_document(root) && self.excluded.len() > 2 * result.nodes + 1024 {
             self.excluded.clear();
         }
         result
@@ -294,7 +303,7 @@ impl PostLayoutIndex {
         &mut self,
         root: &NodeRef,
         styles: &StyleSet,
-        entries: fn(&mut Self) -> &mut HashMap<NodeId, Rc<T>>,
+        entries: fn(&mut Self) -> &mut crate::engine::dom::node::NodeMap<NodeId, Rc<T>>,
         traversal: Traversal<
             impl Fn(&NodeRef) -> Vec<NodeRef>,
             impl Fn(&NodeRef, bool, &NodeRef) -> bool,

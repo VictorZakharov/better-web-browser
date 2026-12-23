@@ -1,5 +1,6 @@
 //! Atomic layer parsing: a malformed layer cannot reset earlier declarations.
 use super::*;
+use crate::engine::css::values::mask_composite::MaskComposite;
 
 pub(in crate::engine::css) fn list<T>(
     value: &str,
@@ -142,10 +143,11 @@ pub(in crate::engine::css) fn shorthand(style: &mut ComputedStyle, value: &str, 
 
 pub(in crate::engine::css) fn valid(value: &str) -> bool {
     list(value, |part| layer(part, "")).is_some_and(|layers| {
-        layers
-            .iter()
-            .take(layers.len().saturating_sub(1))
-            .all(|layer| layer.color.is_none())
+        layers.iter().all(|layer| layer.composite.is_none())
+            && layers
+                .iter()
+                .take(layers.len().saturating_sub(1))
+                .all(|layer| layer.color.is_none())
     })
 }
 
@@ -156,8 +158,16 @@ pub(in crate::engine::css) fn apply_mask(
     value: &str,
     base: &str,
 ) {
-    let name = name.strip_prefix("-webkit-").unwrap_or(name);
+    let (name, legacy) = match name.strip_prefix("-webkit-") {
+        Some(standard) => (standard, true),
+        None => (name, false),
+    };
     match name {
+        "mask-composite" => {
+            if let Some(values) = list(value, |v| MaskComposite::parse(v, legacy)) {
+                style.mask_composites = values;
+            }
+        }
         "mask-image" => {
             if let Some(images) = images::parse(value, base, false) {
                 style.mask_image = images;
@@ -176,6 +186,10 @@ pub(in crate::engine::css) fn apply_mask(
                 y: layers.iter().map(|v| v.position.1.clone()).collect(),
                 repeats: layers.iter().map(|v| v.repeat).collect(),
             };
+            style.mask_composites = layers
+                .iter()
+                .map(|v| v.composite.unwrap_or_default())
+                .collect();
             let images = layers.into_iter().map(|v| v.image).collect::<Vec<_>>();
             style.mask_image = BackgroundImages(if images == [ImageSource::None] {
                 Vec::new()
@@ -209,6 +223,10 @@ pub(in crate::engine::css) fn valid_mask(name: &str, value: &str) -> bool {
             list(value, |v| layer(v, "")).is_some_and(|v| v.iter().all(|v| v.color.is_none()))
         }
         "mask-image" => images::parse(value, "", false).is_some(),
+        "mask-composite" => {
+            let legacy = name.starts_with("-webkit-");
+            list(value, |v| MaskComposite::parse(v, legacy)).is_some()
+        }
         "mask-position" => list(value, position).is_some(),
         "mask-size" => list(value, background_size::parse).is_some(),
         "mask-repeat" => list(value, repeat).is_some(),
@@ -222,6 +240,8 @@ struct Layer {
     size: BackgroundSize,
     repeat: (bool, bool),
     color: Option<Color>,
+    /// Only `mask` accepts a compositing operator.
+    composite: Option<MaskComposite>,
 }
 
 fn layer(value: &str, base_url: &str) -> Option<Layer> {
@@ -230,6 +250,7 @@ fn layer(value: &str, base_url: &str) -> Option<Layer> {
         return None;
     }
     let (mut image, mut color, mut slash) = (None, None, false);
+    let mut composite = None;
     let (mut positions, mut sizes, mut repeats) = (Vec::new(), Vec::new(), Vec::new());
     for part in parts {
         if part == "/" {
@@ -247,6 +268,10 @@ fn layer(value: &str, base_url: &str) -> Option<Layer> {
                 return None;
             }
             color = Some(parsed);
+        } else if let Some(parsed) = MaskComposite::parse(part, false) {
+            if composite.replace(parsed).is_some() {
+                return None;
+            }
         } else if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y") {
             repeats.push(part);
         } else if slash {
@@ -258,6 +283,7 @@ fn layer(value: &str, base_url: &str) -> Option<Layer> {
     Some(Layer {
         image: image.unwrap_or(ImageSource::None),
         color,
+        composite,
         position: if positions.is_empty() {
             (Length::Percent(0.0), Length::Percent(0.0))
         } else {

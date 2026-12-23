@@ -42,6 +42,9 @@
         webGlObjectClasses[name] = constructor;
         Object.defineProperty(globalThis, name, {configurable:true, writable:true, value:constructor});
     }
+    // Pixel-store values an image upload needs, so that it does not wait for the graphics thread
+    // to learn them. `buffer` is undefined while a pixel buffer may be bound.
+    const webGlUnpackDefaults = () => ({__proto__:null, buffer:0, 0x0cf3:0, 0x0cf4:0, 0x806d:0, 0x806e:0});
     const webGlState = context => {
         const state = webGlContexts.get(context);
         if (!state) throw new TypeError('Illegal WebGL receiver');
@@ -164,7 +167,7 @@
         const context = api === 'webgl2' ? new WebGL2RenderingContext(webGlToken) : new WebGLRenderingContext(webGlToken);
         webGlContexts.set(context, {id, api, canvas, attributes, objects:new Map(), lost:false, epoch:0,
             extensions:new Map(), lossReported:false, lossError:0,
-            dirty:true, unpackFlip:false, unpackPremultiply:false, unpackColorSpace:0x9244});
+            dirty:true, unpack:webGlUnpackDefaults(), unpackFlip:false, unpackPremultiply:false, unpackColorSpace:0x9244});
         return context;
     };
     synchronizeWebGlCanvas = state => {
@@ -193,17 +196,21 @@
         webGlCall(state.context, 'resizeCanvas', [native.canvas.width, native.canvas.height]);
         native.dirty = true;
     };
-    const webGlPaintSnapshot = (state, owner, gpuEligible = false, fallbackFrame = false, pending = false) => {
+    const webGlPaintSnapshot = (state, owner, gpuEligible = false, fallbackFrame = false, pending = false, dirty = true) => {
         const native = webGlContexts.get(state.context);
         if (!native || native.lost || (!native.dirty && !pending)) return null;
         flushWebGlCommands();
         if (native.lost) return null;
-        const metadata = host('canvasWebGlPaintSnapshot', native.id, owner, gpuEligible, fallbackFrame);
-        return metadata ? webGlWireParse(metadata) : null;
+        const metadata = host('canvasWebGlPaintSnapshot', native.id, owner, gpuEligible, fallbackFrame, dirty);
+        const transfer = metadata ? webGlWireParse(metadata) : null;
+        // Only a shared frame has the longer form.
+        if (gpuEligible && !fallbackFrame) native.framesDeclined = !(transfer?.length > 4);
+        return transfer;
     };
-    const webGlPresented = state => {
+    /// `published` when the owner has already cleared the buffer behind its frame.
+    const webGlPresented = (state, published = false) => {
         const native = webGlContexts.get(state.context);
         if (!native || native.lost) return;
-        webGlCall(state.context, 'presented');
+        if (!published) webGlCall(state.context, 'presented');
         if (!native.attributes.preserveDrawingBuffer) native.dirty = true;
     };

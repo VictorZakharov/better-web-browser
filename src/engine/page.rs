@@ -4,6 +4,8 @@ mod element_images;
 mod embedded;
 mod font_loading;
 mod font_requests;
+mod image_install;
+pub(crate) use image_install::{decode_page_image, image_decodes_slowly};
 mod initial_svg;
 mod integrity;
 pub(crate) use integrity::{resource_integrity, stylesheet_crossorigin};
@@ -98,10 +100,13 @@ pub struct Page {
     style_seed: Option<snapshot::StyleSeed>,
     /// Style work of skipped rendering checkpoints; see `defer_style_invalidation`.
     deferred_style_invalidation: Option<crate::engine::invalidation::RenderInvalidation>,
+    changed_nodes: refresh::scope::ChangedNodes,
     pub images: HashMap<String, DecodedImage>,
     pub(crate) canvas_gpu_frames: HashMap<String, crate::gpu_frame::GpuFrame>,
     image_origin_clean: HashMap<String, bool>,
     image_updates: HashSet<String>,
+    /// The source pixels each filtered image was derived from.
+    filter_sources: HashMap<String, css_paint::Derivation>,
     scripting_enabled: bool,
     hidden_media_video: HashSet<NodeId>,
     inline_svgs: svg::State,
@@ -192,6 +197,7 @@ impl Page {
             styled_version: None,
             style_seed: None,
             deferred_style_invalidation: None,
+            changed_nodes: Default::default(),
             images,
             image_updates: HashSet::new(),
             canvas_gpu_frames: HashMap::new(),
@@ -199,6 +205,7 @@ impl Page {
             scripting_enabled: true,
             hidden_media_video: HashSet::new(),
             inline_svgs: Default::default(),
+            filter_sources: Default::default(),
             fonts: Vec::new(),
             diagnostics,
             media_environment,
@@ -302,26 +309,6 @@ impl Page {
             let target = refresh::parse_immediate_refresh_target(&content)?;
             resolve_url(&self.base_url, target)
         })
-    }
-
-    pub fn add_image(&mut self, url: String, bytes: &[u8]) -> Result<(), String> {
-        // Replacement bytes cannot inherit an earlier response's readback authority.
-        self.image_origin_clean.remove(&url);
-        if bytes.len() > MAX_IMAGE_SOURCE_BYTES {
-            return Err(format!(
-                "image source exceeds the {MAX_IMAGE_SOURCE_BYTES}-byte limit"
-            ));
-        }
-        if looks_like_svg(bytes) {
-            let image = decode_svg(bytes, "external SVG")?;
-            return self.install_decoded_image(url, image);
-        }
-        let image = super::image_decode::decode(
-            bytes,
-            super::image_decode::DecodeLimits::PAGE,
-            Default::default(),
-        )?;
-        self.install_decoded_image(url, image.into_premultiplied_bgra())
     }
 
     pub fn image_url(&self, node: &NodeRef) -> Option<String> {

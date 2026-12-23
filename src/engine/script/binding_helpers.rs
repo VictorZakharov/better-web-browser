@@ -90,15 +90,46 @@ pub(super) fn sibling_id(state: &mut HostState, arguments: &[JsValue], next: boo
     sibling.map(|node| state.id_for(&node)).unwrap_or_default()
 }
 
+/// Selector lists compiled for script. Component code tests the same few selectors against
+/// thousands of elements, and parsing one costs several times more than matching it.
+#[derive(Default)]
+struct SelectorLists(HashMap<String, Option<Rc<crate::engine::css::CompiledSelectorList>>>);
+
+impl SelectorLists {
+    const MAX_ENTRIES: usize = 512;
+    const MAX_TEXT: usize = 1024;
+
+    fn compiled(&mut self, text: &str) -> Option<Rc<crate::engine::css::CompiledSelectorList>> {
+        if let Some(known) = self.0.get(text) {
+            return known.clone();
+        }
+        let compiled = crate::engine::css::compile_selector_list(text).map(Rc::new);
+        if text.len() <= Self::MAX_TEXT {
+            if self.0.len() >= Self::MAX_ENTRIES {
+                self.0.clear();
+            }
+            self.0.insert(text.to_owned(), compiled.clone());
+        }
+        compiled
+    }
+}
+
+fn compiled_selector_list(text: &str) -> Option<Rc<crate::engine::css::CompiledSelectorList>> {
+    thread_local! {
+        static LISTS: RefCell<SelectorLists> = RefCell::default();
+    }
+    LISTS.with_borrow_mut(|lists| lists.compiled(text))
+}
+
 pub(super) fn query_selector(root: &NodeRef, selector: &str) -> Option<NodeRef> {
-    let selector = crate::engine::css::compile_selector_list(selector)?;
+    let selector = compiled_selector_list(selector)?;
     Node::descendants(root)
         .skip(1)
         .find(|node| node.element().is_some() && selector.matches_with_scope(node, root))
 }
 
 pub(super) fn query_selector_all(root: &NodeRef, selector: &str) -> Vec<NodeRef> {
-    let Some(selector) = crate::engine::css::compile_selector_list(selector) else {
+    let Some(selector) = compiled_selector_list(selector) else {
         return Vec::new();
     };
     Node::descendants(root)
@@ -109,12 +140,12 @@ pub(super) fn query_selector_all(root: &NodeRef, selector: &str) -> Vec<NodeRef>
 
 pub(super) fn matches_selector_list(node: &NodeRef, selector: &str) -> bool {
     node.element().is_some()
-        && crate::engine::css::compile_selector_list(selector)
+        && compiled_selector_list(selector)
             .is_some_and(|selector| selector.matches_with_scope(node, node))
 }
 
 pub(super) fn closest_matching_element(node: &NodeRef, selector: &str) -> Option<NodeRef> {
-    let selector = crate::engine::css::compile_selector_list(selector)?;
+    let selector = compiled_selector_list(selector)?;
     let scope = node.clone();
     let mut candidate = Some(node.clone());
     while let Some(node) = candidate {
@@ -141,6 +172,23 @@ mod tests {
         assert_eq!(first.attr("id").as_deref(), Some("first"));
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id(), first.id());
+    }
+
+    #[test]
+    fn compiled_selectors_are_reused_and_stay_bounded() {
+        let mut lists = SelectorLists::default();
+        let first = lists.compiled("main .link").unwrap();
+        assert!(Rc::ptr_eq(&first, &lists.compiled("main .link").unwrap()));
+        assert!(lists.compiled("..broken").is_none());
+        assert!(lists.0["..broken"].is_none());
+        for index in 0..2 * SelectorLists::MAX_ENTRIES {
+            lists.compiled(&format!(".x{index}"));
+            assert!(lists.0.len() <= SelectorLists::MAX_ENTRIES);
+        }
+        lists.0.clear();
+        let long = format!(".{}", "x".repeat(SelectorLists::MAX_TEXT));
+        assert!(lists.compiled(&long).is_some());
+        assert!(lists.0.is_empty());
     }
 
     #[test]

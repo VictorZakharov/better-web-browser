@@ -4,8 +4,10 @@ use super::*;
 
 mod animations;
 mod effects;
+mod incremental;
 pub(super) mod inline_transitions;
 mod viewport;
+pub(super) use incremental::ScriptStyleChanges;
 
 #[cfg(test)]
 mod source_order;
@@ -13,6 +15,7 @@ mod source_order;
 impl ScriptRuntime {
     pub(crate) fn set_loaded_font_urls(&mut self, fonts: &[crate::engine::WebFont]) {
         let mut host = self.host.borrow_mut();
+        host.font_environment.loading_changed();
         host.loaded_web_fonts = fonts
             .iter()
             .take(crate::limits::MAX_WEB_FONTS)
@@ -31,6 +34,28 @@ impl ScriptRuntime {
 }
 
 impl HostState {
+    /// Whether no element's style can depend on this change. Counters and labels are rewritten
+    /// all the time, and looking for animations again takes a walk of the document.
+    pub(super) fn keeps_every_style(
+        &self,
+        target: Option<&NodeRef>,
+        kind: MutationKind<'_>,
+        stays_filled: bool,
+    ) -> bool {
+        !render_invalidation::rebuilds_style_rules(target, kind)
+            && self
+                .computed_styles
+                .as_ref()
+                .is_some_and(|(_, styles)| !styles.mutation_can_affect_style(kind, stays_filled))
+    }
+
+    pub(super) fn style_rules_identity(&mut self) -> crate::engine::css::cascade::RulesIdentity {
+        let (version, styles) = self.take_computed_styles();
+        let identity = styles.rules_identity();
+        self.computed_styles = Some((version, styles));
+        identity
+    }
+
     pub(super) fn document_font_faces(&mut self) -> Vec<crate::engine::font::WebFontFace> {
         let (version, styles) = self.take_computed_styles();
         let faces = styles.document_font_faces();
@@ -226,15 +251,12 @@ impl HostState {
 
     fn take_computed_styles(&mut self) -> (u64, StyleSet) {
         self.sync_embedded_viewport();
+        self.apply_script_style_changes();
         let version = self.document.document_mutation_version();
         let previous_rules = self.previous_rules.take();
         let styles = match self.computed_styles.take() {
-            Some((cached_version, styles)) if cached_version == version => styles,
-            Some((_, mut styles)) => {
-                styles.clear_computed_styles();
-                styles
-            }
-            _ => self.document_style_set(),
+            Some((_, styles)) => styles,
+            None => self.document_style_set(),
         };
         drop(previous_rules);
         (version, styles)
@@ -242,14 +264,11 @@ impl HostState {
 
     pub(super) fn take_offset_parent_styles(&mut self) -> (u64, StyleSet) {
         self.sync_embedded_viewport();
+        self.apply_script_style_changes();
         let version = self.document.document_mutation_version();
         let styles = match self.offset_parent_styles.take() {
-            Some((cached_version, styles)) if cached_version == version => styles,
-            Some((_, mut styles)) => {
-                styles.clear_computed_styles();
-                styles
-            }
-            _ => self.document_style_set(),
+            Some((_, styles)) => styles,
+            None => self.document_style_set(),
         };
         (version, styles)
     }

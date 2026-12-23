@@ -169,3 +169,46 @@ fn viewport_changes_update_all_lists_before_firing_ordered_change_events() {
         )
     );
 }
+
+#[test]
+fn queries_without_listeners_do_not_exhaust_the_document_but_listened_ones_survive() {
+    let (dom, mut runtime) = media_runtime(
+        r#"<body><script>
+            (() => {
+                const heard = matchMedia('(min-width: 900px)');
+                heard.onchange = event => document.body.setAttribute('data-heard', event.matches);
+                const kept = window.kept = matchMedia('(min-width: 900px)');
+            })();
+            let matched = 0;
+            for (let i = 0; i < 9000; i++) matched += matchMedia('(min-width: 1px)').matches;
+            document.body.setAttribute('data-matched', matched);
+            const removed = () => {};
+            for (let i = 0; i < 9000; i++) {
+                const query = matchMedia('(min-width: 1px)');
+                query.addListener(removed);
+                query.removeListener(removed);
+            }
+        </script></body>"#,
+        800.0,
+        600.0,
+        1.0,
+        false,
+    );
+    let body = dom.elements_named("body").next().unwrap();
+    assert_eq!(body.attr("data-matched").as_deref(), Some("9000"));
+
+    runtime.set_media_environment(MediaEnvironment::new(1000.0, 700.0, 1.0, false));
+    let resized = runtime.dispatch_user_input(UserInputEvent::Viewport {
+        width: 1000.0,
+        height: 700.0,
+        layout_width: 1000.0,
+        layout_height: 700.0,
+        scale: 1.0,
+    });
+    assert!(
+        resized.outcome.errors.is_empty(),
+        "{:?}",
+        resized.outcome.errors
+    );
+    assert_eq!(body.attr("data-heard").as_deref(), Some("true"));
+}

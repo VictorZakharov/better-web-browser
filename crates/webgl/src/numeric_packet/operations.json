@@ -21,5 +21,11 @@
   "stencilOp", "stencilOpSeparate", "pixelStorei", "texParameteri", "texParameterf",
   "enableVertexAttribArray", "disableVertexAttribArray", "vertexAttribPointer",
   "vertexAttribIPointer", "vertexAttribDivisor", "vertexAttribDivisorANGLE",
-  "bindVertexArray", "bindVertexArrayOES", "bridgeError"
+  "bindVertexArray", "bindVertexArrayOES", "bridgeError", "bindSampler", "samplerParameteri", "samplerParameterf", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi",
+  "framebufferTexture2D", "framebufferTextureLayer", "framebufferRenderbuffer",
+  "drawBuffers", "readBuffer", "invalidateFramebuffer", "blitFramebuffer",
+  "generateMipmap", "renderbufferStorage", "renderbufferStorageMultisample",
+  "texStorage2D", "texStorage3D", "compileShader", "attachShader", "linkProgram",
+  "deleteBuffer", "deleteTexture", "deleteFramebuffer", "deleteRenderbuffer",
+  "uniformBlockBinding", "copyBufferSubData"
 ]

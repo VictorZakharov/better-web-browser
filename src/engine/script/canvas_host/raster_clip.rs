@@ -66,6 +66,26 @@ impl<'a> Clip<'a> {
         }))
     }
 
+    /// A clip borrowed for one synchronous paint inside its own bitmap.
+    pub(super) fn from_bitmap(
+        bits: &'a [u8],
+        [bitmap_width, bitmap_height]: [usize; 2],
+        [left, top, region_width, region_height]: [usize; 4],
+    ) -> Option<Self> {
+        let pixels = bitmap_width.checked_mul(bitmap_height)?;
+        (bits.len() == pixels.div_ceil(8)
+            && region_width > 0
+            && left.checked_add(region_width)? <= bitmap_width
+            && top.checked_add(region_height)? <= bitmap_height)
+            .then_some(Self {
+                bits,
+                bitmap_width,
+                left,
+                top,
+                region_width,
+            })
+    }
+
     pub(super) fn allows(&self, index: usize) -> bool {
         let x = index % self.region_width + self.left;
         let y = index / self.region_width + self.top;

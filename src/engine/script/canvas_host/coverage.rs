@@ -1,19 +1,24 @@
 //! Shared bounded native source coverage, independent of paint/clip/opacity.
+//!
+//! Every pixel gets the area of itself that the shape covers. The outline is swept from top to
+//! bottom in bands that no edge starts, ends or crosses another in. There the winding rule names
+//! the edges where the inside begins and ends, and each adds its signed area to the cells it
+//! passes; a running sum along the row then gives the coverage. Overlapping parts of a shape
+//! count once, and no sample grid limits the shades of an edge.
 
-#[cfg(test)]
-use resvg::tiny_skia::Mask;
-use resvg::tiny_skia::{FillRule, Path, Transform};
-#[path = "coverage/reduction.rs"]
-mod reduction;
-#[path = "coverage/scratch.rs"]
-mod scratch;
+use resvg::tiny_skia::{FillRule, Path};
+
+mod edges;
+use edges::Edge;
+
+/// Bands in which edges cross are divided down to this height.
+const FINEST_BAND: f64 = 1.0 / 16.0;
 
 pub(super) struct Region {
     pub width: u32,
     pub height: u32,
     pub left: i32,
     pub top: i32,
-    pub antialias: bool,
 }
 
 impl Region {
@@ -29,167 +34,190 @@ impl Region {
     }
 
     pub fn rasterize(&self, path: Option<&Path>, rule: FillRule) -> Option<Vec<u8>> {
-        let pixels = self.pixels()?;
-        let Some(path) = path else {
-            return Some(vec![0; pixels]);
-        };
-        // Reuse tiny-skia's vetted rasterizer at a bounded higher resolution to
-        // reduce its four-step edge quantization. Large ROIs retain native AA.
-        let mut scale = 1u32;
-        if self.antialias {
-            while scale < 4
-                && pixels.checked_mul((scale * 2).pow(2) as usize)? <= 8 * 1024 * 1024
-                && self.width.checked_mul(scale * 2)? < 8192
-                && self.height.checked_mul(scale * 2)? < 8192
-            {
-                scale *= 2;
-            }
-        }
-        // The caller conservatively includes pen/miter expansion in its ROI.
-        // Once tiny-skia has built the actual outline, reduce only its support.
-        // Select the sample scale BEFORE cropping: a smaller allocation must
-        // not silently change edge quality or the mask-cache contract.
-        let Some(crop) = Crop::intersect(self, path) else {
-            return Some(vec![0; pixels]);
-        };
-        // Keep upstream's full raster coordinate space. Translating a cropped
-        // surface changes curve/edge rounding even at an integer displacement.
-        let mut mask = scratch::take(self.width * scale, self.height * scale)?;
-        mask.fill_path(
-            path,
-            rule,
-            self.antialias,
-            Transform::from_scale(scale as f32, scale as f32)
-                .pre_translate(-(self.left as f32), -(self.top as f32)),
-        );
-        if scale == 1 {
-            // Returning owned samples is cheaper than retaining and copying at
-            // native resolution. Supersampled storage never crosses the bridge.
-            return Some(mask.take());
-        }
-        let samples = match scale {
-            2 => downsample_crop::<2>(mask.data(), self.width as usize, &crop),
-            4 => downsample_crop::<4>(mask.data(), self.width as usize, &crop),
-            _ => unreachable!("bounded power-of-two raster scale"),
-        };
-        scratch::retain_region(
-            mask,
-            [
-                crop.x * scale,
-                crop.y * scale,
-                crop.width * scale,
-                crop.height * scale,
-            ],
-        );
-        if crop.x == 0 && crop.y == 0 && crop.width == self.width && crop.height == self.height {
-            return Some(samples);
-        }
-        let mut output = vec![0; pixels];
-        for (row, source) in samples.chunks_exact(crop.width as usize).enumerate() {
-            let start = (crop.y as usize + row) * self.width as usize + crop.x as usize;
-            output[start..start + source.len()].copy_from_slice(source);
-        }
+        let mut output = vec![0; self.pixels()?];
+        let edges = path.map_or_else(Vec::new, |path| edges::of(path, self));
+        let mut row = Row::new(&mut output, self.width as usize);
+        sweep(&edges, rule, &mut row);
+        row.finish();
         Some(output)
     }
 }
 
-struct Crop {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-}
-
-impl Crop {
-    fn intersect(region: &Region, path: &Path) -> Option<Self> {
-        let bounds = path.bounds();
-        // Control-point bounds conservatively enclose every curve. An extra
-        // bitmap pixel retains upstream edge AA even at an integer boundary.
-        let x = (f64::from(bounds.left()) - f64::from(region.left) - 1.0)
-            .floor()
-            .clamp(0.0, f64::from(region.width)) as u32;
-        let y = (f64::from(bounds.top()) - f64::from(region.top) - 1.0)
-            .floor()
-            .clamp(0.0, f64::from(region.height)) as u32;
-        let right = (f64::from(bounds.right()) - f64::from(region.left) + 1.0)
-            .ceil()
-            .clamp(0.0, f64::from(region.width)) as u32;
-        let bottom = (f64::from(bounds.bottom()) - f64::from(region.top) + 1.0)
-            .ceil()
-            .clamp(0.0, f64::from(region.height)) as u32;
-        (x < right && y < bottom).then_some(Self {
-            x,
-            y,
-            width: right.saturating_sub(x),
-            height: bottom.saturating_sub(y),
-        })
-    }
-}
-
-fn downsample_crop<const SCALE: usize>(
-    samples: &[u8],
-    source_width: usize,
-    crop: &Crop,
-) -> Vec<u8> {
-    reduction::reduce::<SCALE>(samples, source_width, crop)
-}
-
-#[cfg(test)]
-fn downsample<const SCALE: usize>(samples: &[u8], width: usize, height: usize) -> Vec<u8> {
-    downsample_crop::<SCALE>(
-        samples,
-        width,
-        &Crop {
-            x: 0,
-            y: 0,
-            width: width as u32,
-            height: height as u32,
-        },
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn verify<const SCALE: usize>() {
-        let (width, height) = (7, 5);
-        let samples: Vec<_> = (0..width * height * SCALE * SCALE)
-            .map(|index| (index * 73 + index / 11 * 19) as u8)
-            .collect();
-        let actual = downsample::<SCALE>(&samples, width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let mut total = 0u32;
-                for dy in 0..SCALE {
-                    for dx in 0..SCALE {
-                        total +=
-                            u32::from(samples[(y * SCALE + dy) * width * SCALE + x * SCALE + dx]);
-                    }
-                }
-                let expected = (total + (SCALE * SCALE / 2) as u32) / (SCALE * SCALE) as u32;
-                assert_eq!(u32::from(actual[y * width + x]), expected);
+/// `edges` are sorted by their upper end and lie between the region's first and last row.
+fn sweep(edges: &[Edge], rule: FillRule, row: &mut Row<'_>) {
+    let inside = |winding: i32| match rule {
+        FillRule::Winding => winding != 0,
+        FillRule::EvenOdd => winding % 2 != 0,
+    };
+    let mut waiting = edges.iter().peekable();
+    let mut active: Vec<Crossing<'_>> = Vec::new();
+    let mut y = 0.0;
+    loop {
+        active.retain(|crossing| crossing.edge.bottom > y);
+        if active.is_empty() {
+            match waiting.peek() {
+                Some(edge) => y = edge.top,
+                None => return,
             }
         }
-        for value in [0, 1, 127, 128, 254, 255] {
-            assert_eq!(
-                downsample::<SCALE>(&vec![value; samples.len()], width, height),
-                vec![value; width * height]
-            );
+        while let Some(edge) = waiting.next_if(|edge| edge.top <= y) {
+            active.push(Crossing {
+                edge,
+                from: 0.0,
+                to: 0.0,
+            });
+        }
+        let mut next = y.floor() + 1.0;
+        if let Some(edge) = waiting.peek() {
+            next = next.min(edge.top);
+        }
+        for crossing in &active {
+            next = next.min(crossing.edge.bottom);
+        }
+        // The order in the middle of a finest band stands for all of it.
+        while !place(&mut active, y, next) && next - y > FINEST_BAND {
+            next = (y + next) / 2.0;
+        }
+        row.enter(y as usize);
+        let mut winding = 0;
+        for crossing in &active {
+            let before = inside(winding);
+            winding += crossing.edge.direction;
+            match (before, inside(winding)) {
+                (false, true) => row.edge(next - y, crossing.from, crossing.to),
+                (true, false) => row.edge(y - next, crossing.from, crossing.to),
+                _ => {}
+            }
+        }
+        y = next;
+    }
+}
+
+/// An edge inside the current band, with its positions at the band's top and bottom.
+struct Crossing<'a> {
+    edge: &'a Edge,
+    from: f64,
+    to: f64,
+}
+
+/// Orders the edges of a band from left to right. Returns false if two of them cross in it.
+fn place(active: &mut [Crossing<'_>], top: f64, bottom: f64) -> bool {
+    for index in 0..active.len() {
+        let crossing = &mut active[index];
+        crossing.from = crossing.edge.x(top);
+        crossing.to = crossing.edge.x(bottom);
+        // Nearly sorted: the order seldom changes from one band to the next.
+        let mut at = index;
+        while at > 0 && active[at - 1].from + active[at - 1].to > active[at].from + active[at].to {
+            active.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+    const SAME: f64 = 1e-6;
+    active
+        .windows(2)
+        .all(|pair| pair[0].from <= pair[1].from + SAME && pair[0].to <= pair[1].to + SAME)
+}
+
+/// The row being swept. Its cells hold how much the coverage changes from pixel to pixel.
+struct Row<'a> {
+    output: &'a mut [u8],
+    width: usize,
+    index: usize,
+    /// More than the pixels: an edge on the right border puts its remainder there.
+    cells: Vec<f32>,
+    /// The first cell written and the end of the last one; the first is larger when none was.
+    touched: (usize, usize),
+}
+
+const UNTOUCHED: (usize, usize) = (usize::MAX, 0);
+
+impl<'a> Row<'a> {
+    fn new(output: &'a mut [u8], width: usize) -> Self {
+        Self {
+            output,
+            width,
+            index: 0,
+            cells: vec![0.0; width + 2],
+            touched: UNTOUCHED,
         }
     }
 
-    #[test]
-    fn two_by_two_reduction_matches_independent_sample_sum() {
-        verify::<2>();
+    fn enter(&mut self, index: usize) {
+        if index != self.index {
+            self.finish();
+            self.index = index;
+        }
     }
 
-    #[test]
-    fn four_by_four_reduction_matches_independent_sample_sum() {
-        verify::<4>();
+    /// Turns the cells into the row's coverage and clears them.
+    fn finish(&mut self) {
+        let (start, end) = std::mem::replace(&mut self.touched, UNTOUCHED);
+        if start >= end {
+            return;
+        }
+        let output = &mut self.output[self.index * self.width..][..self.width];
+        let cells = &mut self.cells[start..end];
+        let mut covered = 0.0f32;
+        for (output, cell) in output[start.min(self.width)..].iter_mut().zip(&*cells) {
+            covered += cell;
+            *output = (covered.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        cells.fill(0.0);
+    }
+
+    /// Adds an edge that passes `height` of the row between two positions.
+    fn edge(&mut self, height: f64, from: f64, to: f64) {
+        let width = self.width as f64;
+        let (left, right) = if from < to { (from, to) } else { (to, from) };
+        // Left of the region an edge counts for the whole row, right of it for nothing.
+        if right <= 0.0 || left >= width {
+            let border = if right <= 0.0 { 0.0 } else { width };
+            return self.cross(height, border, border);
+        }
+        let share = |length: f64| height * length / (right - left);
+        let (mut inner, mut start, mut end) = (height, left, right);
+        if left < 0.0 {
+            self.cross(share(-left), 0.0, 0.0);
+            inner -= share(-left);
+            start = 0.0;
+        }
+        if right > width {
+            self.cross(share(right - width), width, width);
+            inner -= share(right - width);
+            end = width;
+        }
+        self.cross(inner, start, end);
+    }
+
+    /// `edge` for positions inside the region, from left to right.
+    fn cross(&mut self, height: f64, left: f64, right: f64) {
+        let first = left as usize;
+        let last = (right.ceil() as usize).max(first + 1);
+        self.touched = (self.touched.0.min(first), self.touched.1.max(last + 1));
+        let cells = &mut self.cells[first..=last];
+        if let [cell, after] = cells {
+            let share = height * ((left + right) / 2.0 - first as f64);
+            *cell += (height - share) as f32;
+            *after += share as f32;
+            return;
+        }
+        // The area right of the edge in each pixel, as the change from the pixel before.
+        let slope = height / (right - left);
+        let mut earlier = 0.0;
+        for (index, cell) in (first..).zip(cells) {
+            let (start, end) = (left.max(index as f64), right.min((index + 1) as f64));
+            let area = if start < end {
+                let passed = ((start + end) / 2.0 - left) * slope;
+                passed * (end - start) + (end - left) * slope * ((index + 1) as f64 - end)
+            } else {
+                height
+            };
+            *cell += (area - earlier) as f32;
+            earlier = area;
+        }
     }
 }
 
 #[cfg(test)]
-#[path = "coverage/tests.rs"]
-mod crop_tests;
+mod tests;

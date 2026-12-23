@@ -3,7 +3,7 @@
         constructor(element) { this.element = element; this.__source = null; this.__map = null; }
         _name(name) { name = String(name); return name.startsWith('--') ? name : name.toLowerCase(); }
         _map() {
-            const source = host('attrGet', nodeId(this.element), 'style') || '';
+            const source = attributeText(this.element, 'style') || '';
             if (this.__source === source) return this.__map;
             const map = new Map();
             if (source) {

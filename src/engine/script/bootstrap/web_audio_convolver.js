@@ -88,6 +88,7 @@
             state.bytes = prepared.bytes;
             state.channelDeadlines = null;
             contextState.graphRevision++;
+            touchAudioNode(this);
         }
         get normalize() { return audioConvolverState.get(this).normalize; }
         set normalize(value) { audioConvolverState.get(this).normalize = Boolean(value); }

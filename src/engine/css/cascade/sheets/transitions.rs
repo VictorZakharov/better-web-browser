@@ -81,6 +81,28 @@ impl StyleSet {
         )
     }
 
+    /// Whether a mutation of this kind can alter the style of any element that stays in the
+    /// document. Only kinds with a closed list of conditions that read them are ruled out.
+    /// `stays_filled` tells a text change that leaves `:empty` alone.
+    pub(crate) fn mutation_can_affect_style(
+        &self,
+        kind: crate::engine::invalidation::MutationKind<'_>,
+        stays_filled: bool,
+    ) -> bool {
+        use crate::engine::invalidation::{MutationKind, is_local_graphics_attribute};
+        let dependencies = &self.compiled.nonlocal_dependencies;
+        match kind {
+            MutationKind::TextChildren | MutationKind::CharacterData => {
+                dependencies.reads_text(stays_filled)
+            }
+            // `transform` is a presentation attribute, a style of its own.
+            MutationKind::Attribute(name) if !name.eq_ignore_ascii_case("transform") => {
+                !is_local_graphics_attribute(name) || dependencies.reads_graphics_attributes()
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn transition_settings_may_change_on_attribute(
         &self,
         node: &NodeRef,

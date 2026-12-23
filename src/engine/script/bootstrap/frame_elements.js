@@ -21,6 +21,7 @@
     };
     const connectElementTree = root => {
         connectFrameTree(root);
+        resumeParkedAnimations();
         connectCustomElementTree(root);
     };
     const disconnectElementTree = root => {

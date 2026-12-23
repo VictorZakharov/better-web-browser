@@ -65,7 +65,7 @@ impl ScriptRuntime {
             .as_mut()
             .unwrap()
             .register_script_origin(&job.url, &job.base, job.options);
-        for _ in 0..MAX_DYNAMIC_SCRIPTS {
+        for _ in 0..crate::limits::MAX_MODULES {
             let missing = self
                 .prepare_module_graph(&job.url, source)
                 .inspect_err(|_| job.script_error = true)?;
@@ -107,7 +107,7 @@ impl ScriptRuntime {
             return Err(error.clone());
         }
         if !host.module_jobs.requested.contains_key(url) {
-            if host.module_jobs.requested.len() >= MAX_DYNAMIC_SCRIPTS {
+            if host.module_jobs.requested.len() >= crate::limits::MAX_MODULES {
                 return Err("module graph exceeds the dependency-count limit".into());
             }
             host.module_jobs.requested.insert(url.to_owned(), options);

@@ -7,12 +7,12 @@
         return copy;
     };
     const canvasPaintGradientMask = (context, state, mask, style, left, top, right, bottom,
-        pathKind, pathRequest, geometry) => {
+        pathKind, pathRequest, geometry, certain = false) => {
         const gradient = canvasGradientGet(canvasGradientStates, style);
         if (!gradient || gradient.stops.length > 256) return false;
         const width = right - left, height = bottom - top, pixels = width * height;
-        if (pixels < 256 || pixels > MAX_CANVAS_PIXELS ||
-            canvasDrawingState(context).compositeOperation !== 'source-over') return false;
+        if (pixels < 256 || pixels > MAX_CANVAS_PIXELS) return false;
+        const operator = canvasDrawingState(context).compositeOperation;
         // Null-prototype snapshots prevent inherited toJSON/index hooks from
         // observing or mutating private gradient state during host serialization.
         const snapshot = canvasGradientMaskObject(null);
@@ -27,11 +27,15 @@
         }
         snapshot.opacity = canvasDrawingState(context).globalAlpha;
         const request = canvasGradientMaskStringify(snapshot);
+        if (certain && canvasPaintLater(state, left, top, right, bottom, operator,
+            ['canvasPaintGradientPath', request, null, pathKind, pathRequest,
+                canvasDrawingState(context).clipBits || null,
+                state.width, state.height, left, top, geometry || null])) return true;
         if (pathKind) return paintCanvasRegion(state, left, top, right, bottom,
             region => canvasGradientMaskHost('canvasPaintGradientPath', request, region,
                 pathKind, pathRequest, canvasDrawingState(context).clipBits || null,
-                state.width, state.height, left, top, geometry || null));
+                state.width, state.height, left, top, geometry || null), operator);
         return paintCanvasRegion(state, left, top, right, bottom,
             region => canvasGradientMaskHost('canvasPaintGradientMask', request, region, mask,
-                canvasDrawingState(context).clipBits || null, state.width, state.height, left, top));
+                canvasDrawingState(context).clipBits || null, state.width, state.height, left, top), operator);
     };

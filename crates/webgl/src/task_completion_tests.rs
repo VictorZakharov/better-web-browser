@@ -161,10 +161,13 @@ fn webgl2_trusted_backend_completion_reports_missing_ids_without_poisoning_peers
     session::run_native_test(|| {
         let mut backend = BackendContexts::default();
         let id = backend.create(1, 1, r#"{"api":"webgl2"}"#).unwrap();
-        assert_eq!(backend.complete_task(&[0, id, u32::MAX]), vec![0, u32::MAX]);
+        assert_eq!(
+            backend.complete_task(&[0, id, u32::MAX]).0,
+            vec![0, u32::MAX]
+        );
         assert_eq!(backend.execute(id, r#"{"op":"getError"}"#, None), json!(0));
         backend.remove(id);
-        assert_eq!(backend.complete_task(&[id]), vec![id]);
-        assert!(backend.complete_task(&[]).is_empty());
+        assert_eq!(backend.complete_task(&[id]).0, vec![id]);
+        assert!(backend.complete_task(&[]).0.is_empty());
     });
 }

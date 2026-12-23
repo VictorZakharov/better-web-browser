@@ -94,7 +94,7 @@ impl RendererWorkers {
             document_root,
             outcome,
         } = context;
-        self.apply(actions, document_url, outcome, connection, document)?;
+        self.apply(actions, document_url, connection, document)?;
         finish_ready_network_batches(connection, &mut self.pending_network)?;
         start_ready_network_batch(
             connection,
@@ -159,7 +159,7 @@ impl RendererWorkers {
         self.report_failures(runtime, outcome, document_root);
         let actions = std::mem::take(&mut outcome.worker_actions);
         if !actions.is_empty() {
-            self.apply(actions, document_url, outcome, connection, document)?;
+            self.apply(actions, document_url, connection, document)?;
         }
         self.report_failures(runtime, outcome, document_root);
         self.streaming
@@ -171,7 +171,6 @@ impl RendererWorkers {
         &mut self,
         actions: Vec<ScriptWorkerAction>,
         _document_url: &str,
-        outcome: &mut ScriptOutcome,
         connection: &mut ChildConnection,
         document: DocumentId,
     ) -> Result<(), String> {
@@ -189,8 +188,12 @@ impl RendererWorkers {
                     worker_client,
                 } => {
                     if self.handles.len() >= MAX_DEDICATED_WORKERS {
-                        outcome.errors.push(format!(
-                            "dedicated Worker limit of {MAX_DEDICATED_WORKERS} was reached"
+                        // The page hears an error event rather than waiting for a reply.
+                        self.pending_failures.push((
+                            id,
+                            format!(
+                                "dedicated Worker limit of {MAX_DEDICATED_WORKERS} was reached"
+                            ),
                         ));
                         continue;
                     }
@@ -286,7 +289,9 @@ impl RendererWorkers {
                 mailbox::MAX_WORKER_PENDING_BYTES / (1024 * 1024),
                 mailbox::MAX_DOCUMENT_WORKER_PENDING_BYTES / (1024 * 1024),
             ),
-            mailbox::AdmissionError::Disconnected => "command mailbox disconnected".into(),
+            // The worker ended by itself. Its closing event, with its last messages, was sent
+            // first and is still in the event queue; a late command is dropped, as HTML requires.
+            mailbox::AdmissionError::Disconnected => return Ok(()),
         };
         self.retire_worker(id, Some(detail), connection, document)
     }

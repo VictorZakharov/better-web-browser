@@ -7,7 +7,7 @@ mod timing;
 
 fn initialize(
     html: &str,
-    geometry: impl FnOnce(&dom::Dom) -> HashMap<NodeId, RectF>,
+    geometry: impl FnOnce(&dom::Dom) -> crate::engine::dom::node::NodeMap<NodeId, RectF>,
 ) -> (dom::Dom, ScriptRuntime) {
     let dom = dom::parse_with_scripting(html, true);
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
@@ -64,7 +64,7 @@ fn native_viewport_scrollend_waits_for_idle_and_bubbles_from_document() {
                     (event.target === document)));
             window.addEventListener('scrollend', () => events.push('window-end'));
         </script></body>"#,
-        |_| HashMap::new(),
+        |_| crate::engine::dom::node::NodeMap::default(),
     );
     scroll(&mut runtime, 0.0, 40.0);
     scroll(&mut runtime, 0.0, 70.0);
@@ -130,7 +130,7 @@ fn native_scroll_moves_client_rects_without_changing_offset_geometry_or_old_snap
             addEventListener('scroll', sample);
         </script></body>"#,
         |dom| {
-            HashMap::from([
+            crate::engine::dom::node::NodeMap::from_iter([
                 (
                     dom.elements_named("main").next().unwrap().id(),
                     box_at(50.0, 40.0),
@@ -195,7 +195,7 @@ fn scrolled_client_rects_distinguish_missing_boxes_from_positioned_zero_size_box
                 document.createElement('div'), document.getElementById('empty')];
         </script></body>"#,
         |dom| {
-            HashMap::from([
+            crate::engine::dom::node::NodeMap::from_iter([
                 (
                     dom.elements_named("span").nth(1).unwrap().id(),
                     box_at(90.0, 110.0),
@@ -236,7 +236,7 @@ fn zero_scroll_client_rect_reads_do_not_build_computed_position_styles() {
             window.scrollX = window.scrollY = 999;
         </script></body>"#,
         |dom| {
-            HashMap::from([(
+            crate::engine::dom::node::NodeMap::from_iter([(
                 dom.elements_named("span").next().unwrap().id(),
                 box_at(90.0, 110.0),
             )])
@@ -275,7 +275,7 @@ fn native_scroll_observations_ignore_author_event_cancellation_without_relayout_
             document.dispatchEvent(new Event('scroll', {bubbles:true}));
         </script></body>"#,
         |dom| {
-            HashMap::from([
+            crate::engine::dom::node::NodeMap::from_iter([
                 (
                     dom.elements_named("main").next().unwrap().id(),
                     RectF {

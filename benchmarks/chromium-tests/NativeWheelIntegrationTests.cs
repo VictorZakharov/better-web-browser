@@ -85,7 +85,8 @@ internal static class NativeWheelIntegrationTests
             WheelAfterReady = inputs, SettleMs = settleMs, TimeoutMs = 15000
         });
         Assert(result.Headless && result.UnifiedHeadless && result.FreshProfile && result.CleanupError is null,
-            $"fixture launch/cleanup contract failed: {name}");
+            $"fixture launch/cleanup contract failed: {name}, headless={result.Headless}/{result.UnifiedHeadless}, " +
+            $"freshProfile={result.FreshProfile}, cleanup={result.CleanupError}, error={result.Error}");
         Assert(result.NativeWheel is { OmittedInputs: 0, UnattemptedInputs: 0 } &&
             result.NativeWheel.Samples.Count == inputs.Length, $"fixture silently omitted native inputs: {name}");
         return result;

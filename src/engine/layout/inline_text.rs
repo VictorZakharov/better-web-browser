@@ -1,6 +1,7 @@
 //! Original source geometry is independent of the elided paint string.
 use super::*;
 
+mod decoration;
 mod recolor;
 mod shadows;
 
@@ -77,16 +78,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             });
             if font.underline {
                 let thickness = (font.size / 14.0).clamp(1.0, 3.0);
-                self.output.items.push(DisplayItem::SolidRect {
-                    rect: RectF {
-                        x,
-                        y: text_y + measured.content_height - thickness,
-                        width,
-                        height: thickness,
-                    },
-                    color: *color,
-                    radius: 0.0,
-                });
+                let line = RectF {
+                    x,
+                    y: text_y + measured.content_height - thickness,
+                    width,
+                    height: thickness,
+                };
+                self.paint_underline(line, *color, *color_owner);
             }
         }
     }

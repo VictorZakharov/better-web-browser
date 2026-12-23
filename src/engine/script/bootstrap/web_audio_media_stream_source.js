@@ -85,6 +85,7 @@
                 channels: 1, lastSequence: null, lastTimestamp: null,
                 lastFrames: 0, lastRate: 0 };
             audioCaptureState.set(this, state);
+            audioContextState.get(context).captureSources++;
             audioNodeState.get(this).render = (_frame, frames) =>
                 renderCaptureAudio(this, frames);
             let sources = audioCaptureSources.get(stream);

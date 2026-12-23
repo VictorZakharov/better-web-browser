@@ -65,6 +65,9 @@ pub const MAX_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PAGE_SCRIPT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DOCUMENT_WRITE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DYNAMIC_SCRIPTS: usize = 32;
+/// Modules one document or worker graph may load. Unbundled applications ship
+/// hundreds; `MAX_PAGE_SCRIPT_BYTES` still bounds their total source.
+pub const MAX_MODULES: usize = 2048;
 pub const MAX_POST_LOAD_TIMER_CALLBACKS: usize = 128;
 
 pub const MAX_DECODED_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;

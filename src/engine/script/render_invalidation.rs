@@ -11,6 +11,7 @@ pub(super) struct PendingInvalidation {
     rebuild_style_rules: bool,
     removed_nodes: BTreeSet<NodeId>,
     removed_global_dependency: bool,
+    removed_other_than_text: bool,
     attribute_changes: Vec<crate::engine::invalidation::AttributeChange>,
     /// Parents whose child lists changed and that no other mutation made a full root. They
     /// never cover other roots: the cascade may restyle only part of their subtrees.
@@ -71,6 +72,7 @@ impl PendingInvalidation {
             self.extend(document, &parent);
             return;
         }
+        Node::remember(target);
         record(&mut self.attribute_changes);
     }
 
@@ -107,7 +109,7 @@ impl PendingInvalidation {
             // Private effect declarations leave authored attributes, sibling
             // selectors and tree membership unchanged. Recompute inheritance
             // below the target; geometry changes still request normal layout.
-            MutationKind::StyleOverlay => target.clone(),
+            MutationKind::StyleOverlay | MutationKind::ElementScroll => target.clone(),
             MutationKind::Attribute("style") if selector_independent_style => target.clone(),
             // A stylesheet's text replacement keeps the old child-list scope;
             // rebuilding rules already clears local-content evidence above.
@@ -239,6 +241,7 @@ impl PendingInvalidation {
     pub(super) fn record_removed_subtree(&mut self, root: &NodeRef) {
         for node in Node::shadow_including_descendants(root) {
             self.removed_nodes.insert(node.id());
+            self.removed_other_than_text |= !node.is_character_data();
             // SVG definitions, slot redistribution, base URLs, and top-layer content affect boxes outside
             // an otherwise hidden subtree. Retain this evidence before losing connectivity.
             self.removed_global_dependency |= node.is_fullscreen()
@@ -267,6 +270,7 @@ impl PendingInvalidation {
                 extend_roots(&mut roots, &mut child_lists, &parent);
             }
         }
+        roots.iter().chain(&child_lists).for_each(Node::remember);
         RenderInvalidation {
             roots: roots
                 .iter()
@@ -278,6 +282,7 @@ impl PendingInvalidation {
             rebuild_style_rules: self.rebuild_style_rules,
             removed_nodes: self.removed_nodes.iter().copied().collect(),
             removals_are_local: !self.removed_nodes.is_empty() && !self.removed_global_dependency,
+            removals_are_text: !self.removed_nodes.is_empty() && !self.removed_other_than_text,
             attribute_changes: self.attribute_changes.clone(),
             child_list_roots: child_lists.iter().map(|root| root.id()).collect(),
             element_roots: Vec::new(),

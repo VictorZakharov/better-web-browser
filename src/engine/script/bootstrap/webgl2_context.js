@@ -69,13 +69,14 @@
         if (fixedInterfaces) for (let i = 0; i < interfaces.length; i++)
             fixedInterfaces[interfaces[i][0]] = interfaces[i];
         const method = function(...args) {
-            // Missing optional IDL arguments are undefined, not inherited
-            // Array.prototype getters/setters on this private rest vector.
-            webGlWirePrototype(args,null);
             const state = webGl2State(this);
             if (args.length < arity) throw new TypeError(name + ' requires at least ' + arity + ' arguments');
             const selectedSignature = typeof signature === 'function' ? signature(args.length) : signature;
             const selectedInterfaces = typeof interfaces === 'function' ? interfaces(args.length) : interfaces;
+            // Missing optional IDL arguments are undefined, not inherited
+            // Array.prototype getters/setters on this private rest vector.
+            // A complete list has no missing slots, and changing a prototype is slow.
+            if (args.length < selectedSignature.length) webGlWirePrototype(args,null);
             // Conversion order is observable even when the context is lost.
             for (let index = 0; index < selectedSignature.length; index++) {
                 const entry = fixedInterfaces ? fixedInterfaces[index] :

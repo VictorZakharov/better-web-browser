@@ -32,8 +32,15 @@ pub(super) fn apply(style: &mut ComputedStyle, name: &str, value: &str) -> bool 
         | "mask-size"
         | "-webkit-mask-size"
         | "mask-repeat"
-        | "-webkit-mask-repeat" => {
+        | "-webkit-mask-repeat"
+        | "mask-composite"
+        | "-webkit-mask-composite" => {
             shorthands::background::apply_mask(style, name, value, "");
+        }
+        "isolation" => {
+            if matches!(value, "auto" | "isolate") {
+                style.isolated = value == "isolate";
+            }
         }
         "box-shadow" => {
             if let Some(shadows) = values::box_shadow::parse(value) {

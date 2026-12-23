@@ -42,9 +42,11 @@ impl DocumentRuntime {
             let mut text = self.text.borrow_mut();
             text.invalidate_web_fonts();
             text.register_web_fonts(&self.page.fonts);
-            outcome.request_full_render();
-            outcome.invalidation =
-                crate::engine::invalidation::RenderInvalidation::full(self.page.dom.document.id());
+            drop(text);
+            // As for a stylesheet's font: text is laid out again, but no style depends on which
+            // faces have loaded, and restyling a large document holds up its animation.
+            self.resource_render_pending = true;
+            self.resource_non_style_render_pending = true;
         }
     }
 }

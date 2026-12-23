@@ -2,6 +2,44 @@
 
 use super::*;
 
+pub(in crate::engine::script) fn parent(state: &mut HostState, id: u32) -> u32 {
+    let parent = state.node(id).and_then(|node| node.parent());
+    parent.map(|node| state.id_for(&node)).unwrap_or_default()
+}
+
+pub(in crate::engine::script) fn is_inclusive_ancestor(
+    state: &HostState,
+    ancestor: u32,
+    node: u32,
+) -> bool {
+    let Some(ancestor) = state.node(ancestor).map(|node| node.id()) else {
+        return false;
+    };
+    let mut current = state.node(node);
+    while let Some(node) = current {
+        if node.id() == ancestor {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
+/// A node of any document counts, not only of this realm's.
+pub(in crate::engine::script) fn is_connected(state: &HostState, id: u32) -> bool {
+    let root = state
+        .node(id)
+        .map(|node| Node::shadow_including_root(&node));
+    // Fragments and template contents are stored as documents too.
+    super::super::dom_host::node_type(state, root.as_ref()) == 9
+}
+
+pub(in crate::engine::script) fn version(state: &HostState, id: u32) -> f64 {
+    state
+        .node(id)
+        .map_or(0.0, |node| node.own_mutation_version() as f64)
+}
+
 pub(super) fn dispatch(
     operation: &str,
     args: &[JsValue],
@@ -29,25 +67,12 @@ pub(super) fn dispatch(
             JsValue::Number(index)
         }
         "parent" => {
-            let parent = state
-                .node(argument_id(args, 1))
-                .and_then(|node| node.parent());
-            JsValue::from(parent.map(|node| state.id_for(&node)).unwrap_or_default())
+            let id = argument_id(args, 1);
+            JsValue::from(parent(state, id))
         }
         "isInclusiveAncestor" => {
-            let ancestor = state.node(argument_id(args, 1)).map(|node| node.id());
-            let mut current = state
-                .node(argument_id(args, 2))
-                .filter(|_| ancestor.is_some());
-            let mut found = false;
-            while let Some(node) = current {
-                if Some(node.id()) == ancestor {
-                    found = true;
-                    break;
-                }
-                current = node.parent();
-            }
-            JsValue::Boolean(found)
+            let (ancestor, node) = (argument_id(args, 1), argument_id(args, 2));
+            JsValue::Boolean(is_inclusive_ancestor(state, ancestor, node))
         }
         "treePosition" => JsValue::from(
             state
@@ -113,6 +138,9 @@ pub(super) fn dispatch(
                 .node(argument_id(args, 1))
                 .map_or(0.0, |node| node.document_mutation_version() as f64),
         ),
+        // Advances with every change to the node itself, its attributes included.
+        "nodeVersion" => JsValue::Number(version(state, argument_id(args, 1))),
+        "isConnected" => JsValue::Boolean(is_connected(state, argument_id(args, 1))),
         "queryAll" => {
             let selector = argument_string(args, 2)?;
             let nodes = state

@@ -5,12 +5,14 @@ use super::*;
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
 use std::io::Cursor;
 
+mod bands;
 mod clip_mask;
 mod composite;
 mod composite_layer;
 mod coverage;
 mod coverage_storage;
-mod curves;
+pub(in crate::engine::script) mod curves;
+pub(in crate::engine::script) mod decode_task;
 pub(in crate::engine::script) mod element_images;
 mod fill;
 mod filter_color;
@@ -20,13 +22,16 @@ mod glyph_paint;
 mod gradient_mask;
 mod image_paint;
 mod image_resize;
+pub(in crate::engine::script) mod later;
 mod mask_cache;
 mod owned;
 mod owned_pixels;
 mod packed_geometry;
 mod path;
+pub(in crate::engine::script) mod path_batch;
 mod path_shader;
 mod pattern_mask;
+mod pool;
 mod raster_clip;
 mod rectangle;
 mod shader_mask;
@@ -37,9 +42,11 @@ mod solid_path;
 mod source_layer;
 mod stroke_outline;
 mod svg_path;
+pub(in crate::engine::script) mod tape;
 #[cfg(windows)]
 pub(in crate::engine::script) mod text;
 pub(crate) mod webgl;
+pub(crate) mod webgpu;
 
 use crate::limits::MAX_CANVAS_PIXELS;
 const MAX_ENCODED_BYTES: usize = 24 * 1024 * 1024;
@@ -137,30 +144,12 @@ pub(super) fn canvas_host_call(operation: &str, args: &[JsValue]) -> JsResult<Op
         return Ok(Some(value));
     }
     if operation == "canvasDecode" {
-        let Some(bytes) = args.get(1).and_then(JsValue::as_bytes) else {
+        let Some(request) = decode_task::Request::read(args) else {
             return Err(JsNativeError::typ()
                 .with_message("ImageBitmap decoding requires an image byte array")
                 .into());
         };
-        let options = crate::engine::image_decode::DecodeOptions {
-            ignore_orientation: matches!(args.get(2), Some(JsValue::Boolean(true))),
-            ignore_color_profile: matches!(args.get(3), Some(JsValue::Boolean(true))),
-        };
-        let precise = matches!(args.get(4), Some(JsValue::Boolean(true)));
-        return Ok(Some(match decode_raster(bytes, options, precise) {
-            Some(image) => JsValue::Array(vec![
-                JsValue::from(f64::from(image.width)),
-                JsValue::from(f64::from(image.height)),
-                JsValue::Bytes(image.rgba),
-                image
-                    .rgba16
-                    .map(|words| {
-                        JsValue::Bytes(words.into_iter().flat_map(u16::to_le_bytes).collect())
-                    })
-                    .unwrap_or(JsValue::Null),
-            ]),
-            None => JsValue::Null,
-        }));
+        return Ok(Some(request.decode()));
     }
     if operation != "canvasEncode" {
         return Ok(None);

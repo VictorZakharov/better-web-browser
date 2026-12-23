@@ -10,6 +10,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         insets: (ResolvedEdges, ResolvedEdges),
         start: usize,
     ) {
+        self.wrap_filter(style, start);
         self.wrap_mask(style, rect, start);
         self.wrap_clip_path(node, style, rect, start);
         let reference = if style.transform_box.uses_content() {

@@ -57,14 +57,14 @@
                 throw new TypeError('Invalid OffscreenRenderingContextId');
             if (dimensions.detached) throw new DOMException('OffscreenCanvas is detached', 'InvalidStateError');
             const mode = requested === 'webgl2' ? 'webgl' : requested;
-            if (!['2d', 'bitmaprenderer', 'webgl'].includes(mode)) return null;
+            if (mode === 'webgpu' && !webGpuCanvas) return null;
             const state = stateForCanvas(this);
             if (state.mode !== 'none' && state.mode !== mode) return null;
             if (state.context) return mode === 'webgl' &&
                 webGlState(state.context).api !== (requested === 'webgl2' ? 'webgl2' : 'webgl1') ? null : state.context;
             const settings = mode === '2d' ? canvasConvertSettings(options) : null;
             if (settings && !canvasSettingsSupported(settings)) return null;
-            const context = mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ?
+            const context = mode === 'webgpu' ? webGpuCanvas.create(this) : mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ?
                 new OffscreenCanvasRenderingContext2D(offscreenContextToken, this, settings) :
                 new ImageBitmapRenderingContext(canvasBitmapContextToken, this, options);
             if (!context) return null;
@@ -97,6 +97,7 @@
             state.originClean = true;
             if (state.mode === '2d') canvasInitializeOutputBitmap(state.context, state.pixels);
             if (state.mode === 'webgl') resetWebGlCanvas(state);
+            if (state.mode === 'webgpu') webGpuCanvas.reset(state);
             if (state.mode === 'bitmaprenderer') resetCanvasBitmapRenderer(state.context);
             return result;
         }

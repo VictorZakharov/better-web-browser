@@ -63,7 +63,7 @@ fn intersection_observer_delivers_an_asynchronous_initial_entry() {
         "waiting"
     );
 
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 40.0,
@@ -115,7 +115,7 @@ fn intersection_observer_rendering_task_is_not_starved_by_timer_backlog() {
 
     assert!(queued.errors.is_empty(), "{:?}", queued.errors);
     assert_eq!(runtime.next_timer_delay(), Some(Duration::ZERO));
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target.id(),
         RectF {
             x: 10.0,

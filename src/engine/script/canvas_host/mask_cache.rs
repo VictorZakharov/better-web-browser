@@ -160,25 +160,33 @@ pub(super) fn rasterize_packed(
     if geometry.len() > super::packed_geometry::MAX_BYTES {
         return None;
     }
-    let key_bytes = request.len().saturating_add(geometry.len());
-    if key_bytes <= MAX_KEY_BYTES
-        && let Some(mask) = MASKS.with(|cache| {
-            cache
-                .borrow_mut()
-                .get_payload(kind, request, Some(geometry))
-        })
-    {
+    if let Some(mask) = find_packed(kind, request, geometry) {
         return Some(mask);
     }
-    // Exact independent metadata/byte equality: no hash collision or alias can
-    // substitute another path. The existing cache budget counts both fields.
     let mask = Arc::new(Coverage::new(render()?));
+    keep_packed(kind, request, geometry, &mask);
+    Some(mask)
+}
+
+/// Exact independent metadata/byte equality: no hash collision or alias can
+/// substitute another path. The existing cache budget counts both fields.
+pub(super) fn find_packed(kind: Kind, request: &str, geometry: &[u8]) -> Option<Arc<Coverage>> {
+    if request.len().saturating_add(geometry.len()) > MAX_KEY_BYTES {
+        return None;
+    }
     MASKS.with(|cache| {
         cache
             .borrow_mut()
-            .insert_payload(kind, request, Some(geometry), Arc::clone(&mask))
+            .get_payload(kind, request, Some(geometry))
+    })
+}
+
+pub(super) fn keep_packed(kind: Kind, request: &str, geometry: &[u8], mask: &Arc<Coverage>) {
+    MASKS.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert_payload(kind, request, Some(geometry), Arc::clone(mask));
     });
-    Some(mask)
 }
 
 #[cfg(test)]

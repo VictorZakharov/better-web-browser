@@ -136,6 +136,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             *target = rect;
             *target_radius = radius;
         }
+        let mut rounded = Vec::new();
         for (index, image) in background_image_indexes.into_iter().zip(
             style
                 .background_image
@@ -147,8 +148,19 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         ) {
             let (layer, image) = image;
             if let Some(item) = self.background_paint_item(style, image, layer, rect, radius) {
+                if let Some(mask) = background::rounded_images::corner_mask(&item, rect, radius) {
+                    rounded.push((index, mask));
+                }
                 self.output.items[index] = item;
             }
+        }
+        // Later items first, so the earlier indexes stay valid.
+        rounded.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+        for (index, mask) in rounded {
+            self.output
+                .items
+                .insert(index + 1, DisplayItem::EndMask { bounds: rect });
+            self.output.items.insert(index, mask);
         }
         radius
     }

@@ -3,15 +3,17 @@
     const attributeStates = new WeakMap();
     const readAttributeValue = attribute => {
         const state = attributeStates.get(attribute);
-        if (state.element) {
+        if (state.element && state.changes !== domChanges[0]) {
             const value = host('attrGetNs', nodeId(state.element), state.namespace || '', state.localName);
             if (value !== null) state.value = value;
+            state.changes = domChanges[0];
         }
         return state.value;
     };
     const synchronizeAttribute = (attribute, record) => Object.assign(attributeStates.get(attribute), record);
     const attachAttribute = (attribute, element) => {
         const state = attributeStates.get(attribute);
+        state.changes = -1;
         state.element = element;
         state.document = element.ownerDocument;
     };
@@ -24,7 +26,7 @@
         constructor(token, ownerDocument, record, ownerElement = null) {
             if (token !== attributeConstructionToken) throw new TypeError('Illegal constructor');
             super(0, 2, record.qualifiedName, record.localName, record.namespace);
-            attributeStates.set(this, { ...record, document: ownerDocument, element: ownerElement });
+            attributeStates.set(this, { ...record, document: ownerDocument, element: ownerElement, changes: -1 });
             host('bindAttributeWrapper', this, () => {
                 const state = attributeStates.get(this);
                 return [state.namespace, state.localName, readAttributeValue(this)];

@@ -7,6 +7,11 @@ pub(in crate::engine::css::cascade) struct NonlocalDependencies {
     any: bool,
     style_attribute: bool,
     text_sensitive: bool,
+    /// `:empty`, wherever it stands.
+    any_empty: bool,
+    /// Other conditions on an element's own text or value, wherever they stand.
+    any_text_condition: bool,
+    any_graphics_attribute: bool,
     graphics_attribute: bool,
     resource_attribute: bool,
     any_style_attribute: bool,
@@ -105,6 +110,16 @@ impl NonlocalDependencies {
         self.has_anchors.current_results(node)
     }
 
+    /// Whether a text-only change can alter which rules match any element. `stays_filled`: the
+    /// changed element had text and still has.
+    pub(super) fn reads_text(&self, stays_filled: bool) -> bool {
+        self.any_text_condition || self.any_empty && !stays_filled
+    }
+
+    pub(super) fn reads_graphics_attributes(&self) -> bool {
+        self.any_graphics_attribute
+    }
+
     pub(in crate::engine::css::cascade) fn needs_document_refresh(
         &self,
         impact: crate::engine::invalidation::InvalidationImpact,
@@ -152,25 +167,27 @@ impl NonlocalDependencies {
                 // Text-only child replacement cannot change element membership,
                 // but can change :empty, auto directionality and control validity.
                 // Nested :is/:not/nth filters retain the relative dependency context.
+                let text_condition = !compound.directions.is_empty()
+                    || compound.requires_valid
+                    || compound.requires_placeholder_shown
+                    || compound.requires_invalid
+                    || compound.requires_in_range
+                    || compound.requires_out_of_range;
+                self.any_empty |= compound.requires_empty;
+                self.any_text_condition |= text_condition || compound.requires_has_slotted;
                 self.text_sensitive |= compound.requires_has_slotted
                     || !compound.directions.is_empty()
-                    || relative
-                        && (compound.requires_empty
-                            || !compound.directions.is_empty()
-                            || compound.requires_valid
-                            || compound.requires_placeholder_shown
-                            || compound.requires_invalid
-                            || compound.requires_in_range
-                            || compound.requires_out_of_range);
+                    || relative && (compound.requires_empty || text_condition);
                 self.style_attribute |= relative
                     && compound
                         .attributes
                         .iter()
                         .any(|attribute| attribute.name.eq_ignore_ascii_case("style"));
-                self.graphics_attribute |= relative
-                    && compound.attributes.iter().any(|attribute| {
-                        crate::engine::invalidation::is_local_graphics_attribute(&attribute.name)
-                    });
+                let graphics_attribute = compound.attributes.iter().any(|attribute| {
+                    crate::engine::invalidation::is_local_graphics_attribute(&attribute.name)
+                });
+                self.any_graphics_attribute |= graphics_attribute;
+                self.graphics_attribute |= relative && graphics_attribute;
                 self.resource_attribute |= !compound.directions.is_empty()
                     || compound.requires_has_slotted
                     || relative

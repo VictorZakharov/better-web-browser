@@ -32,6 +32,7 @@
         'drawArrays drawElements drawArraysInstanced drawElementsInstanced drawArraysInstancedANGLE '+
         'drawElementsInstancedANGLE drawRangeElements drawBuffers drawBuffersWEBGL readBuffer beginQuery endQuery '+
         'beginTransformFeedback endTransformFeedback pauseTransformFeedback resumeTransformFeedback bindTransformFeedback '+
+        'bindSampler samplerParameteri samplerParameterf clearBufferfv clearBufferiv clearBufferuiv clearBufferfi '+
         'deleteBuffer deleteTexture deleteFramebuffer deleteRenderbuffer deleteShader deleteProgram deleteVertexArray '+
         'deleteVertexArrayOES bridgeError').split(' '));
     const webGlWireHasNumeric = Function.call.bind(Set.prototype.has, webGlWireNumericOperations);

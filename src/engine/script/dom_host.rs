@@ -8,7 +8,8 @@ mod metadata;
 mod named;
 mod parsing;
 use construction::{clone_size, create_document, create_html_document, subtree_size};
-use metadata::{element_qualified_name, node_metadata, node_name, node_type};
+pub(in crate::engine::script) use metadata::node_type;
+use metadata::{element_qualified_name, node_metadata, node_name};
 pub(super) use named::NamedPropertyIndex;
 pub(super) use named::named_values;
 use named::{named_property_candidates, named_property_names, named_property_nodes};
@@ -365,7 +366,7 @@ pub(super) fn dom_host_call(
                 .flatten()
                 .and_then(|root| {
                     Node::descendants(&root)
-                        .find(|node| node.attr("id").as_deref() == Some(wanted.as_str()))
+                        .find(|node| node.attr_ref("id").is_some_and(|id| *id == *wanted))
                 });
             JsValue::from(node.map(|node| state.id_for(&node)).unwrap_or_default())
         }

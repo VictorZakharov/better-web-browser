@@ -26,7 +26,11 @@
         if (!state) throw new TypeError('Illegal invocation');
         return state;
     };
+    // Counts changes to any face, its descriptors or a set's members. Together with
+    // the CSS faces' revision it tells whether text could match other fonts.
+    let fontFacesVersion = 0;
     const fontInstall = face => {
+        fontFacesVersion++;
         const state = fontState(face);
         if (state.status !== 'loaded' || !state.owner || !state.bytes) return;
         const weight = fontWeight(state.descriptors.weight);

@@ -15,7 +15,7 @@
             const ready = new FontPromise(resolve => { resolveReady = resolve; });
             fontWeakSet(fontSetState, this, {
                 faces: new Set(), pending: new Set(), completed: [], failed: [],
-                cssFaces: new Map(),
+                cssFaces: new Map(), cssRevision: 0,
                 ready, resolveReady, loading: false
             });
         }
@@ -24,7 +24,12 @@
         get ready() { syncFontFaces(this); finishFontLoading(this); return fontSet(this).ready; }
         _syncCSSFaces() {
             const state = fontSet(this);
-            const rules = fontJSONParse(fontHost('fontFaceCSSFaces'));
+            // Every canvas text call asks; the rules and their loading seldom change.
+            const update = fontHost('fontFaceCSSFaces', state.cssRevision);
+            if (!update) return;
+            state.cssRevision = update[0];
+            fontFacesVersion++;
+            const rules = fontJSONParse(update[1]);
             const live = new Set();
             for (const rule of rules) {
                 const key = fontJSONStringify([rule.family, rule.weight, rule.italic, rule.source, rule.unicodeRange, rule.featureSettings]);
@@ -91,6 +96,7 @@
             try { if (owned.status === 'loaded') fontInstall(face); }
             catch (error) { owned.owner = previousOwner; throw error; }
             state.faces.add(face);
+            fontFacesVersion++;
             if (owned.status === 'loading') markFontLoading(this,face);
             return this;
         }
@@ -105,6 +111,7 @@
             state.failed = state.failed.filter(value => value !== face);
             if (state.pending.delete(face) && !state.pending.size) finishFontLoading(this);
             fontHost('fontFaceRemove', owned.id);
+            fontFacesVersion++;
             return true;
         }
         clear() { syncFontFaces(this); for (const face of [...fontSet(this).faces]) deleteFontFromSet(this,face); }

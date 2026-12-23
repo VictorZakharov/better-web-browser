@@ -24,6 +24,7 @@
                 catch (error) { reportGlobalException(error); }
             }
             activeAnimationFrameCallbacks = null;
+            endWebGpuFrames();
             scheduleAnimationFrame();
         }, 0, false, [], 'requestAnimationFrame callbacks', 'animationFrameSchedule');
     };

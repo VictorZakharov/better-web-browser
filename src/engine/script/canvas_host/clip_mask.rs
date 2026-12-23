@@ -5,7 +5,10 @@
 use super::*;
 use serde::Deserialize;
 
-const MAX_WORK: u64 = 50_000_000;
+/// Edge tests plus pixel visits. Each scanline tests every edge once and then
+/// walks its pixels, so the cost is rows * edges + pixels, not their product.
+/// The point and pixel limits keep even the largest canvas below this.
+const MAX_WORK: u64 = 150_000_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,11 +62,7 @@ fn rasterize(request: &Request, previous: Option<&[u8]>) -> Option<Vec<u8>> {
     let mut points = 0;
     for part in &request.parts {
         points += part.len();
-        if points > super::path::MAX_POINTS
-            || part
-                .iter()
-                .flatten()
-                .any(|value| !value.is_finite() || value.abs() > 16384.0)
+        if points > super::path::MAX_POINTS || part.iter().flatten().any(|value| !value.is_finite())
         {
             return None;
         }
@@ -73,7 +72,8 @@ fn rasterize(request: &Request, previous: Option<&[u8]>) -> Option<Vec<u8>> {
         edges.extend(part.windows(2).map(|pair| (pair[0], pair[1])));
         edges.push((*part.last()?, part[0]));
     }
-    if u64::from(right - left) * u64::from(bottom - top) * edges.len() as u64 > MAX_WORK {
+    let (rows, columns) = (u64::from(bottom - top), u64::from(right - left));
+    if rows * (edges.len() as u64 + columns) > MAX_WORK {
         return None;
     }
     let mut output = vec![0; (pixels as usize).div_ceil(8)];

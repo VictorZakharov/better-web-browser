@@ -45,7 +45,7 @@ fn webgl2_retirement_failure_loses_only_its_native_owner() {
         let peer = contexts.create(2, 2, r#"{"api":"webgl2"}"#).unwrap();
         contexts.contexts.get_mut(&owner).unwrap().objects.poisoned = true;
         assert!(contexts.snapshot(owner).is_none());
-        assert_eq!(contexts.complete_task(&[owner, peer]), vec![owner]);
+        assert_eq!(contexts.complete_task(&[owner, peer]).0, vec![owner]);
         assert!(!contexts.contexts.contains_key(&owner));
         assert!(contexts.snapshot(peer).is_some());
         let owner = contexts.create(2, 2, r#"{"api":"webgl2"}"#).unwrap();

@@ -1,5 +1,6 @@
 //! Opaque, monotonically allocated names. A browser name is never a driver name.
 use super::{MAX_OBJECTS, Result, gl};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -9,7 +10,23 @@ mod storage_summary;
 mod uniform_locations;
 use uniform_locations::{UniformLocation, UniformLocations};
 
+thread_local! {
+    /// The name its caller already gave to the object the native owner is making.
+    static GIVEN_NAME: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Run `create` so that the object it makes gets `name`.
+pub(super) fn with_browser_name<T>(name: u32, create: impl FnOnce() -> T) -> T {
+    GIVEN_NAME.set(Some(name));
+    let result = create();
+    GIVEN_NAME.set(None);
+    result
+}
+
 pub(super) fn next_browser_name() -> Result<u32> {
+    if let Some(name) = GIVEN_NAME.take() {
+        return Ok(name);
+    }
     NEXT_OBJECT
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
             next.checked_add(1)

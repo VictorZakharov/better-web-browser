@@ -58,6 +58,20 @@ fn html_canvas_bitmap_is_snapshotted_only_after_real_paint_and_resize() {
     assert_eq!(runtime.take_canvas_presentation().unwrap().len(), 1);
 
     let outcome = runtime.execute_additional_with_loader(
+        &[input(
+            &script,
+            "document.createElement('canvas').width = 7; context.fillRect(0, 0, 1, 1)".into(),
+        )],
+        None,
+    );
+    assert!(outcome.mutation_count > 0);
+    assert!(
+        outcome.is_surface_repaint(),
+        "resizing a detached canvas must not turn a frame into a document render: {outcome:?}"
+    );
+    assert_eq!(runtime.take_canvas_presentation().unwrap().len(), 1);
+
+    let outcome = runtime.execute_additional_with_loader(
         &[input(&script, "canvas.setAttribute('width', '1')".into())],
         None,
     );

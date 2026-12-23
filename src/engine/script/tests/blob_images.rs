@@ -135,3 +135,36 @@ fn local_blob_images_obey_image_policy_independently_of_connect_policy() {
         );
     }
 }
+
+#[test]
+fn pictures_decoded_on_another_thread_reach_bitmaps_and_detached_images() {
+    // Noise does not compress, so these bytes are past the size that is decoded in place.
+    let mut state = 7u32;
+    let noise = image::RgbImage::from_fn(64, 48, |_, _| {
+        image::Rgb(std::array::from_fn(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        }))
+    });
+    let expected = noise.get_pixel(20, 30).0.map(|channel| channel.to_string());
+    let mut png = std::io::Cursor::new(Vec::new());
+    noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    assert!(png.len() > 8192);
+    let bytes = png.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    let pixel = expected.join(",") + ",255";
+    check(
+        &format!(
+            r#"
+        const good=new Blob([new Uint8Array([{bytes}])],{{type:'image/png'}});
+        const read=source=>{{const canvas=document.createElement('canvas');canvas.width=64;canvas.height=48;
+          const ctx=canvas.getContext('2d');ctx.drawImage(source,0,0);return [...ctx.getImageData(20,30,1,1).data];}};
+        const bitmaps=await Promise.all([createImageBitmap(good),createImageBitmap(good)]);
+        const image=new Image();image.src=URL.createObjectURL(good);await image.decode();
+        const bad=await createImageBitmap(good.slice(100)).then(()=>'incorrect',error=>error.name);
+        document.querySelector('output').textContent=[...bitmaps,image].map(read).concat(image.naturalWidth,bad).join('|');
+    "#
+        ),
+        &format!("{pixel}|{pixel}|{pixel}|64|InvalidStateError"),
+    );
+}

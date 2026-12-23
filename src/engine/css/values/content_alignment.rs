@@ -79,6 +79,12 @@ impl ContentAlignment {
         self.keyword == Keyword::Normal
     }
 
+    /// Whether automatic grid tracks grow into the container's leftover space.
+    /// https://drafts.csswg.org/css-grid-1/#algo-stretch
+    pub(crate) fn stretches_tracks(self) -> bool {
+        matches!(self.keyword, Keyword::Normal | Keyword::Stretch)
+    }
+
     pub(crate) fn css_text(self) -> String {
         let prefix = match self.overflow {
             Overflow::Default => "",

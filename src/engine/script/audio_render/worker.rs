@@ -26,7 +26,7 @@ pub(super) fn run(
     let mut stream: Option<Stream> = None;
     let mut pending: Option<Vec<u8>> = None;
     loop {
-        let (requested, rate, output, graph, assets, callbacks) = {
+        let (requested, rate, output, updates, callbacks) = {
             let mut state = shared
                 .lock()
                 .map_err(|_| "audio rendering control lock was poisoned")?;
@@ -43,12 +43,12 @@ pub(super) fn run(
                             .sum::<usize>()
                 })
                 .sum();
+            state.update_bytes = 0;
             (
                 state.stream,
                 state.rate,
                 state.output.clone(),
-                state.graph.take(),
-                std::mem::take(&mut state.assets),
+                std::mem::take(&mut state.updates),
                 std::mem::take(&mut state.callbacks),
             )
         };
@@ -66,19 +66,23 @@ pub(super) fn run(
             call(&mut context, "__audioThreadInit", &[JsValue::from(rate)])?;
             initialized = true;
         }
-        for asset in assets {
+        for update in updates {
+            for asset in update.assets {
+                call(
+                    &mut context,
+                    "__audioThreadAsset",
+                    &[
+                        JsValue::from(asset.id),
+                        JsValue::from(asset.description),
+                        JsValue::Array(asset.arrays),
+                    ],
+                )?;
+            }
             call(
                 &mut context,
-                "__audioThreadAsset",
-                &[
-                    JsValue::from(asset.id),
-                    JsValue::from(asset.description),
-                    JsValue::Array(asset.arrays),
-                ],
+                "__audioThreadGraph",
+                &[JsValue::from(update.changes)],
             )?;
-        }
-        if let Some(graph) = graph {
-            call(&mut context, "__audioThreadGraph", &[JsValue::from(graph)])?;
         }
         for callback in callbacks {
             call(&mut context, "__audioThreadCallback", &callback)?;

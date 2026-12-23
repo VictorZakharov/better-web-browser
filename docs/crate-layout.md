@@ -35,6 +35,7 @@ Crates are listed bottom-up. Each depends only on crates above it in this list, 
 | --- | --- | --- | --- |
 | `breeze-platform` | limits, renderer budget, process/thread measurement, GPU frame and composition primitives, RGBA pixel arithmetic, the CPU-worker GPU guard | **done** | none |
 | `breeze-webgl` | ANGLE-backed WebGL contexts and their native adapter | **done** | none |
+| `breeze-webgpu` | WebGPU owner thread, command protocol and canvas frames on `wgpu-core` ([design](webgpu.md)) | **done**, created as its own crate | none |
 | `breeze-codecs` | `encoded_audio`, `webm_opus`, `opus_audio`, `ogg_vorbis_headers`, `iso_bmff_audio`, `media_type` (about 0.25 MB) | next, mechanical | none: the cluster only references `limits` |
 | `breeze-net` | `fetch`, `navigation`, `protocol_handlers`, `storage`, `cache_storage`, `indexed_db`, `text_decode`, `document` (about 0.4 MB), then `winhttp` above it | mechanical | break the `fetch` / `navigation` / `protocol_handlers` cycle by moving the scheme registry into `navigation` |
 | `breeze-dom` | `engine::dom`, `invalidation`, `affine` (about 0.33 MB) | needs refactoring | replace the `pattern_eval` call with an injected pattern-matcher trait that `script` implements, and move `is_disabled` / `SheetOverride` into DOM |
@@ -86,6 +87,7 @@ Tooling changes:
 
 - `run-full-tests.ps1` runs each workspace crate's test executable whole in the serial native-worker slot. An unknown workspace library fails the gate instead of being skipped.
 - The impacted-test map assigns `crates/webgl/src/*` to the new `webgl-crate` group (`cargo test -p breeze-webgl --lib`) plus the existing browser and renderer WebGL groups. `crates/platform/*` selects the full suite, because every crate depends on it. Library groups now pass `-p better-web-browser` explicitly.
+- `crates/webgpu/src/*` selects the `webgpu-crate` group plus the browser and renderer WebGPU groups; its presentation code selects the full suite, like WebGL's shared frames.
 - `check-source-size.ps1` scans `crates/`. The third-party notices generator excludes all workspace members, not just the root package.
 
 ## Measurements

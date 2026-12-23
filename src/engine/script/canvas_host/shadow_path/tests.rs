@@ -10,7 +10,7 @@ pub(super) fn arguments(
     let geometry = if kind == "fill" {
         r#""rule":"evenodd""#
     } else {
-        r#""line_width":2.25,"miter_limit":10,"cap":"round","join":"bevel","transform":[1,0.2,0.1,1,0,0],"dash":[3,2],"dash_offset":0.5,"antialias":true"#
+        r#""line_width":2.25,"miter_limit":10,"cap":"round","join":"bevel","transform":[1,0.2,0.1,1,0,0],"dash":[3,2],"dash_offset":0.5"#
     };
     vec![
         JsValue::Null,

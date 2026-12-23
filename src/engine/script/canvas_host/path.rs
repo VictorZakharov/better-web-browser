@@ -28,8 +28,6 @@ pub(super) struct Request {
     pub dash: Vec<f64>,
     #[serde(default)]
     pub dash_offset: f64,
-    #[serde(default)]
-    antialias: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,13 +112,34 @@ pub(super) fn coverage_from_source(
     })
 }
 
+/// Undashed stroke whose numbers crossed the bridge without a JSON document.
+pub(super) fn rasterize_stroke(
+    region: super::coverage::Region,
+    pen: super::path_batch::Pen,
+    parts: Vec<Part>,
+) -> Option<Vec<u8>> {
+    rasterize(Request {
+        width: region.width,
+        height: region.height,
+        left: region.left,
+        top: region.top,
+        line_width: pen.line_width,
+        miter_limit: pen.miter_limit,
+        cap: pen.cap.to_owned(),
+        join: pen.join.to_owned(),
+        transform: pen.transform,
+        parts,
+        dash: Vec::new(),
+        dash_offset: 0.0,
+    })
+}
+
 fn rasterize(request: Request) -> Option<Vec<u8>> {
     let region = super::coverage::Region {
         width: request.width,
         height: request.height,
         left: request.left,
         top: request.top,
-        antialias: request.antialias,
     };
     region.pixels()?;
     let path = super::stroke_outline::build(&request)?;
@@ -153,7 +172,6 @@ mod tests {
             transform: identity(),
             dash: vec![],
             dash_offset: 0.0,
-            antialias: false,
             parts: vec![Part {
                 points: vec![[4.0, 8.0], [12.0, 8.0]],
                 closed: false,
@@ -220,7 +238,6 @@ mod tests {
     #[test]
     fn antialiased_mask_preserves_fractional_source_coverage_and_roi_origin() {
         let mut req = request();
-        req.antialias = true;
         req.line_width = 1.0;
         let mask = rasterize(req).unwrap();
         assert!((127..=128).contains(&mask[7 * 16 + 8]));
@@ -228,7 +245,6 @@ mod tests {
         assert_eq!(mask[6 * 16 + 8], 0);
         assert_eq!(mask[9 * 16 + 8], 0);
         let mut shifted = request();
-        shifted.antialias = true;
         shifted.line_width = 1.0;
         shifted.left = 4;
         shifted.top = 4;
@@ -240,11 +256,9 @@ mod tests {
     #[test]
     fn edge_coverage_is_unioned_before_source_opacity_is_applied() {
         let mut single = request();
-        single.antialias = true;
         single.line_width = 1.0;
         let expected = rasterize(single).unwrap();
         let mut repeated = request();
-        repeated.antialias = true;
         repeated.line_width = 1.0;
         repeated.parts.push(Part {
             points: vec![[4.0, 8.0], [12.0, 8.0]],

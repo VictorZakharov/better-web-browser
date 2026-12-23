@@ -283,6 +283,18 @@ pub(crate) fn resolved_property_value(style: &ComputedStyle, property: &str) -> 
             "flat"
         }
         .to_string(),
+        "filter" => style.filter.css_text().into(),
+        "isolation" => if style.isolated { "isolate" } else { "auto" }.to_string(),
+        "text-decoration-line" => if style.text_decoration_underline {
+            "underline"
+        } else {
+            "none"
+        }
+        .to_string(),
+        "text-decoration-style" => style.text_decoration.style.css_text().into(),
+        "text-decoration-color" => {
+            serialize_color(style.text_decoration.color.unwrap_or(style.color))
+        }
         "z-index" => style
             .z_index
             .map_or_else(|| "auto".to_string(), |level| level.to_string()),

@@ -132,6 +132,7 @@
     const legacyEventTargets = new WeakMap();
     let sensorListenerChanged = null;
     let broadcastListenerChanged = null;
+    let mediaQueryListenerChanged = null;
     Object.defineProperty(globalThis, '__installBroadcastListenerHook', {
         configurable: true,
         value(callback) { broadcastListenerChanged = callback; }
@@ -206,6 +207,8 @@
             sensorListenerChanged(receiverFor(target), listener.type, -1);
         if (index >= 0 && broadcastListenerChanged)
             broadcastListenerChanged(receiverFor(target), listener.type, -1);
+        if (index >= 0 && mediaQueryListenerChanged)
+            mediaQueryListenerChanged(receiverFor(target), listener.type, -1);
         if (listener.abortRecord) removeListener(storageFor(listener.signal), listener.abortRecord);
     };
     const addListener = (target, type, callback, options) => {
@@ -224,6 +227,7 @@
         if (type === 'wheel' && !flattened.passive) blockingWheelListeners++;
         if (sensorListenerChanged) sensorListenerChanged(receiverFor(target), type, 1);
         if (broadcastListenerChanged) broadcastListenerChanged(receiverFor(target), type, 1);
+        if (mediaQueryListenerChanged) mediaQueryListenerChanged(receiverFor(target), type, 1);
         // A signal removes the precise listener record, including during a dispatch
         // snapshot. The abort observer is unregistered when once/manual removal wins.
         // https://dom.spec.whatwg.org/#concept-event-listener-add

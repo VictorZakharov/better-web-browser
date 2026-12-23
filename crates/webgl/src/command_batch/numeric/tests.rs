@@ -12,13 +12,12 @@ fn scratch() -> Command {
 #[test]
 fn common_packet_vectors_and_matrices_own_inline_storage() {
     for floats in [0, 1, 4, 9, 12, 16] {
-        let command = NumericCommand::packet(
-            "uniformMatrix4fv",
+        let command = NumericCommand::admit(
+            "uniformMatrix4fv".into(),
             [5, 0].into_iter().collect(),
             (0..floats).map(|value| value as f64).collect(),
         )
         .unwrap();
-        assert!(matches!(command.op, Cow::Borrowed(_)));
         assert!(!command.i.spilled() && !command.f.spilled());
         assert_eq!(command.f.len(), floats);
     }
@@ -30,8 +29,8 @@ fn inline_dispatch_reuses_buffers_and_clears_every_previous_argument_tail() {
     let name = converted.op.as_ptr();
     let integers = converted.i.as_ptr();
     let floats = converted.f.as_ptr();
-    NumericCommand::packet(
-        "uniformMatrix4fv",
+    NumericCommand::admit(
+        "uniformMatrix4fv".into(),
         [15, 0].into_iter().collect(),
         (0..16).map(|value| value as f64).collect(),
     )
@@ -43,9 +42,13 @@ fn inline_dispatch_reuses_buffers_and_clears_every_previous_argument_tail() {
     assert_eq!(converted.i.as_ptr(), integers);
     assert_eq!(converted.f.as_ptr(), floats);
     assert!(converted.text.is_empty());
-    NumericCommand::packet("clear", [16384].into_iter().collect(), SmallVec::new())
-        .unwrap()
-        .write_command(&mut converted);
+    NumericCommand::admit(
+        "clear".into(),
+        [16384].into_iter().collect(),
+        SmallVec::new(),
+    )
+    .unwrap()
+    .write_command(&mut converted);
     assert_eq!(converted.op, "clear");
     assert_eq!(converted.i, [16384]);
     assert!(converted.f.is_empty());
@@ -59,14 +62,14 @@ fn spilled_uniform_storage_moves_without_a_second_heap_allocation() {
     let values: SmallVec<[f64; 16]> = (0..256).map(|value| value as f64).collect();
     let pointer = values.as_ptr();
     assert!(values.spilled());
-    NumericCommand::packet("uniform4fv", [9].into_iter().collect(), values)
+    NumericCommand::admit("uniform4fv".into(), [9].into_iter().collect(), values)
         .unwrap()
         .write_command(&mut converted);
     assert_eq!(converted.f.as_ptr(), pointer);
     assert_eq!(converted.f.len(), 256);
     assert_eq!(converted.f[255], 255.);
-    NumericCommand::packet(
-        "clearColor",
+    NumericCommand::admit(
+        "clearColor".into(),
         SmallVec::new(),
         [0., 1., 0., 1.].into_iter().collect(),
     )
@@ -80,8 +83,8 @@ fn spilled_uniform_storage_moves_without_a_second_heap_allocation() {
 fn owned_and_inline_paths_preserve_float_bits_and_safe_integer_admission() {
     let values = [-0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
     let mut converted = scratch();
-    NumericCommand::packet(
-        "uniform4f",
+    NumericCommand::admit(
+        "uniform4f".into(),
         [9].into_iter().collect(),
         values.into_iter().collect(),
     )
@@ -97,8 +100,12 @@ fn owned_and_inline_paths_preserve_float_bits_and_safe_integer_admission() {
         assert_eq!(actual.to_bits(), expected.to_bits());
     }
     assert!(
-        NumericCommand::packet("clear", [i64::MAX].into_iter().collect(), SmallVec::new())
-            .is_none()
+        NumericCommand::admit(
+            "clear".into(),
+            [i64::MAX].into_iter().collect(),
+            SmallVec::new()
+        )
+        .is_none()
     );
-    assert!(NumericCommand::packet("readPixels", SmallVec::new(), SmallVec::new()).is_none());
+    assert!(NumericCommand::admit("readPixels".into(), SmallVec::new(), SmallVec::new()).is_none());
 }

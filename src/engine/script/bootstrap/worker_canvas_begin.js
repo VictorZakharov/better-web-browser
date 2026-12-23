@@ -5,5 +5,7 @@
     const host = __hostCall;
     const queueWebGlContextTask = globalThis.__webGlContextTask;
     delete globalThis.__webGlContextTask;
+    const queueWebGpuTask = globalThis.__webGpuTask;
+    delete globalThis.__webGpuTask;
     const markTrusted = globalThis.__markTrustedEvent;
     class HTMLElement {}

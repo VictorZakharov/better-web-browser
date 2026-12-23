@@ -1,6 +1,6 @@
 //! Closed numeric records, fully admitted before any native command executes.
 //! The operation table is shared with the trusted Window/Worker bootstrap.
-use super::{MAX_NUMERIC_VALUES, NumericCommand};
+use super::{Command, MAX_NUMERIC_VALUES};
 use smallvec::SmallVec;
 use std::sync::OnceLock;
 
@@ -21,46 +21,93 @@ fn unsigned(value: f64, maximum: u32) -> Option<u32> {
         .then_some(value as u32)
 }
 
-pub fn decode(values: &[f64]) -> Option<Vec<(u32, NumericCommand)>> {
-    if values.is_empty() || values.len() > MAX_PACKET_VALUES {
-        return None;
-    }
-    let mut entries = Vec::new();
-    let mut cursor = 0;
-    while cursor < values.len() {
-        if entries.len() >= MAX_PACKET_COMMANDS {
+/// A packet found well formed. It stays packed until the native owner runs it, so the page
+/// pays for one copy and one pass over the numbers however many commands there are.
+pub struct Packet {
+    values: Vec<f64>,
+    contexts: SmallVec<[u32; 2]>,
+    commands: usize,
+}
+
+/// Two counts bounded by `MAX_NUMERIC_VALUES`, as `Packet::admit` checked.
+fn counts(header: &[f64]) -> (usize, usize) {
+    (header[2] as usize, header[3] as usize)
+}
+
+impl Packet {
+    pub fn admit(values: Vec<f64>) -> Option<Self> {
+        if values.is_empty() || values.len() > MAX_PACKET_VALUES {
             return None;
         }
-        let header = values.get(cursor..cursor.checked_add(HEADER_VALUES)?)?;
-        let operation = unsigned(header[0], u32::MAX)? as usize;
-        let id = unsigned(header[1], u32::MAX)?;
-        if id == 0 {
-            return None;
-        }
-        let integer_count = unsigned(header[2], MAX_NUMERIC_VALUES as u32)? as usize;
-        let float_count = unsigned(header[3], MAX_NUMERIC_VALUES as u32)? as usize;
-        let count = integer_count.checked_add(float_count)?;
-        if count > MAX_NUMERIC_VALUES {
-            return None;
-        }
-        cursor += HEADER_VALUES;
-        let arguments = values.get(cursor..cursor.checked_add(count)?)?;
-        let mut integers = SmallVec::<[i64; 8]>::new();
-        for &value in &arguments[..integer_count] {
-            if !value.is_finite() || value.abs() > 9_007_199_254_740_991. || value.fract() != 0. {
+        let mut contexts = SmallVec::new();
+        let (mut commands, mut cursor) = (0, 0);
+        while cursor < values.len() {
+            if commands >= MAX_PACKET_COMMANDS {
                 return None;
             }
-            integers.push(value as i64);
+            let header = values.get(cursor..cursor + HEADER_VALUES)?;
+            if unsigned(header[0], u32::MAX)? as usize >= operations().len() {
+                return None;
+            }
+            let id = unsigned(header[1], u32::MAX)?;
+            if id == 0 {
+                return None;
+            }
+            unsigned(header[2], MAX_NUMERIC_VALUES as u32)?;
+            unsigned(header[3], MAX_NUMERIC_VALUES as u32)?;
+            let (integers, floats) = counts(header);
+            if integers + floats > MAX_NUMERIC_VALUES {
+                return None;
+            }
+            cursor += HEADER_VALUES;
+            let arguments = values.get(cursor..cursor + integers + floats)?;
+            if arguments[..integers].iter().any(|value| {
+                !value.is_finite() || value.abs() > 9_007_199_254_740_991. || value.fract() != 0.
+            }) {
+                return None;
+            }
+            if !contexts.contains(&id) {
+                contexts.push(id);
+            }
+            commands += 1;
+            cursor += arguments.len();
         }
-        let command = NumericCommand::packet(
-            operations().get(operation)?.as_str(),
-            integers,
-            arguments[integer_count..].iter().copied().collect(),
-        )?;
-        entries.push((id, command));
-        cursor += count;
+        Some(Self {
+            values,
+            contexts,
+            commands,
+        })
     }
-    Some(entries)
+
+    pub(crate) fn contexts(&self) -> &[u32] {
+        &self.contexts
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.commands
+    }
+
+    /// Hand each command to `run` in order, in one reused record.
+    pub(crate) fn run(&self, command: &mut Command, mut run: impl FnMut(u32, &Command)) {
+        let mut rest = &self.values[..];
+        command.text.clear();
+        while let Some((header, tail)) = rest.split_at_checked(HEADER_VALUES) {
+            let (integers, floats) = counts(header);
+            let (arguments, tail) = tail.split_at(integers + floats);
+            let op = &operations()[header[0] as usize];
+            if command.op != *op {
+                command.op.clone_from(op);
+            }
+            command.i.clear();
+            command
+                .i
+                .extend(arguments[..integers].iter().map(|&value| value as i64));
+            command.f.clear();
+            command.f.extend_from_slice(&arguments[integers..]);
+            run(header[1] as u32, command);
+            rest = tail;
+        }
+    }
 }
 
 #[cfg(test)]

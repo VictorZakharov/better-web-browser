@@ -1,6 +1,7 @@
 //! Wheel default actions target the nearest scrollable ancestor under the pointer.
 use super::*;
 use crate::engine::dom::Node;
+use crate::engine::invalidation::{MutationKind, RenderInvalidation};
 use crate::renderer_protocol::{WheelDecision, WheelInput};
 
 impl DocumentRuntime {
@@ -148,8 +149,21 @@ impl DocumentRuntime {
             .dispatch_user_input(UserInputEvent::ElementScroll { target: node })?
             .outcome;
         result.request_full_render();
+        self.merge_element_scroll(&mut result, id);
         self.geometry_observers_pending = true;
         Ok(result)
+    }
+
+    /// Says why the redraw is needed; one without a reason rebuilds every style rule.
+    fn merge_element_scroll(&self, outcome: &mut ScriptOutcome, scroller: NodeId) {
+        outcome.invalidation.merge_conservatively(
+            RenderInvalidation {
+                roots: vec![scroller],
+                impact: MutationKind::ElementScroll.impact(),
+                ..RenderInvalidation::default()
+            },
+            self.page.dom.document.id(),
+        );
     }
 
     pub(super) fn wheel_input(
@@ -216,6 +230,7 @@ impl DocumentRuntime {
                 let moved = node.scroll_offset.get() != previous_offset;
                 merge_outcome(&mut outcome, event.outcome, self.page.dom.document.id());
                 outcome.request_full_render();
+                self.merge_element_scroll(&mut outcome, node.id());
                 self.geometry_observers_pending = true;
                 return Ok((
                     outcome,

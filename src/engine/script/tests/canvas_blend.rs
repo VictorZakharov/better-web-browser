@@ -196,3 +196,41 @@ fn nonseparable_blends_preserve_the_specified_luminosity() {
         "yes"
     );
 }
+
+/// Shapes from 256 pixels on are painted natively, smaller ones by the script. Both have to
+/// give the same colors for every operator that works inside the shape.
+#[test]
+fn large_shapes_blend_like_small_ones() {
+    let (_, outcome) = execute_html(
+        r#"<script>
+        const operators = ['lighter','destination-over','multiply','screen','overlay','darken',
+            'lighten','color-dodge','color-burn','hard-light','soft-light','difference',
+            'exclusion','hue','saturation','color','luminosity'];
+        const tile = document.createElement('canvas'); tile.width = tile.height = 4;
+        const paint = tile.getContext('2d'); paint.fillStyle = '#4080c0'; paint.fillRect(0,0,4,4);
+        const draw = (size, operator, style, path, backdrop) => {
+            const canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = backdrop; ctx.fillRect(0,0,size,size);
+            ctx.globalCompositeOperation = operator; ctx.globalAlpha = .6;
+            if (style === 'pattern') ctx.fillStyle = ctx.createPattern(tile,'repeat');
+            else if (style === 'gradient') {
+                const gradient = ctx.createLinearGradient(-1000,0,-999,0);
+                gradient.addColorStop(0,'#123456'); gradient.addColorStop(1,'#a06030');
+                ctx.fillStyle = gradient;
+            } else ctx.fillStyle = style;
+            if (path) { ctx.beginPath(); ctx.rect(0,0,size,size-1); ctx.fill(); }
+            else ctx.fillRect(0,0,size,size-1);
+            const inside = ctx.getImageData(1,1,1,1).data, below = ctx.getImageData(1,size-1,1,1).data;
+            return [...inside, ...below];
+        };
+        for (const operator of operators) for (const style of ['#c86432','rgba(20,200,90,.5)','pattern','gradient'])
+            for (const path of [false,true]) for (const backdrop of ['#6496c8','rgba(200,40,80,.4)']) {
+                const small = draw(8,operator,style,path,backdrop), large = draw(40,operator,style,path,backdrop);
+                if (small.some((value,index) => Math.abs(value-large[index]) > 2))
+                    throw Error([operator,style,path,backdrop,small,large].join(' | '));
+            }
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}

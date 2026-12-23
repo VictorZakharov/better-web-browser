@@ -3,11 +3,9 @@
 //! quantize once. Matrices cannot be fused across their saturation boundaries.
 //! https://drafts.csswg.org/filter-effects-1/#FilterPrimitivesOverview
 use super::*;
+use crate::engine::css::filter_functions::color::{Operation, Step};
 use serde::Deserialize;
 use std::borrow::Cow;
-
-mod operation;
-use operation::{Operation, Step};
 
 const MAX_COLOR_STEPS: usize = 32 * 1024 * 1024;
 

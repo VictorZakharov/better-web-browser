@@ -6,6 +6,9 @@ use crate::engine::scheduler::RenderScope;
 pub struct ScriptOutcome {
     pub executed: usize,
     pub mutation_count: usize,
+    /// The part of `mutation_count` that asked for no rendering, such as resizing a detached
+    /// canvas that only feeds a texture. It cannot change what the document shows.
+    pub unrendered_mutation_count: usize,
     pub errors: Vec<String>,
     pub console: Vec<String>,
     pub diagnostics: Vec<String>,
@@ -78,7 +81,7 @@ impl ScriptOutcome {
     pub(crate) fn is_surface_repaint(&self) -> bool {
         self.render_requested
             && self.render_scope == Some(RenderScope::SurfacePixels)
-            && self.mutation_count == 0
+            && self.mutation_count == self.unrendered_mutation_count
             && self.invalidation == RenderInvalidation::default()
             && self.has_no_geometry_actions()
     }

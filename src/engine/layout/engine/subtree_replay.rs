@@ -326,7 +326,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     }
 }
 
-fn pick<V: Copy>(map: &HashMap<NodeId, V>, ids: &[NodeId]) -> Vec<(NodeId, V)> {
+fn pick<V: Copy>(
+    map: &crate::engine::dom::node::NodeMap<NodeId, V>,
+    ids: &[NodeId],
+) -> Vec<(NodeId, V)> {
     ids.iter()
         .filter_map(|id| map.get(id).map(|value| (*id, *value)))
         .collect()

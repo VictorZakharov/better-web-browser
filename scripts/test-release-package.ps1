@@ -40,7 +40,7 @@ try {
     $packageRoot = Join-Path $extractRoot $packageName
     $browser = Join-Path $packageRoot 'better-web-browser.exe'
     $manifestPath = Join-Path $packageRoot 'artifact-manifest.json'
-    foreach ($required in @($browser, $manifestPath, (Join-Path $packageRoot 'LICENSE.txt'), (Join-Path $packageRoot 'THIRD_PARTY_NOTICES.md'), (Join-Path $packageRoot 'TECHNICAL_ALPHA.md'), (Join-Path $packageRoot 'accessibility.md'), (Join-Path $packageRoot 'VERSION.txt'))) {
+    foreach ($required in @($browser, $manifestPath, (Join-Path $packageRoot 'dxcompiler.dll'), (Join-Path $packageRoot 'LICENSE.txt'), (Join-Path $packageRoot 'THIRD_PARTY_NOTICES.md'), (Join-Path $packageRoot 'TECHNICAL_ALPHA.md'), (Join-Path $packageRoot 'accessibility.md'), (Join-Path $packageRoot 'VERSION.txt'))) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Release archive is missing $required." }
     }
     $accessKitDirectories = @(Get-ChildItem -LiteralPath (Join-Path $packageRoot 'licenses') -Directory | Where-Object Name -like 'accesskit*')
@@ -53,7 +53,6 @@ try {
     $codecNoticeRoot = Join-Path $packageRoot 'licenses'
     foreach ($notice in @('mozangle-0.7.1/LICENSE.native-angle', 'mozangle-0.7.1/LICENSE.chromium',
         'mozangle-0.7.1/UPSTREAM', 'mozangle-0.7.1/BREEZE_PATCHES.md',
-        'libz-sys-1.1.29/LICENSE.native-zlib',
         'mozangle-0.7.1/native-source-notices/src/common/third_party/xxhash/xxhash.h.txt',
         'mozangle-0.7.1/native-source-notices/src/common/third_party/smhasher/src/PMurHash.h.txt',
         'mozangle-0.7.1/native-source-notices/include/KHR/khrplatform.h.txt')) {
@@ -62,7 +61,16 @@ try {
             throw "Release archive is missing the native graphics notice $notice."
         }
     }
+    # Cargo updates change this package's version without changing the notice it must carry.
+    $zlibNotices = @(Get-ChildItem -Path (Join-Path $codecNoticeRoot 'libz-sys-*/LICENSE.native-zlib') -File)
+    if ($zlibNotices.Count -ne 1 -or $zlibNotices[0].Length -eq 0) {
+        throw 'Release archive is missing the native graphics notice of libz-sys.'
+    }
     foreach ($notice in @(
+        'DirectXShaderCompiler/PACKAGE.txt',
+        'DirectXShaderCompiler/LICENSE-LLVM.txt',
+        'DirectXShaderCompiler/LICENCE-MIT.txt',
+        'DirectXShaderCompiler/LICENSE-MS.txt',
         'opus-0.4.0/LICENSE-MIT',
         'opus-0.4.0/LICENSE-APACHE',
         'opusic-sys-0.7.5/LICENSE',

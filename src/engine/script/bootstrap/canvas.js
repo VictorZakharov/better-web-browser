@@ -23,6 +23,10 @@
     let synchronizeWebGlCanvas = () => {};
     let resetWebGlCanvas = () => {};
     let dirtyWebGlCanvas = () => {};
+    // Installed by the WebGPU bindings, which exist only in secure contexts.
+    let webGpuCanvas = null;
+    let dirtyWebGpuCanvas = () => false;
+    let endWebGpuFrames = () => {};
 
     const canvasDimension = (element, name, fallback) => {
         const raw = canvasOwnerAttribute(element, name);
@@ -32,11 +36,43 @@
         return value <= 2147483647 ? value : fallback;
     };
 
+    // A colour string always means the same colour, and drawings repeat a few.
+    const normalizedColors = new Map();
+    const normalizedColorGet = Function.call.bind(Map.prototype.get);
+    const normalizedColorSet = Function.call.bind(Map.prototype.set);
+    const normalizedColorClear = Function.call.bind(Map.prototype.clear);
+    let normalizedColorCount = 0;
+    // Painters build most colours as rgb() with whole channels, often a new one for each shape.
+    const plainColor = /^rgba?\((\d{1,3}), ?(\d{1,3}), ?(\d{1,3})(?:, ?(\d{0,3}\.?\d{1,20}))?\)$/;
+    const plainColorParts = Function.call.bind(RegExp.prototype.exec, plainColor);
+    const plainColorRound = Math.round, plainColorLeast = Math.min;
+    // The parser keeps alpha in single precision, which decides ties such as .7.
+    const plainColorSingle = Math.fround;
+    const readPlainColor = source => {
+        const parts = plainColorParts(source);
+        if (!parts) return null;
+        const channels = [plainColorLeast(+parts[1], 255), plainColorLeast(+parts[2], 255),
+            plainColorLeast(+parts[3], 255),
+            parts[4] === undefined ? 255 : plainColorRound(plainColorSingle(plainColorLeast(+parts[4], 1)) * 255)];
+        let serialized = null;
+        return { channels, get serialized() {
+            return serialized ??= host('normalizeCssColor', source).split('\u001f')[0];
+        } };
+    };
     const normalizedColor = value => {
-        const result = host('normalizeCssColor', `${value}`);
+        const source = `${value}`, known = normalizedColorGet(normalizedColors, source);
+        if (known) return known;
+        const plain = readPlainColor(source);
+        if (plain) return plain;
+        const result = host('normalizeCssColor', source);
         if (!result) return null;
         const [serialized, red, green, blue, alpha] = result.split('\u001f');
-        return { serialized, channels: [Number(red), Number(green), Number(blue), Number(alpha)] };
+        const color = { serialized, channels: [Number(red), Number(green), Number(blue), Number(alpha)] };
+        if (source.length <= 64) {
+            if (++normalizedColorCount > 256) { normalizedColorClear(normalizedColors); normalizedColorCount = 1; }
+            normalizedColorSet(normalizedColors, source, color);
+        }
+        return color;
     };
 
     const stateForCanvas = (canvas, forceReset = false, snapshotPixels = true) => {
@@ -44,7 +80,11 @@
         let state = canvasPrivateWeakGet(canvasStates, canvas);
         if (!state) {
             state = { width: -1, height: -1, inputWidth: -1, inputHeight: -1,
-                pixels: null, context: null, mode: 'none', placeholder: null };
+                context: null, mode: 'none', placeholder: null, bitmap: null, queued: false,
+                // Waiting paints are done before anything sees or replaces the
+                // bitmap. Only code that queues them, or needs no pixel, uses `bitmap`.
+                get pixels() { canvasSettle(this); return this.bitmap; },
+                set pixels(value) { canvasSettle(this); this.bitmap = value; } };
             canvasPrivateWeakSet(canvasStates, canvas, state);
         }
         // bitmaprenderer owns its transferred bitmap's natural dimensions,
@@ -55,15 +95,17 @@
             state.originClean = true;
             state.width = width;
             state.height = height;
-            state.pixels = state.mode !== 'webgl' && width * height <= MAX_CANVAS_PIXELS
+            state.pixels = state.mode !== 'webgl' && state.mode !== 'webgpu' && width * height <= MAX_CANVAS_PIXELS
                 ? new canvasPrivatePixelArray(width * height * 4)
                 : null;
             if (state.mode === 'bitmaprenderer') resetCanvasBitmapRenderer(state.context);
             else if (state.mode === 'webgl') resetWebGlCanvas(state);
+            else if (state.mode === 'webgpu') webGpuCanvas.reset(state);
             else if (state.context) resetCanvasDrawingState(state.context);
             if (state.mode === '2d') canvasInitializeOutputBitmap(state.context, state.pixels);
         }
         if (snapshotPixels && state.mode === 'webgl') synchronizeWebGlCanvas(state);
+        else if (snapshotPixels && state.mode === 'webgpu') webGpuCanvas.synchronize(state);
         return state;
     };
 
@@ -216,7 +258,7 @@
         __paintRect(x, y, width, height, style) {
             const rect = normalizedRectangle(x, y, width, height);
             const state = stateForCanvas(this.canvas);
-            if (!rect || !rect.width || !rect.height || !state.pixels) return;
+            if (!rect || !rect.width || !rect.height || !state.bitmap) return;
             paintTransformedCanvasRect(this, state, rect, style);
         }
         createImageData(widthOrImageData, height, settings) {
@@ -249,11 +291,11 @@
         canvasPathApply(canvasRectangleImplementation, context, [x, y, width, height, style]);
 
     class HTMLCanvasElement extends HTMLElement {
-        get width() { return canvasDimension(this, 'width', 300); }
+        get width() { return canvasAttributeDimensions(canvasHtmlReceiver(this))[0]; }
         set width(value) {
             setCanvasDimension(this, 'width', value, 300);
         }
-        get height() { return canvasDimension(this, 'height', 150); }
+        get height() { return canvasAttributeDimensions(canvasHtmlReceiver(this))[1]; }
         set height(value) {
             setCanvasDimension(this, 'height', value, 150);
         }
@@ -262,14 +304,14 @@
             if (!arguments.length) throw new TypeError('getContext requires a context identifier');
             const requested = `${contextId}`;
             const mode = ['experimental-webgl','webgl2'].includes(requested) ? 'webgl' : requested;
-            if (!['2d', 'bitmaprenderer', 'webgl'].includes(mode)) return null;
+            if (!['2d', 'bitmaprenderer', 'webgl', 'webgpu'].includes(mode) || mode === 'webgpu' && !webGpuCanvas) return null;
             const state = stateForCanvas(this);
             if (state.mode !== 'none' && state.mode !== mode) return null;
             if (state.context) return mode === 'webgl' &&
                 webGlState(state.context).api !== (requested === 'webgl2' ? 'webgl2' : 'webgl1') ? null : state.context;
             const settings = mode === '2d' ? canvasConvertSettings(options) : null;
             if (settings && !canvasSettingsSupported(settings)) return null;
-            const context = mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ? new CanvasRenderingContext2D(this, canvas2dContextToken, settings) :
+            const context = mode === 'webgpu' ? webGpuCanvas.create(this) : mode === 'webgl' ? createWebGlContext(this, options, requested === 'webgl2' ? 'webgl2' : 'webgl1') : mode === '2d' ? new CanvasRenderingContext2D(this, canvas2dContextToken, settings) :
                 new ImageBitmapRenderingContext(canvasBitmapContextToken, this, options);
             if (!context) return null;
             state.context = context;

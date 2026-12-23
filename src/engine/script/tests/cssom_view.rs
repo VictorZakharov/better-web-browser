@@ -37,7 +37,7 @@ fn window_and_root_client_viewports_have_distinct_scrollbar_geometry() {
         1000.4, 700.4, 1.0, false,
     ));
     runtime.set_layout_viewport(985.4, 680.4);
-    runtime.set_layout_geometry(&HashMap::from([
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([
         (
             root.id(),
             RectF {
@@ -83,7 +83,7 @@ fn quirks_mode_uses_body_for_viewport_client_dimensions() {
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
     runtime.set_layout_viewport(985.0, 680.0);
     runtime.set_quirks_mode(true);
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         root.id(),
         RectF {
             width: 1200.0,
@@ -160,7 +160,7 @@ fn geometry_reads_flush_layout_once_per_dom_mutation_version() {
     runtime.set_layout_flush_callback(Box::new(move |_, _| {
         let next = observed_calls.get() + 1;
         observed_calls.set(next);
-        Some(HashMap::from([(
+        Some(crate::engine::dom::node::NodeMap::from_iter([(
             target_id,
             RectF {
                 width: if next == 1 { 100.0 } else { 200.0 },
@@ -194,7 +194,7 @@ fn layout_invalidation_survives_presentation_outcome_collection() {
     let callback_observed = Rc::clone(&observed);
     let target_id = target.id();
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         target_id,
         RectF {
             width: 100.0,
@@ -204,7 +204,7 @@ fn layout_invalidation_survives_presentation_outcome_collection() {
     )]));
     runtime.set_layout_flush_callback(Box::new(move |invalidation, _| {
         callback_observed.borrow_mut().push(invalidation.clone());
-        Some(HashMap::from([(
+        Some(crate::engine::dom::node::NodeMap::from_iter([(
             target_id,
             RectF {
                 width: 200.0,
@@ -341,7 +341,7 @@ fn offset_coordinates_are_relative_to_the_nearest_offset_parent_border_edge() {
     let target = dom.elements_named("span").next().unwrap();
     let body = dom.elements_named("body").next().unwrap();
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
-    runtime.set_layout_geometry(&HashMap::from([
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([
         (
             parent.id(),
             RectF {
@@ -386,7 +386,7 @@ fn client_dimensions_use_padding_boxes_and_input_inline_content_clipping() {
     let textarea = dom.elements_named("textarea").next().unwrap();
     let body = dom.elements_named("body").next().unwrap();
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
-    runtime.set_layout_geometry(&HashMap::from([
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([
         (
             input.id(),
             RectF {
@@ -426,7 +426,7 @@ fn table_client_dimensions_use_the_table_wrapper_box() {
     let table = dom.elements_named("table").next().unwrap();
     let body = dom.elements_named("body").next().unwrap();
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
-    runtime.set_layout_geometry(&HashMap::from([(
+    runtime.set_layout_geometry(&crate::engine::dom::node::NodeMap::from_iter([(
         table.id(),
         RectF {
             width: 100.0,

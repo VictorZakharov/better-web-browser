@@ -162,8 +162,7 @@
                 resumePromises: [], suspendPromises: [], closePromises: []
             };
             liveAudioContext = this;
-            audioRenderLastGraph = '';
-            audioRenderKnownAssets = new Set();
+            resetAudioRenderChanges();
             // Constructor auto-start, when policy permits, follows the current
             // script task so graph setup can happen before the first quantum.
             audioTask(() => tryStartLive(this));

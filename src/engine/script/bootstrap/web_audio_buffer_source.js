@@ -1,22 +1,63 @@
     const audioBufferSourceState = new WeakMap();
+    // Sources started from one unchanged buffer share a single snapshot: a game
+    // starts the same clip for every shot, and copying it each time (and again to
+    // the rendering agent) costs more than playing it.
+    const audioBufferSnapshots = new WeakMap();
+    const sameAudioSamples = (left, right) => {
+        for (let i = 0; i < left.length; ++i) if (left[i] !== right[i]) return false;
+        return true;
+    };
+    // The last snapshot of a buffer that still has the same samples. Script may keep
+    // writing to a getChannelData() array, so the samples decide. A detached channel
+    // has no samples left to compare.
+    const currentAudioBufferSnapshot = buffer => {
+        const previous = audioBufferSnapshots.get(buffer);
+        return previous && audioBufferData.get(buffer).every((channel, index) =>
+            channel.length === previous.data[index].length &&
+            sameAudioSamples(channel, previous.data[index])) ? previous : null;
+    };
+    const takeAudioBufferSnapshot = buffer => {
+        const channels = audioBufferData.get(buffer);
+        const metadata = audioBufferInfo(buffer);
+        // Web Audio 1.0 §1.4.3 acquires immutable channel content at start (or
+        // when a buffer is first assigned to an already-started source).
+        const snapshot = { ...metadata, data: channels.map(channel => new Float32Array(channel)),
+            bytes: metadata.numberOfChannels * metadata.length * 4 };
+        audioBufferSnapshots.set(buffer, snapshot);
+        return snapshot;
+    };
+    const holdBufferSourceContent = (context, node, snapshot) => {
+        const users = context.sourceSnapshots.get(snapshot) ?? 0;
+        if (!users) context.sourceSnapshotBytes += snapshot.bytes;
+        context.sourceSnapshots.set(snapshot, users + 1);
+        audioBufferSourceState.get(node).acquired = snapshot;
+        if (snapshot.numberOfChannels > 2) context.wideBuses = true;
+        touchAudioNode(node);
+    };
     const releaseBufferSourceContent = node => {
         const state = audioBufferSourceState.get(node);
-        if (!state.acquired) return;
-        audioContextState.get(node.context).sourceSnapshotBytes -= state.acquired.bytes;
+        const snapshot = state.acquired;
+        if (!snapshot) return;
+        const context = audioContextState.get(node.context);
+        const users = context.sourceSnapshots.get(snapshot) - 1;
+        if (users) context.sourceSnapshots.set(snapshot, users);
+        else {
+            context.sourceSnapshots.delete(snapshot);
+            context.sourceSnapshotBytes -= snapshot.bytes;
+        }
         state.acquired = null;
+        touchAudioNode(node);
     };
     const acquireBufferSourceContent = (node, buffer) => {
         const context = audioContextState.get(node.context);
         const metadata = audioBufferInfo(buffer);
         const bytes = metadata.numberOfChannels * metadata.length * 4;
-        if (bytes > MAX_AUDIO_SOURCE_SNAPSHOT_BYTES - context.sourceSnapshotBytes)
+        const current = currentAudioBufferSnapshot(buffer);
+        if (!(current && context.sourceSnapshots.has(current)) &&
+            bytes > MAX_AUDIO_SOURCE_SNAPSHOT_BYTES - context.sourceSnapshotBytes)
             throw new DOMException('Audio source snapshots exceed the implementation limit',
                 'NotSupportedError');
-        // Web Audio 1.0 §1.4.3 acquires immutable channel content at start (or
-        // when a buffer is first assigned to an already-started source).
-        const data = audioBufferData.get(buffer).map(channel => new Float32Array(channel));
-        context.sourceSnapshotBytes += bytes;
-        audioBufferSourceState.get(node).acquired = { ...metadata, data, bytes };
+        holdBufferSourceContent(context, node, current ?? takeAudioBufferSnapshot(buffer));
     };
     const finishBufferSource = node => {
         releaseBufferSourceContent(node);
@@ -83,17 +124,25 @@
                 releaseBufferSourceContent(this);
             if (value !== null) state.bufferSet = true;
             state.buffer = value;
+            if (value?.numberOfChannels > 2)
+                audioContextState.get(this.context).wideBuses = true;
             audioContextState.get(this.context).graphRevision++;
+            touchAudioNode(this);
         }
         get loop() { return audioBufferSourceState.get(this).loop; }
-        set loop(value) { audioBufferSourceState.get(this).loop = !!value; }
+        set loop(value) {
+            audioBufferSourceState.get(this).loop = !!value;
+            touchAudioNode(this);
+        }
         get loopStart() { return audioBufferSourceState.get(this).loopStart; }
         set loopStart(value) {
             audioBufferSourceState.get(this).loopStart = nonnegative(value, 'loopStart');
+            touchAudioNode(this);
         }
         get loopEnd() { return audioBufferSourceState.get(this).loopEnd; }
         set loopEnd(value) {
             audioBufferSourceState.get(this).loopEnd = nonnegative(value, 'loopEnd');
+            touchAudioNode(this);
         }
         start(when = 0, offset = 0, duration) {
             when = nonnegative(when, 'when');
@@ -111,6 +160,7 @@
             state.offset = offset;
             state.duration = duration === undefined ? Infinity : duration;
             state.contentPlayed = 0;
+            touchAudioNode(this);
             state.position = this.buffer ? Math.min(offset, this.buffer.duration) *
                 this.buffer.sampleRate : 0;
         }

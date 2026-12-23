@@ -341,7 +341,8 @@ fn owner_resource_ceiling() -> usize {
     breeze_platform::renderer_budget::current().gpu_owner_bytes()
 }
 const MAX_NATIVE_CONTEXTS: usize = 16;
-const MAX_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+// Engines merge static scenery into one buffer; a measured game sent 26 MiB at once.
+const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SHADER_BYTES: usize = 32 * 1024;
 // Generated standards-compliant materials routinely exceed the log/reflection
 // budget. Keep source admission independent, with bounded JSON escape expansion.
@@ -353,7 +354,8 @@ type Result<T> = std::result::Result<T, u32>;
 mod backend;
 use backend::BackendContexts;
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
+#[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
 struct Command {
     op: String,

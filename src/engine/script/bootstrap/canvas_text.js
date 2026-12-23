@@ -5,12 +5,31 @@
     const canvasTextBaselines = new Set(['top', 'hanging', 'middle', 'alphabetic',
         'ideographic', 'bottom']);
     const canvasTextDirections = new Set(['inherit', 'ltr', 'rtl']);
+    let canvasTextRuns = new Map(), canvasTextRunsVersion = -1, canvasTextRunPixels = 0;
+    const canvasTextRunGet = Function.call.bind(Map.prototype.get);
+    const canvasTextRunSet = Function.call.bind(Map.prototype.set);
+    // Pages set the same few fonts and spacings before every text they draw. A parsed value
+    // depends on its text alone and is only ever read.
+    const canvasTextParser = operation => {
+        let known = new Map(), count = 0;
+        return text => {
+            let parsed = canvasTextRunGet(known, text);
+            if (parsed !== undefined) return parsed;
+            parsed = host(operation, text) || null;
+            if (text.length > 1024) return parsed;
+            if (count++ >= 256) { known = new Map(); count = 1; }
+            canvasTextRunSet(known, text, parsed);
+            return parsed;
+        };
+    };
+    const canvasParsedFont = canvasTextParser('canvasParseFont');
+    const canvasParsedSpacing = canvasTextParser('canvasParseSpacing');
     const canvasSpacingStyles = {};
     for (const name of ['letterSpacing', 'wordSpacing']) {
         canvasSpacingStyles[name] = {
             get() { return canvasDrawingState(this)[name][0]; },
             set(value) {
-                const parsed = host('canvasParseSpacing', `${value}`);
+                const parsed = canvasParsedSpacing(`${value}`);
                 if (parsed) canvasDrawingState(this)[name] = parsed;
             }
         };
@@ -21,7 +40,7 @@
             get() { return canvasDrawingState(this).font; },
             set(value) {
                 const serialized = `${value}`;
-                const spec = host('canvasParseFont', serialized);
+                const spec = canvasParsedFont(serialized);
                 if (spec) { canvasDrawingState(this).font = serialized; canvasDrawingState(this).fontSpec = spec; }
             }
         },
@@ -80,6 +99,7 @@
             (terms[3] * width + terms[4] * height + terms[5] * canvasPrivateMath.min(width, height) +
                 terms[6] * canvasPrivateMath.max(width, height)) / 100;
     };
+    const canvasTextKey = Function.call.bind(Array.prototype.join);
     const canvasTextRun = (context, text, stroke = false) => {
         text = canvasTextValue(text);
         const state = canvasDrawingState(context);
@@ -88,9 +108,28 @@
         const spec = [...state.fontSpec, canvasTextSpacing(context, state.letterSpacing[1], environment),
             canvasTextSpacing(context, state.wordSpacing[1], environment)];
         const language = state.lang === 'inherit' ? environment[4] : state.lang;
-        return host(stroke ? 'canvasStrokeText' : 'canvasRasterText',
-            text, spec, state.lineWidth,
-            [state.direction === 'inherit' ? environment[3] : state.direction, language, state.fontKerning]);
+        const direction = state.direction === 'inherit' ? environment[3] : state.direction;
+        // Labels and counters measure and draw the same text again and again. A run is
+        // never handed to the page, so one shaped run serves all of them.
+        // A menu measures all its labels before it draws them, so hold several hundred.
+        if (canvasTextRunsVersion !== fontFacesVersion || canvasTextRuns.size >= 1024 ||
+            canvasTextRunPixels >= 4194304) {
+            canvasTextRuns = new Map();
+            canvasTextRunsVersion = fontFacesVersion;
+            canvasTextRunPixels = 0;
+        }
+        const reusable = text.length <= 64;
+        const key = reusable && canvasTextKey([stroke ? state.lineWidth : 0, spec, direction,
+            language, state.fontKerning, text], '\u001f');
+        const known = reusable && canvasTextRunGet(canvasTextRuns, key);
+        if (known) return known;
+        const run = host(stroke ? 'canvasStrokeText' : 'canvasRasterText',
+            text, spec, state.lineWidth, [direction, language, state.fontKerning]);
+        if (reusable) {
+            canvasTextRunSet(canvasTextRuns, key, run);
+            for (const glyph of run[3]) canvasTextRunPixels += glyph[2] * glyph[3] * (glyph[4] ? 4 : 1);
+        }
+        return run;
     };
     const canvasTextInkBounds = glyphs => {
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;

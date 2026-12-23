@@ -141,10 +141,10 @@ impl Operator {
             destination[channel] = if alpha == 0.0 {
                 0
             } else {
-                (255.0 * value / alpha).round() as u8
+                super::solid_mask::byte(255.0 * value / alpha)
             };
         }
-        destination[3] = (alpha * 255.0).round() as u8;
+        destination[3] = super::solid_mask::byte(alpha * 255.0);
     }
 }
 

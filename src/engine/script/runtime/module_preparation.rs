@@ -35,7 +35,7 @@ impl ScriptRuntime {
         if self.host.borrow().module_loader.contains(url) {
             return Ok(());
         }
-        if self.host.borrow().module_loader.len() >= crate::limits::MAX_PAGE_SCRIPTS {
+        if self.host.borrow().module_loader.len() >= crate::limits::MAX_MODULES {
             return Err("module map exceeds the module-count limit".into());
         }
         if source.len() > MAX_SCRIPT_BYTES

@@ -14,6 +14,10 @@ Only `S_OK` from `AcquireSync` grants ownership. `WAIT_TIMEOUT` is a retry, and 
 
 Renderer protocol version 18 carries a complete document-scoped set of GPU Canvas descriptors alongside the existing presentation resource deltas. It contains integer identities, extents, adapter LUIDs and legacy share-handle values, with no process pointers or pixel buffers. Admission validates unique Canvas URLs and surface identities, dimensions, budgets, matching retained image extents, the exact native texture descriptor and the selected hardware adapter. Old-document messages remain subject to the existing navigation and presentation revision checks.
 
+## Pages with animated CPU canvases
+
+A page can also need the compositor without publishing a GPU canvas. Painting a large page with GDI takes tens of milliseconds, so a small 2D canvas that animates behind a page of gradients, shadows and masks makes the whole page slow. After four canvas updates that each follow the previous one within 250 ms, the browser composes the page on the GPU: retained bitmaps stay in video memory and only the changed canvas is uploaded. Scrolling such a page recomposes it on the GPU as well. A page that the compositor declines returns to the GDI painter until its document changes. The policy is in `src/windows_app/gpu_composition/promotion.rs`.
+
 ## Bounds and fallback
 
 | Resource | Bound |

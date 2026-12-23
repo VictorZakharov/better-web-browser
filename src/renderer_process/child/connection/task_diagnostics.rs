@@ -6,11 +6,7 @@ impl ChildConnection {
         &mut self,
         stage: impl Into<String>,
     ) -> Result<(), String> {
-        let diagnostic = RendererDiagnostic::new(RENDERER_DIAGNOSTIC_TASK_STAGE, stage)
-            .map_err(|error| error.to_string())?;
-        self.writer
-            .send_renderer(&RendererMessage::Diagnostic(diagnostic))
-            .map_err(|error| error.to_string())
+        self.stages.begin(stage.into())
     }
 
     pub(super) fn renderer_task_label(&self, message: &BrowserMessage) -> Option<String> {

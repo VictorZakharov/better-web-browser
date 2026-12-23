@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod profile;
 mod resources;
+pub(super) mod scope;
 mod unchanged;
 use crate::engine::css::Display;
 use crate::engine::dom::Node;
@@ -226,6 +227,11 @@ impl Page {
         stats
     }
 
+    /// Whether an earlier change still waits for a complete style refresh.
+    pub(crate) fn has_deferred_styles(&self) -> bool {
+        self.deferred_style_invalidation.is_some()
+    }
+
     /// Stores refreshed styles with the document version they describe.
     pub(super) fn store_styles(
         &mut self,
@@ -270,6 +276,8 @@ impl Page {
             }
             None => invalidation,
         };
+        self.changed_nodes
+            .record(invalidation, self.dom.document.id());
         let mut invalidation_roots = self.dom.find_nodes_in_order(&invalidation.roots);
         if invalidation_roots.is_empty() && invalidation.attribute_changes.is_empty() {
             invalidation_roots.push(self.dom.document.clone());

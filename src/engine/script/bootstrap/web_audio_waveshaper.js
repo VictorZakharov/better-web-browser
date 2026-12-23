@@ -68,6 +68,7 @@
                         state.samples.byteLength;
                 state.curve = null;
                 state.samples = null;
+            touchAudioNode(this);
                 return;
             }
             if (!(value instanceof Float32Array))
@@ -92,6 +93,7 @@
             state.curve = value;
             state.samples = samples;
             state.curveSet = true;
+            touchAudioNode(this);
         }
         get oversample() { return waveShaperState(this).oversample; }
         set oversample(value) {
@@ -100,6 +102,7 @@
             if (mode === null) return;
             if (mode !== state.oversample) state.oversampleDsp = null;
             state.oversample = mode;
+            touchAudioNode(this);
         }
     }
 

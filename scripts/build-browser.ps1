@@ -58,6 +58,7 @@ try {
         & "$PSScriptRoot/prepare-build-tools.ps1"
     }
     Invoke-BuildStage 'V8 preparation' { & "$PSScriptRoot/prepare-v8.ps1" -Profile $Profile }
+    Invoke-BuildStage 'DXC preparation' { & "$PSScriptRoot/prepare-dxc.ps1" -Profile $Profile }
     Invoke-BuildStage 'Cargo build' {
         & cargo build --profile $Profile --locked --bin better-web-browser --jobs $Jobs --timings
         if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE." }

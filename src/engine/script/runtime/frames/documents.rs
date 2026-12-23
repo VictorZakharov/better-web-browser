@@ -236,6 +236,7 @@ pub(in crate::engine::script::runtime) fn append(
 ) {
     outcome.executed += other.executed;
     outcome.mutation_count += other.mutation_count;
+    outcome.unrendered_mutation_count += other.unrendered_mutation_count;
     outcome.errors.append(&mut other.errors);
     outcome.console.append(&mut other.console);
     outcome.diagnostics.append(&mut other.diagnostics);

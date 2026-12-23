@@ -61,9 +61,10 @@ impl Broker {
                 Ok(event) => event,
                 Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
             };
-            self.resources()
-                .database_queued_bytes
-                .fetch_sub(event.payload.len(), std::sync::atomic::Ordering::AcqRel);
+            self.resources().database_queued_bytes.fetch_sub(
+                super::super::stream::database::queued_size(&event),
+                std::sync::atomic::Ordering::AcqRel,
+            );
             if self.active_document != Some(event.document) {
                 continue;
             }

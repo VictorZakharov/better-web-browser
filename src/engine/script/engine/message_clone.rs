@@ -205,7 +205,10 @@ impl Serialized {
             return false;
         }
         for buffer in buffers {
-            buffer.detach(None);
+            // Mapped GPU memory refuses with a pending TypeError.
+            if buffer.detach(None) != Some(true) {
+                return false;
+            }
         }
         self.pending_transfers.clear();
         for audio in self.pending_audio.drain(..) {

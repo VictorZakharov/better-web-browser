@@ -99,12 +99,11 @@
         width, height, left, top, line_width: canvasDrawingState(context).lineWidth, miter_limit: canvasDrawingState(context).miterLimit,
         cap: canvasDrawingState(context).lineCap, join: canvasDrawingState(context).lineJoin, transform: canvasDrawingState(context).transform,
         dash: canvasDrawingState(context).lineDash, dash_offset: canvasDrawingState(context).dashOffset,
-        antialias: true,
         parts: packed ? [] : path.subpaths.map(part => ({ points: part.points, closed: !!part.closed }))
     });
     const paintCanvasPath = (context, path, fill, rule) => {
         const state = stateForCanvas(context.canvas);
-        if (!state.pixels) return;
+        if (!state.bitmap) return;
         const paintInverse = matrixInverse2D(canvasDrawingState(context).transform);
         if (!fill && !paintInverse) return;
         const [a, b, c, d] = canvasDrawingState(context).transform;
@@ -116,12 +115,14 @@
         const style = fill ? canvasDrawingState(context).fill : canvasDrawingState(context).stroke;
         if (!paintInverse && (canvasIsGradient(style) || canvasIsPattern(style))) return;
         if (fill) {
+            if (canvasQueuePath(context,state,path,style,left,top,right,bottom,true,rule,null)) return;
             const geometry = canvasPackGeometry(path);
             const request = canvasRasterStringify({
                 width: right - left, height: bottom - top, left, top, rule,
                 parts: geometry ? [] : path.subpaths.map(part => ({points: part.points, closed: !!part.closed}))
             });
-            if (canvasPaintNativePath(context,state,'fill',request,style,left,top,right,bottom,geometry)) return;
+            if (canvasPaintNativePath(context,state,'fill',request,style,left,top,right,bottom,geometry,
+                canvasPathIsCertain(canvasDrawingState(context),path,true))) return;
             const nativeFill = geometry ? canvasRasterHost('canvasFillMask', request, geometry) :
                 canvasRasterHost('canvasFillMask', request);
             if (nativeFill) {
@@ -162,10 +163,13 @@
         const maskWidth = right - left;
         // The default path already contains construction-time transformed points.
         // Undo only the painting CTM, stroke with its pen, then transform back.
+        if (canvasQueuePath(context,state,path,style,left,top,right,bottom,false,rule,
+            canvasIsIdentity(paintInverse) ? null : paintInverse)) return;
         const strokePath = transformCanvasPath(path, paintInverse);
         const geometry = canvasPackGeometry(strokePath);
         const request = canvasNativeStrokeRequest(context, strokePath, maskWidth, bottom-top, left, top, !!geometry);
-        if (canvasPaintNativePath(context,state,'stroke',request,style,left,top,right,bottom,geometry)) return;
+        if (canvasPaintNativePath(context,state,'stroke',request,style,left,top,right,bottom,geometry,
+            canvasPathIsCertain(canvasDrawingState(context),strokePath,false))) return;
         const nativeCoverage = geometry ? canvasRasterHost('canvasStrokeMask', request, geometry) :
             canvasRasterHost('canvasStrokeMask', request);
         const coverage = nativeCoverage || new canvasPrivateByteArray(maskWidth * (bottom - top));

@@ -1,6 +1,6 @@
 //! One owned packet per bounded group, not one V8 callback per numeric setter.
 use super::*;
-use crate::engine::webgl::numeric_packet::{MAX_PACKET_VALUES, decode};
+use crate::engine::webgl::numeric_packet::{MAX_PACKET_VALUES, Packet};
 
 fn invalid() -> JsError {
     JsNativeError::typ()
@@ -18,16 +18,8 @@ pub(super) fn dispatch(
         return;
     };
     let started = bridge.profile_start();
-    let result = prepare(scope, &arguments).and_then(|commands| {
-        let run = |contexts: &mut crate::engine::webgl::Contexts| {
-            let mut lost = std::collections::BTreeSet::new();
-            for (id, command) in commands {
-                if !contexts.execute_numeric(id, command) {
-                    lost.insert(id);
-                }
-            }
-            lost
-        };
+    let result = prepare(scope, &arguments).and_then(|packet| {
+        let run = |contexts: &mut crate::engine::webgl::Contexts| contexts.execute_packet(packet);
         match &*bridge {
             HostBridge::Document(host) => {
                 let host = host.upgrade().ok_or_else(inactive_host)?;
@@ -60,10 +52,7 @@ pub(super) fn dispatch(
     }
 }
 
-fn prepare(
-    scope: &mut v8::PinScope,
-    args: &v8::FunctionCallbackArguments,
-) -> JsResult<Vec<(u32, crate::engine::webgl::NumericCommand)>> {
+fn prepare(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> JsResult<Packet> {
     if args.length() != 3 || args.get(1).is_proxy() || !args.get(2).is_number() {
         return Err(invalid());
     }
@@ -91,6 +80,6 @@ fn prepare(
     let values = bytes
         .chunks_exact(8)
         .map(|value| f64::from_ne_bytes(value.try_into().unwrap()))
-        .collect::<Vec<_>>();
-    decode(&values).ok_or_else(invalid)
+        .collect();
+    Packet::admit(values).ok_or_else(invalid)
 }

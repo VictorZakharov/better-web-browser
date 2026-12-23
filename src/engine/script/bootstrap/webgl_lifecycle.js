@@ -59,6 +59,7 @@
             state.lossReported = false;
             state.lossError = 0;
             state.simulatedLoss = false;
+            state.unpack = webGlUnpackDefaults();
             state.unpackFlip = false;
             state.unpackPremultiply = false;
             state.unpackColorSpace = 0x9244;

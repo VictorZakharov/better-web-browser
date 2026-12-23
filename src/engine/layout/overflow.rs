@@ -17,13 +17,30 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         // must not become a fixed-height element clip as the viewport scrolls.
         let viewport_root = node.tag_name() == Some("html")
             && matches!(style.overflow_axes().1, Overflow::Auto | Overflow::Scroll);
-        (self.emit_paint && style.overflow_hidden && !viewport_root).then(|| {
+        (self.emit_paint
+            && style.overflow_hidden
+            && !viewport_root
+            && !self.propagates_body_overflow(node))
+        .then(|| {
             let index = self.output.items.len();
             self.output.items.push(DisplayItem::BeginClip {
                 bounds: RectF::default(),
             });
             index
         })
+    }
+
+    /// A visible root passes the body's overflow to the viewport, and the body
+    /// itself then clips nothing. Pages of absolutely positioned content often
+    /// have a body without height.
+    /// <https://drafts.csswg.org/css-overflow-3/#overflow-propagation>
+    fn propagates_body_overflow(&self, node: &NodeRef) -> bool {
+        node.tag_name() == Some("body")
+            && node.parent().is_some_and(|root| {
+                root.tag_name() == Some("html")
+                    && self.styles.get(&root).overflow_axes()
+                        == (Overflow::Visible, Overflow::Visible)
+            })
     }
 
     pub(super) fn finish_overflow_clip(&mut self, index: Option<usize>, bounds: RectF) {

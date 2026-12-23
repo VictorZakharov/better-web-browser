@@ -68,6 +68,7 @@ pub(super) fn finish_host(
     state.user_input_active = false;
     let mutations = std::mem::take(&mut state.mutation_count);
     outcome.mutation_count += mutations;
+    outcome.unrendered_mutation_count += std::mem::take(&mut state.unrendered_mutation_count);
     outcome.executed = outcome.executed.max(std::mem::take(&mut state.executed));
     outcome.console.append(&mut state.console);
     outcome.diagnostics.append(&mut state.diagnostics);

@@ -87,21 +87,25 @@
             state.size = size;
             state.frequency = new Float32Array(size / 2);
             state.frequencyFrame = -2;
+            touchAudioNode(this);
         }
         get frequencyBinCount() { return this.fftSize / 2; }
         get minDecibels() { return analyserState.get(this).minimum; }
         set minDecibels(value) {
             const state = analyserState.get(this);
             state.minimum = validAnalyserRange(value, state.maximum).minimum;
+            touchAudioNode(this);
         }
         get maxDecibels() { return analyserState.get(this).maximum; }
         set maxDecibels(value) {
             const state = analyserState.get(this);
             state.maximum = validAnalyserRange(state.minimum, value).maximum;
+            touchAudioNode(this);
         }
         get smoothingTimeConstant() { return analyserState.get(this).smoothing; }
         set smoothingTimeConstant(value) {
             analyserState.get(this).smoothing = validAnalyserSmoothing(value);
+            touchAudioNode(this);
         }
         getFloatTimeDomainData(array) {
             refreshAudioRenderFeedback(this);

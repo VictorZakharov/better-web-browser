@@ -27,7 +27,7 @@ fn masks_assemble_children_inside_a_stacking_context_without_changing_geometry()
             |i| matches!(i,DisplayItem::SolidRect { color, .. } if *color==Color::rgb(0,0,255))
         )
     );
-    let DisplayItem::BeginCssMask { bounds, layers } = &layout.items[begin] else {
+    let DisplayItem::BeginCssMask { bounds, layers, .. } = &layout.items[begin] else {
         unreachable!()
     };
     assert_eq!((bounds.width, bounds.height), (100.0, 50.0));

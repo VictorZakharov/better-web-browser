@@ -2,7 +2,7 @@
 
 The standard renderer policy admits at most 256 MiB per context and 512 MiB
 per native owner, inside the default 1 GiB Windows Job limit. The opt-in 3D
-policy admits at most 1280 MiB per context and owner, inside a 3 GiB Job limit.
+policy admits at most 2560 MiB per context and owner, inside a 6 GiB Job limit.
 Both policies reserve process-private emergency headroom before storage growth;
 see [renderer pressure and headroom](renderer-memory-pressure.md). User selection
 requires a restart and does not grant any new JavaScript capability.
@@ -44,13 +44,13 @@ redefinitions, failed admission, and unchanged native sizes after rejection.
 
 ## HiDPI graphics reservation ceiling
 
-The opt-in graphics ledger admits 1280 MiB instead of 1024 MiB. A full-size
+The opt-in graphics ledger first grew from 1024 MiB to 1280 MiB. A full-size
 postprocessing workload can exceed the old ledger ceiling because every live
 texture image and renderbuffer retains its lifetime high-water reservation and
 the conservative two-copy multiplier. Raising this finite reservation ceiling
 preserves retirement, copy accounting and individual allocation validation.
-The same 1280 MiB ceiling bounds the aggregate owner across peer contexts;
-the renderer Job allows 3 GiB, including native ANGLE overhead and target replacement.
+The same ceiling bounds the aggregate owner across peer contexts;
+the renderer Job allows 6 GiB, including native ANGLE overhead and target replacement.
 
 The independent private-commit guard reserves one eighth of the selected
 Job limit, capped at 128 MiB, before new storage growth. Unknown samples retain the 64 MiB
@@ -151,3 +151,9 @@ authorized 256/512-MiB experiment. Its first ordinary capture crashes after
 the repeat set is stopped at that failure. Zero renderer-memory fields after
 exit do not measure its peak or prove headroom. The controlled experiment is
 not shipped: normal source is restored byte-for-byte to 64/128 MiB.
+
+The ledger is 2560 MiB since the Job allows 6 GiB. The same game's first town at
+High filled the 1280 MiB ledger before its last assets were in. More than 400
+buffer and texture definitions were refused in each of three runs, and in some
+runs a shader too, which the page reported as a failed program. One 26 MiB vertex
+buffer also exceeded the 16 MiB bound for a single upload, now 64 MiB.

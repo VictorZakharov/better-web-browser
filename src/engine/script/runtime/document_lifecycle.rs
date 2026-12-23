@@ -210,6 +210,7 @@ impl ScriptRuntime {
         host.media_recorders = Default::default();
         host.audio_codecs.cancel_all();
         host.webgl.clear();
+        host.webgpu.clear();
         host.canvas_poll.clear();
         host.video_codecs.cancel_all();
         host.pending_sensor_actions.clear();
@@ -221,6 +222,7 @@ impl ScriptRuntime {
         host.pending_graph_audio_actions.clear();
         host.pending_font_actions.clear();
         host.loaded_web_fonts.clear();
+        host.font_environment.loading_changed();
         host.loaded_css_font_urls.clear();
         #[cfg(windows)]
         {

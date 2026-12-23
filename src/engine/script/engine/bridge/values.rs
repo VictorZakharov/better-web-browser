@@ -74,14 +74,12 @@ pub(in crate::engine::script::engine) fn value_to_v8<'s>(
         }
         JsValue::Bytes(value) => bytes(scope, value.clone())?,
         JsValue::Array(values) => {
-            let array = v8::Array::new(scope, values.len() as i32);
-            for (index, value) in values.iter().enumerate() {
-                let value = value_to_v8(scope, value)?;
-                if !array.set_index(scope, index as u32, value).unwrap_or(false) {
-                    return Err(allocation_error("array item"));
-                }
+            // Built whole: storing items one by one looks each index up again.
+            let mut items = Vec::with_capacity(values.len());
+            for value in values {
+                items.push(value_to_v8(scope, value)?);
             }
-            array.into()
+            v8::Array::new_with_elements(scope, &items).into()
         }
         JsValue::Object(entries) => {
             let object = v8::Object::new(scope);
@@ -105,14 +103,12 @@ pub(super) fn value_to_v8_owned<'s>(
     match value {
         JsValue::Bytes(value) => bytes(scope, value),
         JsValue::Array(values) => {
-            let array = v8::Array::new(scope, values.len() as i32);
-            for (index, value) in values.into_iter().enumerate() {
-                let value = value_to_v8_owned(scope, value)?;
-                if !array.set_index(scope, index as u32, value).unwrap_or(false) {
-                    return Err(allocation_error("array item"));
-                }
+            // Built whole: storing items one by one looks each index up again.
+            let mut items = Vec::with_capacity(values.len());
+            for value in values {
+                items.push(value_to_v8_owned(scope, value)?);
             }
-            Ok(array.into())
+            Ok(v8::Array::new_with_elements(scope, &items).into())
         }
         JsValue::Object(entries) => {
             let object = v8::Object::new(scope);

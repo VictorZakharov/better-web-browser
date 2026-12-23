@@ -72,13 +72,24 @@ pub(super) fn coverage_from_source(
     })
 }
 
+/// Fill whose numbers crossed the bridge without a JSON document.
+pub(super) fn rasterize_fill(region: Region, even_odd: bool, parts: Vec<Part>) -> Option<Vec<u8>> {
+    rasterize(Request {
+        width: region.width,
+        height: region.height,
+        left: region.left,
+        top: region.top,
+        rule: if even_odd { "evenodd" } else { "nonzero" }.to_owned(),
+        parts,
+    })
+}
+
 fn rasterize(request: Request) -> Option<Vec<u8>> {
     let region = Region {
         width: request.width,
         height: request.height,
         left: request.left,
         top: request.top,
-        antialias: true,
     };
     region.pixels()?;
     let rule = match request.rule.as_str() {

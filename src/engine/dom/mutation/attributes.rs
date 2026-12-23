@@ -67,7 +67,7 @@ impl Node {
         drop(attributes);
         self.checkable_attribute_changed(qualified_name);
         self.control_attribute_changed(qualified_name);
-        self.mark_mutated();
+        self.mark_content_mutated();
         true
     }
 
@@ -98,7 +98,7 @@ impl Node {
             self.checkable_attribute_changed(local_name);
             self.control_attribute_changed(local_name);
         }
-        self.mark_mutated();
+        self.mark_content_mutated();
         true
     }
 
@@ -132,7 +132,7 @@ impl Node {
             self.checkable_attribute_changed(local_name);
             self.control_attribute_changed(local_name);
         }
-        self.mark_mutated();
+        self.mark_content_mutated();
         true
     }
 
@@ -158,7 +158,7 @@ impl Node {
             self.checkable_attribute_changed(removed.name.local.as_ref());
             self.control_attribute_changed(removed.name.local.as_ref());
         }
-        self.mark_mutated();
+        self.mark_content_mutated();
         true
     }
 }
