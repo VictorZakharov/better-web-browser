@@ -72,6 +72,7 @@ impl PendingInvalidation {
             self.extend(document, &parent);
             return;
         }
+        Node::remember(target);
         record(&mut self.attribute_changes);
     }
 
@@ -269,6 +270,7 @@ impl PendingInvalidation {
                 extend_roots(&mut roots, &mut child_lists, &parent);
             }
         }
+        roots.iter().chain(&child_lists).for_each(Node::remember);
         RenderInvalidation {
             roots: roots
                 .iter()

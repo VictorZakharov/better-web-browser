@@ -1,12 +1,12 @@
 //! Document ownership, parsing entry points, and document-level queries.
 
 use super::budget::enforce;
-use super::node::{Node, NodeData, NodeId, NodeIdAllocator, NodeMap, NodeRef, NodeSet};
+use super::node::{Node, NodeData, NodeIdAllocator, NodeRef};
 use crate::limits::{MAX_DOM_NODES, MAX_HTML_INPUT_BYTES, bounded_utf8_prefix};
 use html5ever::interface::tree_builder::QuirksMode;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 #[path = "declarative_shadow.rs"]
 mod declarative_shadow;
@@ -41,12 +41,7 @@ pub struct Dom {
     /// Set by a parser insertion that may exceed the depth budget, so that the parser walks the
     /// tree to enforce it (`HtmlParser::enforce_limits`) only after such an insertion.
     pub(super) parser_depth_check: Cell<bool>,
-    /// Nodes `find_node` returned before. Layout and paint resolve the same scrollports, canvases
-    /// and fixed boxes on every frame.
-    pub(super) resolved_nodes: RefCell<NodeMap<NodeId, Weak<Node>>>,
 }
-
-const MAX_RESOLVED_NODES: usize = 1024;
 
 impl Default for Dom {
     fn default() -> Self {
@@ -71,7 +66,6 @@ impl Dom {
             parser_elements: Default::default(),
             parser_csp_meta: Default::default(),
             parser_depth_check: Cell::new(false),
-            resolved_nodes: RefCell::default(),
         }
     }
 
@@ -90,7 +84,6 @@ impl Dom {
             parser_elements: Default::default(),
             parser_csp_meta: Default::default(),
             parser_depth_check: Cell::new(false),
-            resolved_nodes: RefCell::default(),
         }
     }
 }
@@ -171,108 +164,6 @@ impl Dom {
     /// See `Node::document_resource_version`.
     pub(crate) fn resource_version(&self) -> u64 {
         self.document.document_resource_version()
-    }
-
-    /// Resolves an identifier only while its node remains in this document tree.
-    /// Detached nodes retain their identity but are deliberately absent until reinserted.
-    pub fn find_node(&self, wanted: NodeId) -> Option<NodeRef> {
-        let known = self.resolved_nodes.borrow().get(&wanted).cloned();
-        if let Some(node) = known.and_then(|node| node.upgrade())
-            && self.contains(&node)
-        {
-            return Some(node);
-        }
-        let found = self.search_node(wanted);
-        let mut resolved = self.resolved_nodes.borrow_mut();
-        if let Some(node) = &found {
-            if resolved.len() >= MAX_RESOLVED_NODES {
-                resolved.clear();
-            }
-            resolved.insert(wanted, Rc::downgrade(node));
-        }
-        found
-    }
-
-    /// Whether `node` is in this document's tree or in a shadow tree of it. Template contents
-    /// have no link to their template, so they answer false.
-    fn contains(&self, node: &NodeRef) -> bool {
-        let mut current = node.clone();
-        while let Some(parent) = current.parent().or_else(|| current.shadow_host()) {
-            current = parent;
-        }
-        Rc::ptr_eq(&current, &self.document)
-    }
-
-    fn search_node(&self, wanted: NodeId) -> Option<NodeRef> {
-        let mut found = None;
-        self.walk_until(|node| {
-            let hit = node.id() == wanted;
-            if hit {
-                found = Some(node.clone());
-            }
-            hit
-        });
-        found
-    }
-
-    /// Resolves each of `wanted` as `find_node` does, in one walk of the tree. Invalidation
-    /// resolves hundreds of mutation roots per rendering checkpoint, and a walk per root cost
-    /// a large article tens of milliseconds.
-    pub fn find_nodes(&self, wanted: &[NodeId]) -> NodeMap<NodeId, NodeRef> {
-        let mut pending = wanted.iter().copied().collect::<NodeSet<_>>();
-        let mut found = NodeMap::default();
-        let mut resolved = self.resolved_nodes.borrow_mut();
-        // The same few nodes change frame after frame.
-        pending.retain(|id| {
-            let Some(node) = resolved.get(id).and_then(|node| node.upgrade()) else {
-                return true;
-            };
-            let missing = !self.contains(&node);
-            if !missing {
-                found.insert(*id, node);
-            }
-            missing
-        });
-        if !pending.is_empty() {
-            self.walk_until(|node| {
-                if pending.remove(&node.id()) {
-                    found.insert(node.id(), node.clone());
-                    if resolved.len() >= MAX_RESOLVED_NODES {
-                        resolved.clear();
-                    }
-                    resolved.insert(node.id(), Rc::downgrade(node));
-                }
-                pending.is_empty()
-            });
-        }
-        found
-    }
-
-    /// `find_nodes` for `wanted` in its order, skipping nodes no longer in the tree.
-    pub fn find_nodes_in_order(&self, wanted: &[NodeId]) -> Vec<NodeRef> {
-        let mut found = self.find_nodes(wanted);
-        wanted.iter().filter_map(|id| found.remove(id)).collect()
-    }
-
-    /// Visits the tree, shadow trees and template contents in `find_node` order until
-    /// `stop` returns true.
-    fn walk_until(&self, mut stop: impl FnMut(&NodeRef) -> bool) {
-        let mut stack = vec![self.document.clone()];
-        while let Some(node) = stack.pop() {
-            if stop(&node) {
-                return;
-            }
-            stack.extend(node.children.borrow().iter().rev().cloned());
-            if let Some(shadow) = node.shadow_root() {
-                stack.push(shadow);
-            }
-            if let Some(contents) = node
-                .element()
-                .and_then(|element| element.template_contents.borrow().clone())
-            {
-                stack.push(contents);
-            }
-        }
     }
 
     pub fn title(&self) -> String {
