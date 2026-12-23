@@ -13,6 +13,7 @@ mod dependencies;
 pub(crate) use dependencies::AppendedChildDependencies;
 mod direction_roots;
 mod fonts;
+pub(crate) use fonts::RulesIdentity;
 mod has_anchors;
 pub(super) use has_anchors::HasResults;
 mod invalidation;

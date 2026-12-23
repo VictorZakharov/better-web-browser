@@ -26,15 +26,20 @@
     };
     const canvasOffscreenDetached = canvas =>
         canvasOwnerWeakGet(offscreenCanvasDimensions, canvas)?.detached === true;
-    const canvasOwnedDimensions = canvas => {
-        const dimensions = canvasOwnerWeakGet(offscreenCanvasDimensions, canvas);
-        if (dimensions) return dimensions.detached ? [0, 0] : [dimensions.width, dimensions.height];
-        // Every drawing call asks. Attribute changes drop the entry in `canvasAttributeChanged`.
+    // A canvas element's size. Every drawing call asks, and so do pages.
+    // Attribute changes drop the entry in `canvasAttributeChanged`.
+    const canvasAttributeDimensions = canvas => {
         let owned = canvasOwnerWeakGet(ownedCanvasDimensions, canvas);
         if (!owned) {
             owned = [canvasDimension(canvas, 'width', 300), canvasDimension(canvas, 'height', 150)];
             canvasOwnerWeakSet(ownedCanvasDimensions, canvas, owned);
         }
+        return owned;
+    };
+    const canvasOwnedDimensions = canvas => {
+        const dimensions = canvasOwnerWeakGet(offscreenCanvasDimensions, canvas);
+        if (dimensions) return dimensions.detached ? [0, 0] : [dimensions.width, dimensions.height];
+        const owned = canvasAttributeDimensions(canvas);
         return [owned[0], owned[1]];
     };
     const canvasSetAttributeNS = typeof Element === 'undefined' ? null :

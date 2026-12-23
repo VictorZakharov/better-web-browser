@@ -32,6 +32,7 @@ impl ScriptRuntime {
                     .cloned(),
             );
             host.font_environment.pending_css_fonts = sources;
+            host.font_environment.loading_changed();
             // CSS-connected face status can change while another face still
             // keeps the aggregate environment pending. Notify once per change.
             host.font_environment.notified_pending = None;

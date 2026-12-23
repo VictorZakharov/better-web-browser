@@ -232,6 +232,15 @@
 
     let currentUrl = host('documentUrl');
     const parseUrl = value => JSON.parse(host('parseWebUrl', String(value)));
+    // Pages read their own address often, some in every frame, and it seldom changes.
+    let locationParts = null, locationPartsUrl = null;
+    const currentUrlParts = () => {
+        if (locationPartsUrl !== currentUrl) {
+            locationParts = parseUrl(currentUrl);
+            locationPartsUrl = currentUrl;
+        }
+        return locationParts;
+    };
     const location = {
         get href() { return currentUrl; },
         set href(value) { navigateLocation(value, false); },
@@ -239,12 +248,12 @@
         replace(value) { navigateLocation(value, true); },
         reload() { host('navigate', currentUrl, true); },
         toString() { return currentUrl; },
-        get protocol() { return parseUrl(currentUrl).protocol; },
-        get host() { return parseUrl(currentUrl).host; },
-        get hostname() { return parseUrl(currentUrl).hostname; },
-        get pathname() { return parseUrl(currentUrl).pathname; },
-        get search() { return parseUrl(currentUrl).search; },
-        get hash() { return parseUrl(currentUrl).hash; },
+        get protocol() { return currentUrlParts().protocol; },
+        get host() { return currentUrlParts().host; },
+        get hostname() { return currentUrlParts().hostname; },
+        get pathname() { return currentUrlParts().pathname; },
+        get search() { return currentUrlParts().search; },
+        get hash() { return currentUrlParts().hash; },
         set hash(value) {
             const target = host('setWebUrlComponent', currentUrl, 'hash', String(value) || '#');
             if (target !== currentUrl) navigateLocation(target, false);

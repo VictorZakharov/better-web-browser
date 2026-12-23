@@ -41,6 +41,10 @@ pub(super) fn dispatch(
         return Ok(Some(JsValue::Null));
     }
     if operation == "fontFaceCSSFaces" {
+        let revision = state.css_font_faces_revision();
+        if args.get(1).and_then(JsValue::as_number) == Some(revision as f64) {
+            return Ok(Some(JsValue::Null));
+        }
         let mut faces = Vec::new();
         for face in state.connected_font_faces() {
             let identity = face.loading_identity();
@@ -76,13 +80,17 @@ pub(super) fn dispatch(
         }
         let serialized = serde_json::to_string(&faces)
             .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
-        return Ok(Some(JsValue::from(JsString::from(serialized))));
+        return Ok(Some(JsValue::Array(vec![
+            JsValue::from(revision as f64),
+            JsValue::from(JsString::from(serialized)),
+        ])));
     }
     let Some((value, action)) = resources::dispatch(operation, args, &mut state.loaded_web_fonts)?
     else {
         return Ok(None);
     };
     if let Some(action) = action {
+        state.font_environment.loading_changed();
         state.invalidate_font_layout();
         state.pending_font_actions.push(action);
     }

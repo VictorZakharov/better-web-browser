@@ -272,11 +272,11 @@
         canvasPathApply(canvasRectangleImplementation, context, [x, y, width, height, style]);
 
     class HTMLCanvasElement extends HTMLElement {
-        get width() { return canvasDimension(this, 'width', 300); }
+        get width() { return canvasAttributeDimensions(canvasHtmlReceiver(this))[0]; }
         set width(value) {
             setCanvasDimension(this, 'width', value, 300);
         }
-        get height() { return canvasDimension(this, 'height', 150); }
+        get height() { return canvasAttributeDimensions(canvasHtmlReceiver(this))[1]; }
         set height(value) {
             setCanvasDimension(this, 'height', value, 150);
         }

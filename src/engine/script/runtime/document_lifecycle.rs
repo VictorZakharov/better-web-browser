@@ -222,6 +222,7 @@ impl ScriptRuntime {
         host.pending_graph_audio_actions.clear();
         host.pending_font_actions.clear();
         host.loaded_web_fonts.clear();
+        host.font_environment.loading_changed();
         host.loaded_css_font_urls.clear();
         #[cfg(windows)]
         {

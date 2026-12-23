@@ -17,7 +17,7 @@ pub(super) fn dispatch(
     }
     if operation == "fontFaceCSSFaces" {
         // Workers have FontFaceSource, but no CSS-connected faces or document.
-        return Ok(Some(js_string("[]".into())));
+        return Ok(Some(JsValue::null()));
     }
     if let Some((value, _)) =
         host_call::font_host::resources::dispatch(operation, args, &mut state.loaded_web_fonts)?

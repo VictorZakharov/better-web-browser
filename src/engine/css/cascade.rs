@@ -23,7 +23,7 @@ mod sheets;
 mod sources;
 mod svg_presentation;
 pub use fallbacks::InvalidationFallbacks;
-pub(crate) use sheets::AppendedChildDependencies;
+pub(crate) use sheets::{AppendedChildDependencies, RulesIdentity};
 pub use sources::StylesheetSource;
 #[cfg(test)]
 mod anonymous_text_tests;

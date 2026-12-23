@@ -80,6 +80,10 @@
             (terms[3] * width + terms[4] * height + terms[5] * canvasPrivateMath.min(width, height) +
                 terms[6] * canvasPrivateMath.max(width, height)) / 100;
     };
+    let canvasTextRuns = new Map(), canvasTextRunsVersion = -1;
+    const canvasTextRunGet = Function.call.bind(Map.prototype.get);
+    const canvasTextRunSet = Function.call.bind(Map.prototype.set);
+    const canvasTextKey = Function.call.bind(Array.prototype.join);
     const canvasTextRun = (context, text, stroke = false) => {
         text = canvasTextValue(text);
         const state = canvasDrawingState(context);
@@ -88,9 +92,22 @@
         const spec = [...state.fontSpec, canvasTextSpacing(context, state.letterSpacing[1], environment),
             canvasTextSpacing(context, state.wordSpacing[1], environment)];
         const language = state.lang === 'inherit' ? environment[4] : state.lang;
-        return host(stroke ? 'canvasStrokeText' : 'canvasRasterText',
-            text, spec, state.lineWidth,
-            [state.direction === 'inherit' ? environment[3] : state.direction, language, state.fontKerning]);
+        const direction = state.direction === 'inherit' ? environment[3] : state.direction;
+        // Labels and counters measure and draw the same text again and again. A run is
+        // never handed to the page, so one shaped run serves all of them.
+        if (canvasTextRunsVersion !== fontFacesVersion || canvasTextRuns.size >= 128) {
+            canvasTextRuns = new Map();
+            canvasTextRunsVersion = fontFacesVersion;
+        }
+        const reusable = text.length <= 64;
+        const key = reusable && canvasTextKey([stroke ? state.lineWidth : 0, spec, direction,
+            language, state.fontKerning, text], '\u001f');
+        const known = reusable && canvasTextRunGet(canvasTextRuns, key);
+        if (known) return known;
+        const run = host(stroke ? 'canvasStrokeText' : 'canvasRasterText',
+            text, spec, state.lineWidth, [direction, language, state.fontKerning]);
+        if (reusable) canvasTextRunSet(canvasTextRuns, key, run);
+        return run;
     };
     const canvasTextInkBounds = glyphs => {
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;

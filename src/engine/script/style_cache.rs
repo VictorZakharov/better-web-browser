@@ -15,6 +15,7 @@ mod source_order;
 impl ScriptRuntime {
     pub(crate) fn set_loaded_font_urls(&mut self, fonts: &[crate::engine::WebFont]) {
         let mut host = self.host.borrow_mut();
+        host.font_environment.loading_changed();
         host.loaded_web_fonts = fonts
             .iter()
             .take(crate::limits::MAX_WEB_FONTS)
@@ -33,6 +34,13 @@ impl ScriptRuntime {
 }
 
 impl HostState {
+    pub(super) fn style_rules_identity(&mut self) -> crate::engine::css::cascade::RulesIdentity {
+        let (version, styles) = self.take_computed_styles();
+        let identity = styles.rules_identity();
+        self.computed_styles = Some((version, styles));
+        identity
+    }
+
     pub(super) fn document_font_faces(&mut self) -> Vec<crate::engine::font::WebFontFace> {
         let (version, styles) = self.take_computed_styles();
         let faces = styles.document_font_faces();
