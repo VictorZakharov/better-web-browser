@@ -36,6 +36,11 @@ impl StyleSet {
         node: &NodeRef,
         rendered_only: bool,
     ) -> Option<&ComputedStyle> {
+        if rendered_only && let Some(rendered) = self.known_rendered(node) {
+            return rendered
+                .then(|| self.styles.get(&node_id(node)).map(Arc::as_ref))
+                .flatten();
+        }
         if rendered_only || !self.styles.contains_key(&node_id(node)) {
             let mut ancestors = std::iter::successors(Some(node.clone()), Node::composed_parent)
                 .collect::<Vec<_>>();
@@ -66,6 +71,24 @@ impl StyleSet {
             }
         }
         self.styles.get(&node_id(node)).map(Arc::as_ref)
+    }
+
+    /// Whether `node` is rendered, if the styles of it and its ancestors are up to date.
+    fn known_rendered(&self, node: &NodeRef) -> Option<bool> {
+        let mut rendered = true;
+        let mut current = Some(node.clone());
+        while let Some(node) = current {
+            rendered &= self.styles.get(&node_id(&node))?.display != Display::None;
+            current = Node::composed_parent(&node);
+        }
+        Some(rendered)
+    }
+
+    /// Whether the style of `node` is up to date and hides its whole subtree.
+    pub(crate) fn is_known_hidden(&self, node: &NodeRef) -> bool {
+        self.styles
+            .get(&node_id(node))
+            .is_some_and(|style| style.display == Display::None)
     }
 
     /// Drops the styles of nodes outside the document tree. Their changes are not recorded.

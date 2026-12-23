@@ -148,7 +148,12 @@ impl HostState {
             return JsValue::Array(output);
         }
         let mut elements = 0;
-        for node in Node::composed_descendants(&self.document).take(100_000) {
+        let mut nodes = Node::composed_descendants(&self.document);
+        for _ in 0..100_000 {
+            // Closed menus can hold most of a document, and nothing in them animates.
+            let Some(node) = nodes.next_outside(|node| styles.is_known_hidden(node)) else {
+                break;
+            };
             if node.element().is_none() {
                 continue;
             }

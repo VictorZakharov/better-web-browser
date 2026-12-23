@@ -221,10 +221,26 @@ impl Dom {
     pub fn find_nodes(&self, wanted: &[NodeId]) -> NodeMap<NodeId, NodeRef> {
         let mut pending = wanted.iter().copied().collect::<NodeSet<_>>();
         let mut found = NodeMap::default();
+        let mut resolved = self.resolved_nodes.borrow_mut();
+        // The same few nodes change frame after frame.
+        pending.retain(|id| {
+            let Some(node) = resolved.get(id).and_then(|node| node.upgrade()) else {
+                return true;
+            };
+            let missing = !self.contains(&node);
+            if !missing {
+                found.insert(*id, node);
+            }
+            missing
+        });
         if !pending.is_empty() {
             self.walk_until(|node| {
                 if pending.remove(&node.id()) {
                     found.insert(node.id(), node.clone());
+                    if resolved.len() >= MAX_RESOLVED_NODES {
+                        resolved.clear();
+                    }
+                    resolved.insert(node.id(), Rc::downgrade(node));
                 }
                 pending.is_empty()
             });

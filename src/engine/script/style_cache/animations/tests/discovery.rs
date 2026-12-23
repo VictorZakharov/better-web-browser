@@ -80,3 +80,24 @@ fn candidates_inside_a_closed_menu_are_not_cascaded() {
     // The snapshot is bounded at 64 targets.
     assert_eq!(snapshot_len(&mut state), 64);
 }
+
+#[test]
+fn a_closed_menu_is_not_searched_and_animates_once_opened() {
+    let markup = format!(
+        "<style>@keyframes fade{{to{{opacity:.5}}}} .menu{{display:none}} .menu.open{{display:block}} .menu i{{animation:fade 1s}} b{{animation:fade 1s}}</style><b></b><div class=menu>{}</div>",
+        "<i></i>".repeat(5)
+    );
+    let mut state = host(&markup);
+    for _ in 0..2 {
+        assert_eq!(snapshot_len(&mut state), 1);
+    }
+    let menu = Node::descendants(&state.document)
+        .find(|node| node.tag_name() == Some("div"))
+        .unwrap();
+    for (classes, count) in [("menu open", 6), ("menu", 1), ("menu open", 6)] {
+        menu.set_attr("class", classes);
+        state.record_mutation(Some(&menu), MutationKind::Attribute("class"));
+        assert_eq!(snapshot_len(&mut state), count, "{classes}");
+        assert_eq!(snapshot_len(&mut state), count, "{classes} again");
+    }
+}
