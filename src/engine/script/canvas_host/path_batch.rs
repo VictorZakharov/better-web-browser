@@ -10,9 +10,10 @@
 //! Requests come from `canvas_path_batch.js`, which keeps every path the native
 //! stroker could decline away from here.
 
+use super::bands;
 use super::coverage::Region;
 use super::coverage_storage::Coverage;
-use super::mask_cache::Kind;
+use super::mask_cache::{self, Kind};
 use super::path::Part;
 use super::raster_clip::Clip;
 use super::*;
@@ -25,7 +26,6 @@ pub(in crate::engine::script) const MAX_PATHS: usize = 256;
 pub(in crate::engine::script) const MAX_GEOMETRY: usize = 32768;
 /// Threads cost more to start than a few small shapes cost to rasterize.
 const PATHS_PER_THREAD: usize = 16;
-const MAX_THREADS: usize = 8;
 /// A long batch is a texture being drawn once, so its shapes are not looked up
 /// or kept; an animated drawing repeats a few and finds them in the cache.
 const MAX_CACHED_BATCH: usize = 64;
@@ -171,19 +171,40 @@ impl<'a> Item<'a> {
 }
 
 fn coverages(items: &[Item<'_>]) -> Vec<Option<Arc<Coverage>>> {
-    let available = std::thread::available_parallelism().map_or(1, usize::from);
-    let threads = (items.len() / PATHS_PER_THREAD)
-        .min(available / 2)
-        .min(MAX_THREADS);
-    if items.len() <= MAX_CACHED_BATCH || threads < 2 {
-        return items
-            .iter()
-            .map(|item| {
-                super::mask_cache::rasterize_packed(item.kind, "batch", &item.key(), || {
-                    item.rasterize()
-                })
-            })
-            .collect();
+    if items.len() > MAX_CACHED_BATCH {
+        let threads = (items.len() / PATHS_PER_THREAD).min(bands::available_threads());
+        return rasterize(&items.iter().collect::<Vec<_>>(), threads);
+    }
+    let keys = items.iter().map(Item::key).collect::<Vec<_>>();
+    let mut masks = std::iter::zip(items, &keys)
+        .map(|(item, key)| mask_cache::find_packed(item.kind, "batch", key))
+        .collect::<Vec<_>>();
+    let missing = (0..items.len())
+        .filter(|&index| masks[index].is_none())
+        .collect::<Vec<_>>();
+    // A few shapes are worth several threads when they are large.
+    let pixels = missing
+        .iter()
+        .map(|&index| items[index].place[2] * items[index].place[3])
+        .sum();
+    let threads = bands::threads_for(pixels).min(missing.len());
+    let wanted = missing
+        .iter()
+        .map(|&index| &items[index])
+        .collect::<Vec<_>>();
+    for (index, mask) in missing.into_iter().zip(rasterize(&wanted, threads)) {
+        if let Some(mask) = &mask {
+            mask_cache::keep_packed(items[index].kind, "batch", &keys[index], mask);
+        }
+        masks[index] = mask;
+    }
+    masks
+}
+
+fn rasterize(items: &[&Item<'_>], threads: usize) -> Vec<Option<Arc<Coverage>>> {
+    let coverage = |item: &Item<'_>| item.rasterize().map(|mask| Arc::new(Coverage::new(mask)));
+    if threads < 2 {
+        return items.iter().map(|item| coverage(item)).collect();
     }
     let next = AtomicUsize::new(0);
     let run = || {
@@ -193,10 +214,7 @@ fn coverages(items: &[Item<'_>]) -> Vec<Option<Arc<Coverage>>> {
             let Some(item) = items.get(index) else {
                 return done;
             };
-            done.push((
-                index,
-                item.rasterize().map(|mask| Arc::new(Coverage::new(mask))),
-            ));
+            done.push((index, coverage(item)));
         }
     };
     let mut masks = vec![None; items.len()];

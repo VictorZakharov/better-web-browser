@@ -60,27 +60,34 @@ pub(super) fn composite(
     if row_bytes == 0 {
         return Some(());
     }
-    for (y, row) in (top..bottom).zip(layer.pixels.chunks_exact(row_bytes)) {
-        let start = (y as usize * width as usize + left as usize) * 4;
-        for (column, (pixel, source)) in destination[start..start + row_bytes]
-            .chunks_exact_mut(4)
-            .zip(row.chunks_exact(4))
+    let bitmap_row = width as usize * 4;
+    let rows = &mut destination[top as usize * bitmap_row..bottom as usize * bitmap_row];
+    super::super::bands::paint(rows, bitmap_row, |first, band| {
+        for (y, (pixels, row)) in band
+            .chunks_exact_mut(bitmap_row)
+            .zip(layer.pixels.chunks_exact(row_bytes).skip(first))
             .enumerate()
         {
-            let index = start / 4 + column;
-            if !allowed(index)
-                || source[3] == 0 && preserves && (pixel[3] != 0 || pixel[..3] == [0, 0, 0])
+            let start = (top as usize + first + y) * width as usize + left as usize;
+            for (column, (pixel, source)) in pixels[left as usize * 4..][..row_bytes]
+                .chunks_exact_mut(4)
+                .zip(row.chunks_exact(4))
+                .enumerate()
             {
-                continue;
+                if !allowed(start + column)
+                    || source[3] == 0 && preserves && (pixel[3] != 0 || pixel[..3] == [0, 0, 0])
+                {
+                    continue;
+                }
+                operator.pixel_with_alpha(
+                    pixel,
+                    std::array::from_fn(|i| f64::from(source[i])),
+                    1.0,
+                    opaque,
+                );
             }
-            operator.pixel_with_alpha(
-                pixel,
-                std::array::from_fn(|i| f64::from(source[i])),
-                1.0,
-                opaque,
-            );
         }
-    }
+    });
     Some(())
 }
 

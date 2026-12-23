@@ -1,6 +1,7 @@
 //! Shared owned Canvas shader output, coverage and source-over composition.
 use resvg::tiny_skia::{Paint, Pixmap, Rect, Shader, Transform};
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub(super) enum Samples<'a> {
@@ -26,13 +27,16 @@ impl<'a> Samples<'a> {
         }
     }
 
-    fn visit(&self, pixels: usize, mut paint: impl FnMut(usize, u8)) {
+    /// Visits the samples of `range`, which starts and ends inside the mask.
+    fn visit(&self, range: Range<usize>, mut paint: impl FnMut(usize, u8)) {
         match self {
-            Self::Full => (0..pixels).for_each(|index| paint(index, 255)),
-            Self::Bytes(bytes) => bytes.iter().enumerate().for_each(|(i, &v)| paint(i, v)),
+            Self::Full => range.for_each(|index| paint(index, 255)),
+            Self::Bytes(bytes) => range.for_each(|index| paint(index, bytes[index])),
             Self::Compact(coverage) => coverage.runs(|start, bytes| {
-                for (offset, &value) in bytes.iter().enumerate() {
-                    paint(start + offset, value);
+                let first = range.start.clamp(start, start + bytes.len());
+                let last = range.end.clamp(first, start + bytes.len());
+                for index in first..last {
+                    paint(index, bytes[index - start]);
                 }
             }),
         }
@@ -74,17 +78,19 @@ pub(super) fn render(
         None,
     );
     let mut output = destination.into_owned();
-    mask.visit(pixels, |index, coverage| {
-        if coverage == 0 || clip.is_some_and(|clip| !clip.allows(index)) {
-            return;
-        }
-        let pixel = &mut output[index * 4..index * 4 + 4];
-        let color = source.pixels()[index].demultiply();
-        super::solid_mask::source_over(
-            pixel,
-            [color.red(), color.green(), color.blue(), color.alpha()].map(f64::from),
-            opacity * (f64::from(coverage) / 255.0),
-        );
+    super::bands::paint(&mut output, width as usize * 4, |row, band| {
+        let first = row * width as usize;
+        mask.visit(first..first + band.len() / 4, |index, coverage| {
+            if coverage == 0 || clip.is_some_and(|clip| !clip.allows(index)) {
+                return;
+            }
+            let color = source.pixels()[index].demultiply();
+            super::solid_mask::source_over(
+                &mut band[(index - first) * 4..][..4],
+                [color.red(), color.green(), color.blue(), color.alpha()].map(f64::from),
+                opacity * (f64::from(coverage) / 255.0),
+            );
+        });
     });
     Some(output)
 }

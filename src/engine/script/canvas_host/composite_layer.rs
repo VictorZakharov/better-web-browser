@@ -95,30 +95,34 @@ pub(super) fn composite_into_with_alpha(
     if opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255) {
         return None;
     }
-    for (index, (pixel, source)) in destination
-        .chunks_exact_mut(4)
-        .zip(source.chunks_exact(4))
-        .enumerate()
-    {
-        if clip.is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0) {
-            continue;
-        }
-        if source[3] == 0
-            && mode.transparent_preserves_backdrop()
-            && (pixel[3] != 0 || pixel[..3] == [0, 0, 0])
+    // Pixels are independent, so a band may start anywhere.
+    super::bands::paint(destination, 4, |first, band| {
+        for (index, (pixel, source)) in band
+            .chunks_exact_mut(4)
+            .zip(source[first * 4..].chunks_exact(4))
+            .enumerate()
         {
-            continue;
+            let index = first + index;
+            if clip.is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0) {
+                continue;
+            }
+            if source[3] == 0
+                && mode.transparent_preserves_backdrop()
+                && (pixel[3] != 0 || pixel[..3] == [0, 0, 0])
+            {
+                continue;
+            }
+            // Other zero-alpha sources still matter: copy/source-in/destination-in
+            // change pixels outside the drawn shape, and hidden transparent RGB
+            // must be normalized for all unclipped operators.
+            mode.pixel_with_alpha(
+                pixel,
+                std::array::from_fn(|i| f64::from(source[i])),
+                1.0,
+                opaque,
+            );
         }
-        // Other zero-alpha sources still matter: copy/source-in/destination-in
-        // change pixels outside the drawn shape, and hidden transparent RGB
-        // must be normalized for all unclipped operators.
-        mode.pixel_with_alpha(
-            pixel,
-            std::array::from_fn(|i| f64::from(source[i])),
-            1.0,
-            opaque,
-        );
-    }
+    });
     Some(())
 }
 

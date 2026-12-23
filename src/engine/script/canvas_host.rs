@@ -5,6 +5,7 @@ use super::*;
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
 use std::io::Cursor;
 
+mod bands;
 mod clip_mask;
 mod composite;
 mod composite_layer;
