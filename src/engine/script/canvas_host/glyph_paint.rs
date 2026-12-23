@@ -111,13 +111,8 @@ fn finish(args: &[JsValue], destination: Cow<'_, [u8]>) -> JsValue {
     let Some(JsValue::Array(glyphs)) = args.get(3) else {
         return JsValue::Null;
     };
-    let clip = match args.get(4) {
-        Some(JsValue::Null) => None,
-        Some(value) => match value.as_bytes() {
-            Some(bytes) => Some(bytes),
-            None => return JsValue::Null,
-        },
-        None => return JsValue::Null,
+    let Some(clip) = clip(args) else {
+        return JsValue::Null;
     };
     serde_json::from_str::<Request>(encoded)
         .ok()
@@ -135,12 +130,37 @@ fn render(
     render_destination(request, Cow::Borrowed(destination), glyphs, clip)
 }
 
-fn render_destination(
+/// Whether painting these arguments, all but the pixels, cannot fail.
+pub(super) fn is_certain(args: &[JsValue], region: [usize; 4]) -> bool {
+    let (Some(JsValue::String(encoded)), Some(JsValue::Array(glyphs))) = (args.get(1), args.get(3))
+    else {
+        return false;
+    };
+    let Some(clip) = clip(args) else {
+        return false;
+    };
+    encoded.len() <= 2048
+        && serde_json::from_str::<Request>(encoded).is_ok_and(|request| {
+            // The queue composes other operators itself, and so would apply them twice.
+            request.operator == "source-over"
+                && request.region.map(|edge| edge as usize) == region
+                && admitted(&request, glyphs, clip).is_some()
+        })
+}
+
+fn clip(args: &[JsValue]) -> Option<Option<&[u8]>> {
+    match args.get(4)? {
+        JsValue::Null => Some(None),
+        value => value.as_bytes().map(Some),
+    }
+}
+
+/// Checks everything but the pixels.
+fn admitted<'a>(
     request: &Request,
-    destination: Cow<'_, [u8]>,
-    glyphs: &[JsValue],
+    glyphs: &'a [JsValue],
     clip: Option<&[u8]>,
-) -> Option<Vec<u8>> {
+) -> Option<Vec<Glyph<'a>>> {
     let pixels = (request.width as usize).checked_mul(request.height as usize)?;
     let [region_left, region_top, region_right, region_bottom] = request.region;
     if region_left >= region_right
@@ -150,12 +170,9 @@ fn render_destination(
     {
         return None;
     }
-    let region_width = (region_right - region_left) as usize;
-    let region_pixels = region_width.checked_mul((region_bottom - region_top) as usize)?;
-    let operator = Operator::parse(&request.operator)?;
+    Operator::parse(&request.operator)?;
     if pixels == 0
         || pixels > MAX_CANVAS_PIXELS
-        || destination.len() != region_pixels.checked_mul(4)?
         || glyphs.len() > 4096
         || clip.is_some_and(|clip| clip.len() != pixels.div_ceil(8))
         || !request.scale.is_finite()
@@ -167,7 +184,6 @@ fn render_destination(
             .paint
             .iter()
             .any(|value| !value.is_finite() || !(0.0..=255.0).contains(value))
-        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
     {
         return None;
     }
@@ -185,6 +201,25 @@ fn render_destination(
         if byte_count > 16 * 1024 * 1024 || work > 64 * 1024 * 1024 {
             return None;
         }
+    }
+    Some(glyphs)
+}
+
+fn render_destination(
+    request: &Request,
+    destination: Cow<'_, [u8]>,
+    glyphs: &[JsValue],
+    clip: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    let glyphs = admitted(request, glyphs, clip)?;
+    let [region_left, region_top, region_right, region_bottom] = request.region;
+    let region_width = (region_right - region_left) as usize;
+    let region_pixels = region_width.checked_mul((region_bottom - region_top) as usize)?;
+    let operator = Operator::parse(&request.operator)?;
+    if destination.len() != region_pixels.checked_mul(4)?
+        || request.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
+    {
+        return None;
     }
     let mut output = destination.into_owned();
     let [a, b, c, d, e, f] = request.inverse;

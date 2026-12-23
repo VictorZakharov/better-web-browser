@@ -188,7 +188,7 @@
 
     const canvasTextPaint = function(text, x, y, maxWidth, stroke, preparation, shadow = false) {
         const state = stateForCanvas(this.canvas);
-        if (!state.pixels || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        if (!state.bitmap || !Number.isFinite(x) || !Number.isFinite(y)) return;
         const run = preparation?.run || canvasTextRun(this,text,stroke);
         if (preparation) preparation.run = run;
         const [width, ascent, descent, glyphs] = run;

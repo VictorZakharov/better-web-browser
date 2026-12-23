@@ -15,16 +15,26 @@
         const [left,right]=axis(bounds[0],bounds[2],drawing.shadowOffsetX,state.width);
         const [top,bottom]=axis(bounds[1],bounds[3],drawing.shadowOffsetY,state.height);
         const width=right-left,height=bottom-top;
-        const destination=new canvasPrivatePixelArray(width*height*4);
-        copyCanvasPixelRectangle(destination,0,width*4,state.pixels,(top*state.width+left)*4,
-            state.width*4,width*4,height);
         const color=canvasPrivateColorBytes(drawing.shadowColor.channels);
         const request={glyph:{width:state.width,height:state.height,region:bounds,inverse,scale,
             opacity:drawing.globalAlpha,operator:drawing.compositeOperation,paint:paint.channels,
-            opaque:canvasBitmapIsOpaque(state.pixels),stroke},destination:[left,top,right,bottom],
+            opaque:canvasBitmapIsOpaque(state.bitmap),stroke},destination:[left,top,right,bottom],
             blur:drawing.shadowBlur,offset:[drawing.shadowOffsetX,drawing.shadowOffsetY],
             color:[color[0],color[1],color[2],color[3]]};
         const encoded=canvasPrivateWireStringify(request);
+        if (drawing.compositeOperation==='source-over') {
+            if (canvasBatchState===state) canvasFlushPaths();
+            const clip=drawing.clipBits||null;
+            if (canvasPaintLater(state,left,top,right,bottom,'source-over',
+                ['canvasPaintGlyphShadow',encoded,null,packet,clip,state.tidy || null])) {
+                // Clipped pixels keep what they had, so the next word has to look at all of them.
+                if (!clip) state.tidy=[left,top,right,bottom];
+                return true;
+            }
+        }
+        const destination=new canvasPrivatePixelArray(width*height*4);
+        copyCanvasPixelRectangle(destination,0,width*4,state.pixels,(top*state.width+left)*4,
+            state.width*4,width*4,height);
         // Faint ordinary paint can also create hidden RGB through quantization.
         // Query the actual fixed bitmap without copying it, after preparation.
         // Dense composition still normalizes those pixels outside the ink.

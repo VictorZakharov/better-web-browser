@@ -23,17 +23,21 @@
         if (!packet.length) return true;
         const regionWidth=regionRight-regionLeft,regionHeight=regionBottom-regionTop;
         if (!regionWidth||!regionHeight) return true;
+        const drawing=canvasDrawingState(context);
+        const request=canvasPrivateWireStringify({
+            width:state.width,height:state.height,
+            region:[regionLeft,regionTop,regionRight,regionBottom],inverse,scale,
+            opacity:drawing.globalAlpha,operator:drawing.compositeOperation,
+            paint:paint.channels,opaque:canvasBitmapIsOpaque(state.bitmap),stroke
+        });
+        if (drawing.compositeOperation==='source-over' &&
+            canvasPaintLater(state,regionLeft,regionTop,regionRight,regionBottom,'source-over',
+                ['canvasPaintGlyphs',request,null,packet,drawing.clipBits||null])) return true;
         const region=new canvasPixelArray(regionWidth*regionHeight*4);
         for(let row=0;row<regionHeight;row++)
             copyCanvasPixelRow(region,row*regionWidth*4,state.pixels,
                 ((row+regionTop)*state.width+regionLeft)*4,regionWidth*4);
-        const painted=host('canvasPaintGlyphs',canvasPrivateWireStringify({
-            width:state.width,height:state.height,
-            region:[regionLeft,regionTop,regionRight,regionBottom],inverse,scale,
-            opacity:canvasDrawingState(context).globalAlpha,
-            operator:canvasDrawingState(context).compositeOperation,
-            paint:paint.channels,opaque:canvasBitmapIsOpaque(state.pixels),stroke
-        }),region,packet,canvasDrawingState(context).clipBits||null);
+        const painted=host('canvasPaintGlyphs',request,region,packet,drawing.clipBits||null);
         if (!painted || canvasPixelLength(painted)!==region.length) return false;
         for(let row=0;row<regionHeight;row++)
             copyCanvasPixelRow(state.pixels,((row+regionTop)*state.width+regionLeft)*4,
