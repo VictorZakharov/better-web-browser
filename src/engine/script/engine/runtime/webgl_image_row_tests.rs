@@ -1,6 +1,6 @@
 //! Bulk RGBA8 DOM uploads preserve source selection, orientation and ownership.
-use super::webgl2_bindings_tests::{check, document};
 use super::webgl_owned_copy_tests::both;
+use super::webgl2_bindings_tests::{check, document};
 
 const SETUP: &str = r#"
     const gl=new OffscreenCanvas(2,2).getContext('webgl2',{antialias:false});
