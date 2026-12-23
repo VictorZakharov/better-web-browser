@@ -1,12 +1,14 @@
-//! Small, already-owned void uploads share the numeric command FIFO.
+//! Already-owned void uploads share the numeric command FIFO.
 //! Larger payloads retain the ordinary bounded synchronous path.
 use super::*;
 
-const MAX_QUEUED_UPLOAD: usize = 256 * 1024;
+/// As large as an image upload can be. The queue of submitted batches bounds the total.
+const MAX_QUEUED_UPLOAD: usize = 16 * 1024 * 1024;
+const MAX_QUEUED_SHADER: usize = 256 * 1024;
 const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) fn queueable(bytes: usize) -> bool {
-    bytes <= MAX_QUEUED_UPLOAD
+    bytes <= MAX_QUEUED_SHADER
 }
 
 impl Pending {
@@ -29,6 +31,10 @@ impl Pending {
                     | "bufferSubData"
                     | "texImage2D"
                     | "texSubImage2D"
+                    | "texImage2DFromImage"
+                    | "texSubImage2DFromImage"
+                    | "texImage3DFromImage"
+                    | "texSubImage3DFromImage"
                     | "texImage3D"
                     | "texSubImage3D"
                     | "compressedTexImage2D"
@@ -39,9 +45,12 @@ impl Pending {
     }
 
     pub(crate) fn upload_fits(&self, bytes: usize) -> bool {
-        self.upload_bytes
-            .checked_add(bytes)
-            .is_some_and(|total| total <= MAX_PENDING_BYTES)
+        // One larger than a batch travels alone.
+        self.upload_bytes == 0
+            || self
+                .upload_bytes
+                .checked_add(bytes)
+                .is_some_and(|total| total <= MAX_PENDING_BYTES)
     }
 
     pub(crate) fn push_upload(&mut self, id: u32, source: &str, bytes: Vec<u8>) {

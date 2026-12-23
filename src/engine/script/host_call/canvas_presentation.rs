@@ -7,6 +7,9 @@ pub(super) fn dispatch(
     args: &[JsValue],
     state: &mut HostState,
 ) -> Option<JsValue> {
+    if operation == "canvasSharesFrames" {
+        return Some(JsValue::Boolean(state.gpu_canvas_enabled));
+    }
     if operation == "canvasWebGlPaintSnapshot" {
         #[cfg(windows)]
         {

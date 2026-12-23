@@ -9,7 +9,10 @@
             if (![0, 0x9244].includes(value)) { webGlError(this, 0x0501); return; }
             state.unpackColorSpace = value; return;
         }
-        webGlCall(this, 'pixelStorei', [pname, webGlInteger(parameter)]);
+        const value = webGlInteger(parameter);
+        webGlCall(this, 'pixelStorei', [pname, value]);
+        // A negative value is an error and leaves the old one.
+        if (value >= 0 && state.unpack[pname] !== undefined) state.unpack[pname] = value;
     });
     const webGlImagePixels = (context, source, format, type) => {
         // Canvas imageSourceSnapshot admits only decoded same-origin/CORS-readable images.

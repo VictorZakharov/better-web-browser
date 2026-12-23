@@ -15,6 +15,7 @@ fn replay(code: &str) {
         const webGlToken = Symbol();
         const webGlExtensionFactories = new Map();
         const webGlCall = () => null;
+        const webGlUnpackDefaults = () => ({buffer:0});
         const flushWebGlCommands = () => {};
         const webGlError = (_, error) => errors.push(error);
         let active, admitted = 0;

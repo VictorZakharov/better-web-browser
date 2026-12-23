@@ -7,6 +7,10 @@ fn upload_admission_is_canonical_reply_free_and_bounded() {
         "bufferSubData",
         "texImage2D",
         "texSubImage2D",
+        "texImage2DFromImage",
+        "texSubImage2DFromImage",
+        "texImage3DFromImage",
+        "texSubImage3DFromImage",
         "texImage3D",
         "texSubImage3D",
         "compressedTexImage2D",
@@ -45,7 +49,11 @@ fn byte_budget_drain_and_retirement_preserve_surviving_fifo_and_release_accounti
     let mut pending = Pending::default();
     let command = r#"{"op":"bufferSubData","i":[34962,0]}"#;
     for index in 0..16 {
-        pending.push_upload(index % 2 + 1, command, vec![index as u8; MAX_QUEUED_UPLOAD]);
+        pending.push_upload(
+            index % 2 + 1,
+            command,
+            vec![index as u8; MAX_PENDING_BYTES / 16],
+        );
     }
     assert!(pending.upload_fits(0));
     assert!(!pending.upload_fits(1));
@@ -63,7 +71,9 @@ fn byte_budget_drain_and_retirement_preserve_surviving_fifo_and_release_accounti
         assert_eq!(source, command);
         assert!(bytes.iter().all(|byte| *byte == (index * 2 + 1) as u8));
     }
-    pending.push_upload(1, command, vec![9; MAX_QUEUED_UPLOAD]);
+    pending.push_upload(1, command, vec![9; MAX_PENDING_BYTES * 2]);
+    // It is larger than a batch, so it was admitted alone and nothing joins it.
+    assert!(!pending.upload_fits(1));
     pending.clear();
     assert!(pending.take().is_empty() && pending.upload_fits(MAX_PENDING_BYTES));
 }

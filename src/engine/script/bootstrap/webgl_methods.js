@@ -86,7 +86,11 @@
         ['bindFramebuffer', 'Framebuffer'], ['bindRenderbuffer', 'Renderbuffer']]) {
         webGlMethod(name, function(target, value) {
             const id = webGlHandle(this, value, 'WebGL' + type, true);
-            if (id >= 0) webGlCall(this, name, [webGlUnsigned(target), id]);
+            if (id < 0) return;
+            target = webGlUnsigned(target);
+            webGlCall(this, name, [target, id]);
+            // Binding a buffer can still fail, unbinding cannot.
+            if (target === 0x88ec) webGlState(this).unpack.buffer = id ? undefined : 0;
         });
     }
     for (const name of ['compileShader', 'linkProgram', 'validateProgram', 'useProgram',

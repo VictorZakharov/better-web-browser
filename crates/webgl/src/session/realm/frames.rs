@@ -9,6 +9,8 @@ const MAX_WAITING: usize = 1;
 pub(super) struct Frames {
     /// Contexts that publish frames, with the last reply not picked up yet.
     replies: HashMap<u32, Option<Result<GpuFrameExport, String>>>,
+    /// Those whose frames are known to be shareable.
+    shared: HashSet<u32>,
 }
 
 impl Frames {
@@ -21,10 +23,12 @@ impl Frames {
 
     pub(super) fn forget(&mut self, id: u32) {
         self.replies.remove(&id);
+        self.shared.remove(&id);
     }
 
     pub(super) fn clear(&mut self) {
         self.replies.clear();
+        self.shared.clear();
     }
 }
 
@@ -38,17 +42,39 @@ impl Contexts {
         if !self.live.contains(&id) {
             return Err("GPU Canvas owner is unavailable".into());
         }
-        // The first reply tells whether frames can be shared at all, so it is waited for.
+        self.reap_pending(false);
         let first = !self.frames.replies.contains_key(&id);
         if first {
             self.frames.replies.insert(id, None);
         }
         let mut reply = self.take_reply(id)?;
+        if let Some(reply) = &reply
+            && reply.supported
+        {
+            self.frames.shared.insert(id);
+        }
+        // The first reply tells whether frames can be shared at all. Setting that up can take
+        // the owner most of a second, so until it is known nothing counts as submitted and the
+        // page keeps its last picture.
+        if !self.frames.shared.contains(&id) && reply.is_none() {
+            if first {
+                self.send(Operation::GpuFrame(id), HashSet::from([id]), 0);
+            }
+            if self.waiting_frames(id) > 0 {
+                return Ok(GpuFrameExport {
+                    pending: true,
+                    supported: true,
+                    ..Default::default()
+                });
+            }
+            reply = self.take_reply(id)?;
+        }
         let unfinished = reply.as_ref().is_some_and(|reply| reply.pending);
-        if first || dirty || unfinished {
+        let supported = reply.as_ref().is_none_or(|reply| reply.supported);
+        if supported && (dirty || unfinished) {
             self.send(Operation::GpuFrame(id), HashSet::from([id]), 0);
         }
-        while self.waiting_frames(id) > if first { 0 } else { MAX_WAITING } {
+        while self.waiting_frames(id) > MAX_WAITING {
             self.wait_for_first();
         }
         if let Some(newer) = self.take_reply(id)? {
@@ -77,7 +103,7 @@ impl Contexts {
         Ok(GpuFrameExport {
             frame: reply.frame,
             pending: waiting || reply.pending,
-            submitted: if first { reply.submitted } else { dirty },
+            submitted: dirty,
             supported: true,
         })
     }

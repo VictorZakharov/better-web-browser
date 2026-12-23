@@ -181,7 +181,8 @@
                 backing?.mode === 'webgl') {
                 const native = webGlContexts.get(backing.context);
                 // The owner checks this itself for a frame it publishes.
-                if (native && !native.lost && !canvasPrivateWeakSetHas(gpuPresentedCanvases, canvas) && webGlCall(backing.context, 'drawingBufferDirty') === false) {
+                if (native && !native.lost && (native.api !== 'webgl2' || native.framesDeclined || !host('canvasSharesFrames')) &&
+                    !canvasPrivateWeakSetHas(gpuPresentedCanvases, canvas) && webGlCall(backing.context, 'drawingBufferDirty') === false) {
                     canvasPrivateSetDelete(dirtyCanvases, canvas);
                     continue;
                 }
@@ -211,9 +212,11 @@
                 if (asynchronous) {
                     if (transfer[4]) canvasPrivateWeakSetAdd(pendingGpuCanvases, canvas);
                     else canvasPrivateWeakSetDelete(pendingGpuCanvases, canvas);
+                    // Also before the first answer: a repair must then ask for the frame
+                    // under way, whose drawing buffer may already be cleared.
+                    canvasPrivateWeakSetAdd(gpuPresentedCanvases, canvas);
                     if (transfer[5]) {
                         webGlPresented(output, true);
-                        canvasPrivateWeakSetAdd(gpuPresentedCanvases, canvas);
                         canvasPrivateSetDelete(dirtyCanvases, canvas);
                     }
                     // No completed token yet: retain the last displayed bitmap.

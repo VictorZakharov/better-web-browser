@@ -36,12 +36,21 @@ fn settle(contexts: &mut Contexts, id: u32) -> Option<(u64, u64)> {
 }
 
 #[test]
-fn frames_after_the_first_are_not_waited_for_and_the_last_one_arrives() {
+fn no_frame_is_waited_for_and_the_last_one_arrives() {
     let (mut contexts, id) = context();
     draw(&mut contexts, id);
-    let first = contexts.gpu_frame(id, true).unwrap();
-    assert!(first.supported && first.submitted);
-    assert_eq!(contexts.waiting_frames(id), 0);
+    // Sharing is not known to work yet, so nothing is submitted.
+    submit(Operation::NativeTest(|| {
+        std::thread::sleep(Duration::from_millis(300))
+    }))
+    .unwrap();
+    let asked = std::time::Instant::now();
+    for _ in 0..3 {
+        let first = contexts.gpu_frame(id, true).unwrap();
+        assert!(first.supported && first.pending && !first.submitted);
+        assert_eq!(contexts.waiting_frames(id), 1);
+    }
+    assert!(asked.elapsed() < Duration::from_millis(200));
     let shown = settle(&mut contexts, id).expect("a first frame");
     for _ in 0..8 {
         draw(&mut contexts, id);

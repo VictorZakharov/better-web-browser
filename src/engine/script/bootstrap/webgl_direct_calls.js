@@ -100,7 +100,8 @@
         for (const prototype of prototypes)
             webGlDirectReplace(prototype, name, (general, code, webgl2) => function(target, value) {
                 const state = webGlContexts.get(this);
-                if (arguments.length === 2 && typeof target === 'number' && target >>> 0 === target && webGlDirectRoom(state, webgl2, 2)) {
+                if (arguments.length === 2 && typeof target === 'number' && target >>> 0 === target &&
+                    target !== 0x88ec && webGlDirectRoom(state, webgl2, 2)) {
                     const id = webGlDirectObject(this, state, value, type, true);
                     if (id >= 0) {
                         webGlPacket[webGlPacketUsed + 4] = target;
