@@ -63,15 +63,13 @@ impl Page {
         self.resource_profile.finish(Phase::EmbeddedImages, started);
         let started = self.resource_profile.start();
         let changed = self.take_changed_nodes(restyled.as_deref(), &styles);
-        let drawings_unchanged = changed
-            .as_deref()
-            .is_some_and(|changed| !super::scope::touches_inline_svg(changed));
+        let drawings = changed.as_deref().map(super::scope::touched_svg_elements);
         self.request_visible_fonts(&mut styles, changed);
         self.resource_profile.finish(Phase::Fonts, started);
         self.store_styles(viewport_width, viewport_height, styles);
         let started = self.resource_profile.start();
-        if !drawings_unchanged {
-            self.refresh_inline_svgs();
+        if drawings.as_ref().is_none_or(|touched| !touched.is_empty()) {
+            self.refresh_inline_svgs(drawings.as_ref());
         }
         self.resource_profile.finish(Phase::Svg, started);
     }

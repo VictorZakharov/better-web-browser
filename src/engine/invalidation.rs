@@ -207,6 +207,8 @@ pub struct RenderInvalidation {
     pub removed_nodes: Vec<NodeId>,
     /// True only when removed subtrees were inspected for nonlocal rendering dependencies.
     pub removals_are_local: bool,
+    /// True only when every removed node is known to be character data, which draws nothing itself.
+    pub removals_are_text: bool,
     /// Class token changes whose restyle scope the cascade bounds. Their elements are also
     /// conservative subtree roots for consumers that only need to know what may have changed.
     pub attribute_changes: Vec<AttributeChange>,
@@ -230,6 +232,7 @@ impl RenderInvalidation {
             rebuild_style_rules: true,
             removed_nodes: Vec::new(),
             removals_are_local: false,
+            removals_are_text: false,
             attribute_changes: Vec::new(),
             child_list_roots: Vec::new(),
             element_roots: Vec::new(),
@@ -244,6 +247,7 @@ impl RenderInvalidation {
             rebuild_style_rules: true,
             removed_nodes: Vec::new(),
             removals_are_local: false,
+            removals_are_text: false,
             attribute_changes: Vec::new(),
             child_list_roots: Vec::new(),
             element_roots: Vec::new(),
@@ -328,6 +332,8 @@ impl RenderInvalidation {
         if !other.removed_nodes.is_empty() {
             self.removals_are_local = (self.removed_nodes.is_empty() || self.removals_are_local)
                 && other.removals_are_local;
+            self.removals_are_text = (self.removed_nodes.is_empty() || self.removals_are_text)
+                && other.removals_are_text;
         }
         self.removed_nodes.append(&mut other.removed_nodes);
         self.removed_nodes.sort_unstable();
@@ -454,6 +460,7 @@ mod tests {
             rebuild_style_rules: false,
             removed_nodes: vec![left],
             removals_are_local: true,
+            removals_are_text: false,
             attribute_changes: Vec::new(),
             child_list_roots: Vec::new(),
             element_roots: Vec::new(),
@@ -466,6 +473,7 @@ mod tests {
                 rebuild_style_rules: false,
                 removed_nodes: vec![left, right],
                 removals_are_local: false,
+                removals_are_text: false,
                 attribute_changes: Vec::new(),
                 child_list_roots: Vec::new(),
                 element_roots: Vec::new(),

@@ -16,6 +16,8 @@ const MAX_RETAINED_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub(in crate::engine::page) struct State {
     pub versions: HashMap<NodeId, u64>,
     pub enabled: bool,
+    /// Drawings that can change with elements outside them.
+    references_others: HashSet<NodeId>,
     entries: HashMap<String, Entry>,
     intrinsic: HashMap<String, (u32, u32)>,
 }
@@ -42,8 +44,22 @@ impl State {
 
     pub fn retain(&mut self, ids: &HashSet<NodeId>, keys: &HashSet<String>) {
         self.versions.retain(|id, _| ids.contains(id));
+        self.references_others.retain(|id| ids.contains(id));
         self.entries.retain(|key, _| keys.contains(key));
         self.intrinsic.retain(|key, _| keys.contains(key));
+    }
+
+    /// Whether `node`'s last image stays right while nothing in or above it changes.
+    pub fn is_current_alone(&self, node: NodeId) -> bool {
+        self.versions.contains_key(&node) && !self.references_others.contains(&node)
+    }
+
+    pub fn note_references(&mut self, node: NodeId, references_others: bool) {
+        if references_others {
+            self.references_others.insert(node);
+        } else {
+            self.references_others.remove(&node);
+        }
     }
 
     pub fn forget(&mut self, key: &str) {

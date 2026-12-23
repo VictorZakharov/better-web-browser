@@ -103,3 +103,21 @@ fn a_bounded_refresh_redraws_only_drawings_the_change_can_reach() {
         "a removed drawing is dropped"
     );
 }
+
+#[test]
+fn a_drawing_that_names_other_elements_is_redrawn_with_them() {
+    let mut page = page(
+        "<svg id=defs width=2 height=2><rect id=shape width=2 height=2 fill=red /></svg>\
+         <svg id=user width=2 height=2><use href='#shape' /></svg>\
+         <svg id=alone width=2 height=2><rect width=2 height=2 fill=red /></svg>",
+    );
+    let (user, alone) = (by_id(&page, "user"), by_id(&page, "alone"));
+    let (used, kept) = (drawing(&page, user.id()), drawing(&page, alone.id()));
+    assert!(used.is_some() && kept.is_some());
+
+    let shape = by_id(&page, "shape");
+    shape.set_attr("fill", "blue");
+    refresh(&mut page, MutationKind::Attribute("fill"), shape.id());
+    assert_ne!(drawing(&page, user.id()), used);
+    assert_eq!(drawing(&page, alone.id()), kept);
+}

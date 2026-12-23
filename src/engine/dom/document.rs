@@ -168,6 +168,11 @@ impl Dom {
         self.identity.mutation_version.get()
     }
 
+    /// See `Node::document_resource_version`.
+    pub(crate) fn resource_version(&self) -> u64 {
+        self.document.document_resource_version()
+    }
+
     /// Resolves an identifier only while its node remains in this document tree.
     /// Detached nodes retain their identity but are deliberately absent until reinserted.
     pub fn find_node(&self, wanted: NodeId) -> Option<NodeRef> {

@@ -1,32 +1,22 @@
 //! Text replacement preserves DOM identity and budgets while carrying precise style evidence.
 use super::*;
 
-fn character_data(node: &NodeRef) -> bool {
-    matches!(
-        &node.data,
-        NodeData::Text(_)
-            | NodeData::Cdata(_)
-            | NodeData::Comment(_)
-            | NodeData::ProcessingInstruction { .. }
-    )
-}
-
 pub(super) fn set(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
     let contents = argument_string(args, 2)?;
     let node = state.node(argument_id(args, 1));
     let removed = node
         .as_ref()
-        .filter(|node| !character_data(node))
+        .filter(|node| !node.is_character_data())
         .map(|node| node.children.borrow().clone())
         .unwrap_or_default();
     let mut kind = node.as_ref().map_or(MutationKind::CharacterData, |node| {
-        if character_data(node) {
+        if node.is_character_data() {
             MutationKind::CharacterData
         } else if node.element().is_some()
             && node
                 .namespace_uri()
                 .is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml")
-            && removed.iter().all(character_data)
+            && removed.iter().all(|node| node.is_character_data())
         {
             // DOM replace-all still creates a new text node. Do not treat this as
             // CharacterData or reuse the removed node's computed style/identity.
@@ -45,7 +35,7 @@ pub(super) fn set(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> 
     ) {
         enforce_tree_budget(state)?;
     }
-    if !contents.is_empty() && node.as_ref().is_some_and(|node| !character_data(node)) {
+    if !contents.is_empty() && node.as_ref().is_some_and(|node| !node.is_character_data()) {
         state.ensure_node_capacity(1)?;
     }
     let changed = node.as_ref().is_some_and(|node| {

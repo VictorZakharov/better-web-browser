@@ -51,7 +51,7 @@ impl Node {
         {
             super::node::control_values::refresh_pattern_verdict(self);
         }
-        self.mark_mutated();
+        self.mark_content_mutated();
         true
     }
 
@@ -67,7 +67,7 @@ impl Node {
         if changed {
             self.checkable_attribute_changed(&name.to_ascii_lowercase());
             self.control_attribute_changed(&name.to_ascii_lowercase());
-            self.mark_mutated();
+            self.mark_content_mutated();
         }
         changed
     }
@@ -112,7 +112,7 @@ impl Node {
         Node::checkable_subtree_inserted(&child);
         Node::control_subtree_inserted(&child);
         Node::control_child_changed(parent);
-        parent.mark_children_mutated();
+        parent.mark_child_mutated(&child);
         Node::stylesheet_subtree_inserted(&child);
         true
     }
@@ -139,7 +139,7 @@ impl Node {
         | NodeData::ProcessingInstruction { contents: text, .. } = &node.data
         {
             *text.borrow_mut() = contents.to_string();
-            node.mark_mutated();
+            node.mark_content_mutated();
             return;
         }
         clear_children(node);
@@ -266,14 +266,14 @@ pub(super) fn append_node(parent: &NodeRef, child: NodeRef) {
     Node::checkable_subtree_inserted(&child);
     Node::control_subtree_inserted(&child);
     Node::control_child_changed(parent);
-    parent.mark_children_mutated();
+    parent.mark_child_mutated(&child);
     Node::stylesheet_subtree_inserted(&child);
 }
 
 pub(super) fn append_to_existing_text(node: &NodeRef, text: &str) -> bool {
     if let NodeData::Text(contents) = &node.data {
         contents.borrow_mut().push_str(text);
-        node.mark_mutated();
+        node.mark_content_mutated();
         if let Some(parent) = node.parent() {
             Node::control_child_changed(&parent);
         }
@@ -302,13 +302,14 @@ pub(super) fn remove_from_parent(target: &NodeRef) {
         target.parent.set(None);
         Node::stylesheet_subtree_removed(target);
         Node::control_child_changed(&parent);
-        parent.mark_children_mutated();
+        parent.mark_child_mutated(target);
     }
 }
 
 fn clear_children(node: &NodeRef) {
     let mut children = node.children.borrow_mut();
     let changed = !children.is_empty();
+    let only_text = children.iter().all(|child| child.is_character_data());
     let contained_focus = children.iter().any(|child| child.has_focus_within());
     for child in children.drain(..) {
         child.parent.set(None);
@@ -320,6 +321,6 @@ fn clear_children(node: &NodeRef) {
             Node::set_focus_within_ancestors(node, false);
         }
         Node::control_child_changed(node);
-        node.mark_children_mutated();
+        node.mark_children_mutated(only_text);
     }
 }

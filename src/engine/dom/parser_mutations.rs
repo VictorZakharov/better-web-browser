@@ -145,7 +145,7 @@ impl Dom {
         Node::checkable_subtree_inserted(&child);
         Node::control_subtree_inserted(&child);
         Node::control_child_changed(parent);
-        parent.mark_children_mutated();
+        parent.mark_child_mutated(&child);
         Node::stylesheet_subtree_inserted(&child);
         if parent.tag_name() == Some("head")
             && child.tag_name() == Some("meta")

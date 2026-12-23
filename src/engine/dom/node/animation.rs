@@ -20,7 +20,7 @@ impl Node {
         }
         *slot = next;
         drop(slot);
-        self.mark_mutated();
+        self.mark_presentation_mutated();
         true
     }
     pub(crate) fn animation_style(&self) -> Option<String> {
@@ -42,7 +42,7 @@ impl Node {
         }
         *slot = next;
         drop(slot);
-        self.mark_mutated();
+        self.mark_presentation_mutated();
         true
     }
 }

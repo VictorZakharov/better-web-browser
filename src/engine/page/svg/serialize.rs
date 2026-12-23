@@ -6,14 +6,15 @@ use crate::limits::{MAX_DOM_NODES, MAX_SVG_SOURCE_BYTES};
 
 #[cfg(test)]
 pub(super) fn source(node: &NodeRef, styles: Option<&StyleSet>) -> Result<String, String> {
-    source_with_index(node, styles, &mut IndexCache::default())
+    source_with_index(node, styles, &mut IndexCache::default()).map(|(source, _)| source)
 }
 
+/// The drawing's source, and whether it names elements that may lie outside `node`.
 pub(super) fn source_with_index(
     node: &NodeRef,
     styles: Option<&StyleSet>,
     cache: &mut IndexCache,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let references = References::collect_with_index(node, cache)?;
     let mut writer = Writer {
         output: String::new(),
@@ -21,7 +22,7 @@ pub(super) fn source_with_index(
         references: &references,
     };
     writer.node(node, true, styles, 0)?;
-    Ok(writer.output)
+    Ok((writer.output, references.any()))
 }
 
 struct Writer<'a> {

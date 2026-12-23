@@ -24,6 +24,7 @@ fn text_change(page: &mut Page, target: &NodeRef, text: &str) -> RenderInvalidat
         mutation_count: 1,
         removed_nodes,
         removals_are_local: true,
+        removals_are_text: false,
         attribute_changes: Vec::new(),
         ..Default::default()
     };
@@ -113,6 +114,7 @@ fn relational_text_dependencies_and_unknown_removals_fall_back_atomically() {
     for dirty in [
         RenderInvalidation {
             removals_are_local: false,
+            removals_are_text: false,
             attribute_changes: Vec::new(),
             ..valid.clone()
         },

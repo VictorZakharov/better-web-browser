@@ -62,6 +62,11 @@ impl References {
         Ok(result)
     }
 
+    /// Whether the drawing names any element by its ID.
+    pub fn any(&self) -> bool {
+        self.index.is_some()
+    }
+
     pub fn retain_id(&self, id: &str, node: NodeId) -> bool {
         self.index
             .as_ref()

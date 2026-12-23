@@ -131,7 +131,7 @@ impl Page {
     fn resource_state(&self) -> State {
         State {
             document: self.dom.document.id(),
-            version: self.dom.document.document_mutation_version(),
+            version: self.dom.resource_version(),
             source_url: self.source_url.clone(),
             base_url: self.base_url.clone(),
             environment: self.media_environment,

@@ -8,6 +8,7 @@ use crate::engine::css::StyleSet;
 use crate::engine::dom::{Node, NodeId, NodeRef};
 use crate::engine::font::WebFontFace;
 use crate::engine::invalidation::RenderInvalidation;
+use std::collections::HashSet;
 
 /// Beyond this many changed nodes one walk of the document is cheaper than one per node.
 const MAX_CHANGED_NODES: usize = 64;
@@ -31,7 +32,7 @@ impl ChangedNodes {
         // A removed drawing leaves nothing below the changed root to find it by.
         self.bounded = !invalidation.rebuild_style_rules
             && !invalidation.is_empty()
-            && invalidation.removed_nodes.is_empty()
+            && (invalidation.removed_nodes.is_empty() || invalidation.removals_are_text)
             && !self.nodes.contains(&document);
         self.deduplicate();
     }
@@ -73,13 +74,18 @@ impl Page {
     }
 }
 
-/// Whether any of `changed` is drawn by, or contains, an inline SVG image.
-pub(super) fn touches_inline_svg(changed: &[NodeRef]) -> bool {
-    let is_svg = |node: NodeRef| node.namespace_uri() == Some("http://www.w3.org/2000/svg");
-    changed.iter().any(|node| {
-        std::iter::successors(Some(node.clone()), |node| node.shadow_including_parent()).any(is_svg)
-            || Node::shadow_including_descendants(node).any(is_svg)
-    })
+/// The SVG elements above, among and below `changed`. An inline SVG image that is not one of them
+/// draws what it drew before, unless it draws elements outside itself.
+pub(super) fn touched_svg_elements(changed: &[NodeRef]) -> HashSet<NodeId> {
+    changed
+        .iter()
+        .flat_map(|node| {
+            std::iter::successors(Some(node.clone()), |node| node.shadow_including_parent())
+                .chain(Node::shadow_including_descendants(node))
+        })
+        .filter(|node| node.namespace_uri() == Some("http://www.w3.org/2000/svg"))
+        .map(|node| node.id())
+        .collect()
 }
 
 /// The changed nodes below which text can be rendered.

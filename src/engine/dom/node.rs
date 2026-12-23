@@ -17,6 +17,7 @@ mod document_base;
 mod focus;
 mod node_map;
 mod popover;
+mod resource_version;
 pub(crate) mod stylesheets;
 
 use crate::engine::AdoptedStyleSheet;
@@ -89,6 +90,8 @@ pub(super) struct NodeIdAllocator {
     next_local: Cell<u64>,
     allocated_nodes: Cell<usize>,
     pub(super) mutation_version: Cell<u64>,
+    /// See `Node::document_resource_version`.
+    resource_version: Cell<u64>,
     pub(super) parser_observers: Cell<usize>,
     pub(super) parser_old_text_observers: Cell<usize>,
     pub(super) custom_element_names: RefCell<std::collections::HashSet<String>>,
@@ -111,6 +114,7 @@ impl NodeIdAllocator {
             next_local: Cell::new(1),
             allocated_nodes: Cell::new(0),
             mutation_version: Cell::new(0),
+            resource_version: Cell::new(0),
             parser_observers: Cell::new(0),
             parser_old_text_observers: Cell::new(0),
             custom_element_names: Default::default(),
@@ -304,17 +308,17 @@ impl Node {
         self.child_list_version.get()
     }
 
-    pub(super) fn mark_children_mutated(&self) {
+    fn bump_child_list_version(&self) {
         self.child_list_version.set(
             self.child_list_version
                 .get()
                 .checked_add(1)
                 .expect("DOM child-list version space exhausted"),
         );
-        self.mark_mutated();
     }
 
-    pub(super) fn mark_mutated(&self) {
+    /// Bumps the versions of the document, this node and its ancestors.
+    fn bump_versions(&self, names_resources: bool) {
         let mut ancestors = Vec::new();
         let mut root_identity = Rc::clone(&self.identity);
         let mut ancestor = self.shadow_including_parent();
@@ -324,6 +328,9 @@ impl Node {
             ancestors.push(node);
         }
         let version = root_identity.bump_mutation_version();
+        if names_resources {
+            root_identity.resource_version.set(version);
+        }
         self.subtree_mutation_version.set(version);
         self.own_mutation_version.set(version);
         for node in ancestors {

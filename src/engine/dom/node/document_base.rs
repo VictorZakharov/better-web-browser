@@ -30,7 +30,7 @@ impl Node {
         if !BASE_ELEMENT_CREATED.get() {
             return None;
         }
-        let version = document.document_mutation_version();
+        let version = document.document_resource_version();
         let mut cached = document.identity.base_href.borrow_mut();
         if let Some(base) = cached
             .as_ref()

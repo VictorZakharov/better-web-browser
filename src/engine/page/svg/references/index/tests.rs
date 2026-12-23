@@ -17,7 +17,9 @@ fn batch_serialization_is_identical_and_first_duplicate_id_is_not_replaced() {
     for svg in page.dom.elements_named("svg") {
         assert_eq!(
             serialize::source(&svg, None).unwrap(),
-            serialize::source_with_index(&svg, None, &mut cache).unwrap()
+            serialize::source_with_index(&svg, None, &mut cache)
+                .unwrap()
+                .0
         );
     }
     assert_eq!(cache.builds, 1);
@@ -35,14 +37,20 @@ fn batch_serialization_is_identical_and_first_duplicate_id_is_not_replaced() {
 fn new_batches_observe_definition_mutation_removal_and_new_first_matches() {
     let page = page();
     let svg = page.dom.elements_named("svg").last().unwrap();
-    let before = serialize::source_with_index(&svg, None, &mut IndexCache::default()).unwrap();
+    let before = serialize::source_with_index(&svg, None, &mut IndexCache::default())
+        .unwrap()
+        .0;
     let first = page.dom.elements_named("rect").next().unwrap();
     first.set_attr("fill", "green");
-    let after = serialize::source_with_index(&svg, None, &mut IndexCache::default()).unwrap();
+    let after = serialize::source_with_index(&svg, None, &mut IndexCache::default())
+        .unwrap()
+        .0;
     assert_ne!(before, after);
     assert!(after.contains("fill=\"green\""));
     first.remove_attr("id");
-    let after = serialize::source_with_index(&svg, None, &mut IndexCache::default()).unwrap();
+    let after = serialize::source_with_index(&svg, None, &mut IndexCache::default())
+        .unwrap()
+        .0;
     assert!(after.contains("fill=\"blue\""));
     assert!(!after.contains("fill=\"green\""));
 }
@@ -69,7 +77,9 @@ fn independent_shadow_trees_do_not_share_definition_names() {
     assert_eq!(cache.builds, 2);
     assert_eq!(
         serialize::source(&shadow_svg, None).unwrap(),
-        serialize::source_with_index(&shadow_svg, None, &mut cache).unwrap()
+        serialize::source_with_index(&shadow_svg, None, &mut cache)
+            .unwrap()
+            .0
     );
 }
 
@@ -86,7 +96,9 @@ fn optional_metadata_exhaustion_keeps_valid_dependency_resolution() {
         let expected = serialize::source(&svg, None).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                serialize::source_with_index(&svg, None, &mut cache).unwrap(),
+                serialize::source_with_index(&svg, None, &mut cache)
+                    .unwrap()
+                    .0,
                 expected
             );
         }
@@ -104,7 +116,9 @@ fn reference_free_svg_does_not_build_an_unused_document_index() {
     );
     let svg = page.dom.elements_named("svg").next().unwrap();
     let mut cache = IndexCache::default();
-    serialize::source_with_index(&svg, None, &mut cache).unwrap();
+    serialize::source_with_index(&svg, None, &mut cache)
+        .unwrap()
+        .0;
     assert_eq!(cache.builds, 0);
 }
 
@@ -133,7 +147,9 @@ fn benchmark_repeated_svg_reference_resolution() {
                     .iter()
                     .map(|svg| {
                         if shared {
-                            serialize::source_with_index(svg, None, &mut cache).unwrap()
+                            serialize::source_with_index(svg, None, &mut cache)
+                                .unwrap()
+                                .0
                         } else {
                             serialize::source(svg, None).unwrap()
                         }

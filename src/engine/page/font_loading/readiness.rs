@@ -43,7 +43,7 @@ impl Page {
         read: impl FnOnce(&[crate::engine::font::WebFontFace]) -> R,
     ) -> R {
         let key = (
-            self.dom.mutation_version(),
+            self.dom.resource_version(),
             self.stylesheet_sources.len(),
             self.media_environment,
         );

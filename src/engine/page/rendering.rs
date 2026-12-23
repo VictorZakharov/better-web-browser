@@ -168,6 +168,7 @@ mod tests {
             roots: vec![root.id()],
             removed_nodes: vec![child.id()],
             removals_are_local: true,
+            removals_are_text: false,
             attribute_changes: Vec::new(),
             impact: MutationKind::ChildList.impact(),
             ..RenderInvalidation::default()

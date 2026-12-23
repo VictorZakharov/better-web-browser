@@ -121,9 +121,9 @@ impl Node {
     pub(crate) fn preferred_sheet_set(root: &NodeRef) -> String {
         let mut state = root.sheet_state().borrow_mut();
         if state.preferred.is_empty()
-            && state.scanned_version != Some(root.document_mutation_version())
+            && state.scanned_version != Some(root.document_resource_version())
         {
-            state.scanned_version = Some(root.document_mutation_version());
+            state.scanned_version = Some(root.document_resource_version());
             for node in Self::descendants(root) {
                 if !matches!(node.tag_name(), Some("style" | "link"))
                     || node.attr("disabled").is_some()

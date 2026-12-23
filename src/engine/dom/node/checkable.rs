@@ -39,7 +39,7 @@ impl Node {
             if state.indeterminate != value {
                 state.indeterminate = value;
                 element.input_state.set(state);
-                self.mark_mutated();
+                self.mark_presentation_mutated();
             }
         }
     }
@@ -52,7 +52,7 @@ impl Node {
             state.checked = value;
             element.input_state.set(state);
             if changed {
-                self.mark_mutated();
+                self.mark_presentation_mutated();
             }
             if value {
                 self.enforce_radio_group();

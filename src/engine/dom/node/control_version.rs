@@ -27,7 +27,7 @@ impl Node {
         let verdict_changed =
             self.tag_name() == Some("input") && control_values::refresh_pattern_verdict(self);
         if state_changed || verdict_changed {
-            self.mark_mutated();
+            self.mark_presentation_mutated();
         }
     }
 }
