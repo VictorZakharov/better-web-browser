@@ -3,6 +3,7 @@
 //! A style that used no viewport unit survives a window resize, and one that referred to no changed
 //! custom property survives a change of the root's variables. Both are common: interfaces set one
 //! scale on the root element, and few declarations use it.
+use crate::engine::css::Edges;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,6 +20,8 @@ pub(in crate::engine::css) struct StyleReads {
     /// Declares custom properties itself, or read more of them than were listed.
     any_variable: bool,
     variables: Vec<ReadVariables>,
+    /// Border widths before they were snapped to device pixels, which depend on the zoom.
+    pub(super) unsnapped_borders: Option<Edges>,
 }
 
 impl StyleReads {
@@ -44,6 +47,26 @@ pub(in crate::engine::css) fn record<R>(cascade: impl FnOnce() -> R) -> (R, Styl
     (result, reads)
 }
 
+/// Runs one cascade, inside another recording or not, and says whether it read the viewport.
+pub(in crate::engine::css) fn reads_viewport<R>(cascade: impl FnOnce() -> R) -> (R, bool) {
+    if READS.with_borrow(Option::is_none) {
+        let (result, reads) = record(cascade);
+        return (result, reads.viewport);
+    }
+    let before = READS.with_borrow_mut(|reads| {
+        reads
+            .as_mut()
+            .is_some_and(|reads| std::mem::take(&mut reads.viewport))
+    });
+    let result = cascade();
+    let mut viewport = false;
+    note(|reads| {
+        viewport = reads.viewport;
+        reads.viewport |= before;
+    });
+    (result, viewport)
+}
+
 fn note(update: impl FnOnce(&mut StyleReads)) {
     READS.with_borrow_mut(|reads| {
         if let Some(reads) = reads {
@@ -58,6 +81,10 @@ pub(in crate::engine::css) fn note_viewport() {
 
 pub(in crate::engine::css) fn note_parent() {
     note(|reads| reads.parent = true);
+}
+
+pub(in crate::engine::css) fn note_borders(widths: &Edges) {
+    note(|reads| reads.unsnapped_borders = Some(widths.clone()));
 }
 
 pub(in crate::engine::css) fn note_variables(read: Option<&ReadVariables>) {

@@ -276,8 +276,20 @@ impl Page {
             }
             None => invalidation,
         };
-        self.changed_nodes
-            .record(invalidation, self.dom.document.id());
+        let resized = self
+            .cached_styles
+            .as_ref()
+            .is_some_and(|(width, height, _)| {
+                (*width - viewport_width).abs() >= 0.5 || (*height - viewport_height).abs() >= 0.5
+            });
+        let document = self.dom.document.id();
+        if resized {
+            // Images and media also choose their sources by the size.
+            self.changed_nodes
+                .record(&RenderInvalidation::full(document), document);
+        } else {
+            self.changed_nodes.record(invalidation, document);
+        }
         let mut invalidation_roots = self.dom.find_nodes_in_order(&invalidation.roots);
         if invalidation_roots.is_empty() && invalidation.attribute_changes.is_empty() {
             invalidation_roots.push(self.dom.document.clone());

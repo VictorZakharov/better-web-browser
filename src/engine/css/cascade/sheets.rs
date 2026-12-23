@@ -74,6 +74,15 @@ impl CompiledRules {
                     && self.media_answers.hold_in(environment))
         })
     }
+
+    /// Whether `environment` is another viewport size and nothing else, which can only change
+    /// the rules that apply, not what one of them declares.
+    fn differs_in_size(&self, environment: MediaEnvironment) -> bool {
+        self.environment.is_some_and(|own| {
+            own.with_viewport(environment.viewport_width, environment.viewport_height)
+                == environment
+        })
+    }
 }
 
 impl StyleSet {

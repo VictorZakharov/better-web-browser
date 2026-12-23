@@ -198,3 +198,21 @@ fn data_and_aria_attribute_writes_restyle_what_their_selectors_reach() {
         assert!(stats.recomputed_styles < 10, "{stats:?}");
     }
 }
+
+#[test]
+fn a_root_style_change_reaches_the_document_by_inheritance_alone() {
+    let paragraphs = "<p>x<b>y</b></p>".repeat(20);
+    let stats = run_with_geometry(&format!(
+        "<style>p{{width:200px}} b{{display:block;width:var(--wide,10px);height:1rem}}</style>
+        {paragraphs}<b id=target>x</b><script>
+        const target=document.getElementById('target'), root=document.documentElement;
+        const size=()=>{{const r=target.getBoundingClientRect(); return r.width+'x'+r.height}};
+        const sizes=[size()];
+        root.style.setProperty('--wide','30px'); sizes.push(size());
+        root.style.fontSize='20px'; sizes.push(size());
+        root.style.setProperty('--unused','1'); sizes.push(size());
+        root.style.cssText=''; sizes.push(size());
+        if(sizes.join(',') !== '10x16,30x16,30x20,30x20,10x16') throw new Error(sizes.join(','));</script>"
+    ));
+    assert!(stats.iter().skip(1).all(|stats| !stats.full_rebuild));
+}

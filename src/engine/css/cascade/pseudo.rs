@@ -193,6 +193,20 @@ impl StyleSet {
         origin_style: &ComputedStyle,
         matching: &[&Rule],
     ) -> ComputedStyle {
+        let (mut style, uses_viewport) = style_reads::reads_viewport(|| {
+            self.compute_pseudo_style_reading(origin, pseudo, origin_style, matching)
+        });
+        style.uses_viewport = uses_viewport;
+        style
+    }
+
+    fn compute_pseudo_style_reading(
+        &self,
+        origin: &NodeRef,
+        pseudo: PseudoElement,
+        origin_style: &ComputedStyle,
+        matching: &[&Rule],
+    ) -> ComputedStyle {
         // Tree-abiding pseudo-elements inherit from their originating element and otherwise use
         // initial values. They do not receive element UA defaults, presentational hints, or the
         // originating element's inline style.

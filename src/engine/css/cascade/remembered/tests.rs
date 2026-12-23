@@ -248,7 +248,7 @@ fn a_new_stylesheet_keeps_the_styles_it_does_not_match() {
 }
 
 #[test]
-fn a_zoomed_parent_restyles_only_elements_with_borders() {
+fn a_zoomed_parent_snaps_borders_again_and_keeps_the_rest() {
     let dom = dom::parse(
         "<style>i {border:3px solid} u {zoom:2} button {font:inherit; color:inherit}</style><main><p>1</p><i>2<b>3</b></i><u>4<s>5</s></u><button>6</button></main>",
     );
@@ -256,11 +256,96 @@ fn a_zoomed_parent_restyles_only_elements_with_borders() {
     let main = dom.elements_named("main").next().unwrap();
     for style in ["zoom:1.1", "zoom:.89;width:1px", ""] {
         main.set_attr("style", style);
-        // The button's own border also depends on it.
-        assert_eq!(refresh(&dom, &mut styles, &main), 4, "{style}");
+        assert_eq!(refresh(&dom, &mut styles, &main), 6, "{style}");
         assert_matches_a_new_cascade(&dom, &styles, 800.0, 600.0);
     }
     // `font: inherit` only names what is inherited anyway.
     main.set_attr("style", "height:9px");
     assert_eq!(refresh(&dom, &mut styles, &main), 6);
+}
+
+/// A resize that names no other change, as the renderer reports one.
+fn resize_alone(dom: &Dom, styles: &mut StyleSet, width: f32, height: f32) -> StyleRefreshStats {
+    styles.refresh_rules_after_invalidation(
+        dom,
+        "",
+        &[],
+        MediaEnvironment::new(width, height, 1.0, false),
+        &crate::engine::invalidation::RenderInvalidation {
+            rebuild_style_rules: true,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn a_resize_alone_visits_only_what_used_the_viewport() {
+    let (dom, mut styles) = interface();
+    // `.tall`, `.via` with its children, and `.plain` for its generated box. The sizes below
+    // 500px also reach `.plain` through the query.
+    for (width, height) in [
+        (1000.0, 600.0),
+        (1000.0, 900.0),
+        (500.0, 700.0),
+        (800.0, 600.0),
+    ] {
+        let stats = resize_alone(&dom, &mut styles, width, height);
+        assert!(stats.recomputed_styles <= 8, "{width}: {stats:?}");
+        assert!(stats.layout_changed && stats.non_deferable_paint_changes);
+        assert_matches_a_new_cascade(&dom, &styles, width, height);
+    }
+}
+
+#[test]
+fn a_resize_alone_reaches_everything_below_a_root_font_size() {
+    let dom = dom::parse(
+        "<style>html {font-size:2vw} p {margin:1rem} b {width:3px}</style><main><p>1<b>2</b></p></main>",
+    );
+    let mut styles = StyleSet::from_sources_for_viewport(&dom, "", &[], 800.0, 600.0);
+    for width in [1000.0, 640.0] {
+        resize_alone(&dom, &mut styles, width, 600.0);
+        assert_matches_a_new_cascade(&dom, &styles, width, 600.0);
+    }
+}
+
+#[test]
+fn an_inherited_change_does_not_hide_an_own_change_below_it() {
+    let (dom, mut styles) = interface();
+    let root = dom.elements_named("html").next().unwrap();
+    let below = Node::descendants(&dom.document)
+        .find(|node| node.attr("class").as_deref() == Some("nested"))
+        .unwrap();
+    let steps = [
+        ("--ui:2", "ink"),
+        ("--ui:3;zoom:2", "tall"),
+        ("--ink:red", "nested"),
+    ];
+    for (style, class) in steps {
+        root.set_attr("style", style);
+        below.set_attr("class", class);
+        styles.refresh_subtrees_after_invalidation(
+            &dom.document,
+            &[],
+            &[root.clone(), below.clone()],
+            &[],
+            crate::engine::invalidation::MutationKind::Attribute("class").impact(),
+        );
+        assert_matches_a_new_cascade(&dom, &styles, 800.0, 600.0);
+    }
+}
+
+#[test]
+fn texts_keep_their_style_until_their_parent_changes() {
+    let (dom, mut styles, root) = page("<p>1</p><p>2</p>");
+    let texts = dom
+        .elements_named("p")
+        .map(|node| node.children.borrow()[0].clone())
+        .collect::<Vec<_>>();
+    let before = Arc::clone(&styles.styles[&texts[0].id()]);
+    assert!(Arc::ptr_eq(&before, &styles.styles[&texts[1].id()]));
+    refresh(&dom, &mut styles, &root);
+    assert!(Arc::ptr_eq(&before, &styles.styles[&texts[0].id()]));
+    root.set_attr("class", "loud on");
+    refresh(&dom, &mut styles, &root);
+    assert_matches_a_new_cascade(&dom, &styles, 800.0, 800.0);
 }

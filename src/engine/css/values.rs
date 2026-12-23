@@ -303,6 +303,8 @@ pub struct ComputedStyle {
     /// Computed, non-inherited CSS zoom. Layout applies ancestor products separately.
     pub zoom: f32,
     pub(crate) effective_zoom: f32,
+    /// Whether computing it read the viewport, so that a new size computes it again.
+    pub(crate) uses_viewport: bool,
     pub(crate) clip_path: clip_path::ClipPath,
     /// `isolation: isolate` establishes a stacking context without any other effect.
     pub(crate) isolated: bool,

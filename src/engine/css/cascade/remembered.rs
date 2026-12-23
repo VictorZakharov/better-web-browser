@@ -46,6 +46,9 @@ pub(super) struct RememberedStyles {
     elements: NodeMap<(NodeId, Option<PseudoElement>), Remembered>,
     /// Whether two parent styles leave their children the same, by their addresses.
     parents: NodeMap<(usize, usize), (StylePair, bool)>,
+    /// The style of every text below a parent style, by its address.
+    texts: NodeMap<usize, StylePair>,
+    texts_kept: usize,
     #[cfg(test)]
     pub(super) reused: usize,
 }
@@ -71,6 +74,12 @@ impl RememberedStyles {
     /// Lets go of the styles that were only kept for comparing parents.
     pub(super) fn finish_traversal(&mut self) {
         self.parents.clear();
+        // An entry whose parent style is used nowhere else is not found again.
+        if self.texts.len() > 2 * self.texts_kept + 256 {
+            self.texts
+                .retain(|_, (parent, _)| Arc::strong_count(parent) > 1);
+            self.texts_kept = self.texts.len();
+        }
     }
 
     /// Whether children inherit the same from both, apart from custom properties and zoom.
@@ -114,6 +123,63 @@ impl StyleSet {
         self.remembered_style(node, None, parent, &matching, || {
             self.cascade_matching(node, Some(&**parent), &matching)
         })
+    }
+
+    /// The style of a text whose style comes from `parent` alone.
+    pub(super) fn text_style(
+        &self,
+        node: &NodeRef,
+        parent: &Arc<ComputedStyle>,
+    ) -> Arc<ComputedStyle> {
+        let mut remembered = self.remembered.borrow_mut();
+        self.sync_remembered_inputs(&mut remembered);
+        let key = Arc::as_ptr(parent) as usize;
+        if let Some((_, style)) = remembered.texts.get(&key) {
+            #[cfg(debug_assertions)]
+            assert_eq!(**style, self.cascade_style(node, Some(parent)));
+            return Arc::clone(style);
+        }
+        let style = Arc::new(self.cascade_style(node, Some(parent)));
+        if !style.uses_viewport {
+            let pair = (Arc::clone(parent), Arc::clone(&style));
+            remembered.texts.insert(key, pair);
+        }
+        style
+    }
+
+    /// The style of an element that is restyled only because its parent's style changed: the
+    /// remembered one, if it has the inheritance to match. The same rules still match it.
+    pub(super) fn inheriting_style(
+        &self,
+        node: &NodeRef,
+        parent: &Arc<ComputedStyle>,
+    ) -> Option<Arc<ComputedStyle>> {
+        if !self.is_rememberable(node) {
+            return None;
+        }
+        let current = self.styles.get(&node_id(node))?;
+        let mut remembered = self.remembered.borrow_mut();
+        self.sync_remembered_inputs(&mut remembered);
+        let key = (node.id(), None);
+        let mut entry = remembered.elements.remove(&key)?;
+        // A style taken over from a sibling since then may come from other rules.
+        let usable = Arc::ptr_eq(&entry.style, current)
+            && entry.version == node.own_mutation_version()
+            && (!entry.reads.viewport
+                || entry.viewport == (self.viewport_width, self.viewport_height))
+            && self.adopt_parent(&mut remembered, &mut entry, parent);
+        let style = usable.then(|| Arc::clone(&entry.style));
+        #[cfg(debug_assertions)]
+        if let Some(style) = &style {
+            assert_eq!(
+                **style,
+                self.cascade_style(node, Some(parent)),
+                "inheriting style differs from a full cascade for {:?}",
+                node.tag_name()
+            );
+        }
+        remembered.elements.insert(key, entry);
+        style
     }
 
     /// The style of `node` or its `pseudo`: an earlier one if `cascade` would only repeat it.
@@ -193,11 +259,8 @@ impl StyleSet {
         if Arc::ptr_eq(&entry.parent, parent) {
             return true;
         }
-        // Zoom only decides which device pixel borders end on.
-        let zoom_matters = entry.style.border_width != Edges::ZERO;
         if !entry.reads.hold_for(&parent.custom_properties)
             || entry.reads.parent
-            || (zoom_matters && entry.parent.effective_zoom != parent.effective_zoom)
             || !remembered.leave_the_same(&entry.parent, parent)
         {
             return false;
@@ -209,7 +272,14 @@ impl StyleSet {
         {
             let mut style = ComputedStyle::clone(&entry.style);
             style.custom_properties = Arc::clone(&parent.custom_properties);
-            style.effective_zoom = zoom;
+            if style.effective_zoom != zoom {
+                style.effective_zoom = zoom;
+                // Zoom only decides which device pixel borders end on.
+                if let Some(widths) = &entry.reads.unsnapped_borders {
+                    style.border_width = widths.clone();
+                    style.snap_border_widths(self.resolution_dppx * zoom);
+                }
+            }
             let style = Arc::new(style);
             // Its children's parents then need no comparison.
             remembered.compared(&entry.style, &style, || true);
@@ -226,6 +296,7 @@ impl StyleSet {
         });
         if !current {
             remembered.elements.clear();
+            remembered.texts.clear();
             remembered.inputs = Some(Inputs {
                 document_base_url: self.document_base_url.clone(),
                 resolution_dppx: self.resolution_dppx,

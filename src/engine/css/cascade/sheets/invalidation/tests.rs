@@ -83,7 +83,7 @@ fn unchanged_rules_still_prune_newly_unassigned_and_removed_nodes() {
 }
 
 #[test]
-fn viewport_and_inline_url_base_changes_cannot_take_the_scoped_path() {
+fn a_viewport_change_reaches_its_users_and_an_inline_url_base_change_everything() {
     let dom = dom::parse(
         "<section>x</section><p style='background-image:url(image.png);width:10vw'>elsewhere</p>",
     );
@@ -92,7 +92,11 @@ fn viewport_and_inline_url_base_changes_cannot_take_the_scoped_path() {
     let mut changed = environment();
     changed.viewport_width = 1000.0;
     let stats = styles.refresh_rules_after_invalidation(&dom, "", &[], changed, &dirty(&root));
-    assert!(stats.full_rebuild && stats.layout_changed);
+    assert!(!stats.full_rebuild && stats.layout_changed);
+    assert_eq!(
+        styles.styles,
+        StyleSet::from_sources_for_viewport(&dom, "", &[], 1000.0, changed.viewport_height).styles
+    );
     let stats = styles.refresh_rules_after_invalidation(
         &dom,
         "https://example.test/new/",

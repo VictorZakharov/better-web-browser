@@ -52,6 +52,7 @@ impl StyleSet {
         // Ancestors first; at equal depth a subtree root goes before an element root.
         roots.sort_by_key(|(ancestors, element, _)| (ancestors.len(), *element));
         let subtree_ids = subtrees.iter().map(node_id).collect::<HashSet<_>>();
+        let ids = roots.iter().map(|(_, _, node)| node_id(node)).collect();
         // Subtrees recomputed whole, and elements a cutoff walk already reached.
         let mut covered = HashSet::new();
         let mut reached = HashSet::new();
@@ -69,6 +70,7 @@ impl StyleSet {
             }
             if element {
                 let walk = CutoffWalk {
+                    roots: &ids,
                     subtree_roots: &subtree_ids,
                     covered: &mut covered,
                     reached: &mut reached,
@@ -99,6 +101,7 @@ impl StyleSet {
         stats.element_style_time += started.elapsed();
         if self.styles.get(&id) != Some(&style) {
             let CutoffWalk {
+                roots,
                 subtree_roots,
                 covered,
                 reached,
@@ -115,9 +118,13 @@ impl StyleSet {
                 }
                 if inside_whole || subtree_roots.contains(&id) {
                     whole.insert(id);
-                    return true;
+                    return Descend::Whole;
                 }
-                changed
+                if changed {
+                    Descend::Inheriting { roots }
+                } else {
+                    Descend::Stop
+                }
             });
             return;
         }
@@ -139,6 +146,8 @@ impl StyleSet {
 
 /// What a cutoff walk shares with the rest of a `refresh_roots` pass.
 struct CutoffWalk<'a> {
+    /// Every root of the pass: their own inputs changed.
+    roots: &'a HashSet<NodeId>,
     subtree_roots: &'a HashSet<NodeId>,
     covered: &'a mut HashSet<NodeId>,
     reached: &'a mut HashSet<NodeId>,
