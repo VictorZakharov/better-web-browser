@@ -149,7 +149,7 @@ fn webgl_float_upload_rejects_wrong_views_and_enforces_expanded_storage_budget()
         error(gl.INVALID_OPERATION,'wrong typed view');
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.FLOAT,new Float32Array(3));
         error(gl.INVALID_OPERATION,'undersized view');
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,2048,2048,0,gl.RGBA,gl.FLOAT,null);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,4096,4096,0,gl.RGBA,gl.FLOAT,null);
         error(gl.OUT_OF_MEMORY,'expanded storage exceeds remaining context budget');
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.FLOAT,new Float32Array([1,0,0,1]));
         error(0,'bounded upload still works after rejection');

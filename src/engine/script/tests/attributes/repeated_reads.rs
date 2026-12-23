@@ -1,17 +1,6 @@
 //! Script keeps attribute texts until the document changes; no change may go unseen.
 use super::*;
 
-fn input(dom: &crate::engine::dom::Dom, code: &str) -> ScriptInput {
-    ScriptInput {
-        source_url: "https://example.com/#inline".into(),
-        code: code.into(),
-        node: dom.elements_named("script").next().unwrap(),
-        kind: ScriptKind::Classic,
-        fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Classic),
-        finish_lifecycle: false,
-    }
-}
-
 #[test]
 fn repeated_attribute_reads_see_every_kind_of_change() {
     let dom = crate::engine::dom::parse_with_scripting(
@@ -19,9 +8,9 @@ fn repeated_attribute_reads_see_every_kind_of_change() {
         true,
     );
     let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
-    let outcome = runtime.execute_initial(&[input(
-        &dom,
-        r#"
+    let outcome = runtime.execute_initial(&[ScriptInput {
+        source_url: "https://example.com/#inline".into(),
+        code: r#"
         globalThis.p=document.getElementById('a');
         const said=[];
         globalThis.read=()=>[p.getAttribute('class'),p.classList.contains('two'),p.hasAttribute('title'),
@@ -44,8 +33,14 @@ fn repeated_attribute_reads_see_every_kind_of_change() {
         other.outerHTML;const host=document.createElement('div');host.innerHTML='<b class=y></b>';
         said.push(host.firstChild.getAttribute('class'));
         document.body.dataset.result=said.join('\n');
-        "#,
-    )]);
+        setTimeout(()=>document.body.dataset.result=read().split('|')[0]+p.attributes.class.value,60000);
+        "#
+        .into(),
+        node: dom.elements_named("script").next().unwrap(),
+        kind: ScriptKind::Classic,
+        fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Classic),
+        finish_lifecycle: false,
+    }]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     let body = dom.elements_named("body").next().unwrap();
     let expected = [
@@ -74,10 +69,7 @@ fn repeated_attribute_reads_see_every_kind_of_change() {
         .next()
         .unwrap()
         .set_attr("class", "native");
-    let outcome = runtime.execute_initial(&[input(
-        &dom,
-        "document.body.dataset.result=read().split('|')[0]+p.attributes.class.value",
-    )]);
+    let outcome = runtime.advance_time(std::time::Duration::from_secs(61), 8);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert_eq!(body.attr("data-result").as_deref(), Some("nativenative"));
 }
