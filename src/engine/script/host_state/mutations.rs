@@ -26,7 +26,9 @@ impl HostState {
         }
         self.invalidate_style_rules_for_mutation(target, kind);
         if requires_render {
-            self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
+            if !self.keeps_every_style(target, kind) {
+                self.css_animation_revision = self.css_animation_revision.wrapping_add(1);
+            }
             if let Some(target) = target
                 && kind == MutationKind::Attribute("style")
                 && self.inline_style_uses_target_scope()

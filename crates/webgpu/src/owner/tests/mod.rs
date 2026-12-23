@@ -81,7 +81,7 @@ impl Gpu {
     }
 
     fn send_with(&mut self, message: Value, bytes: Vec<u8>) {
-        self.host.post(&message.to_string(), bytes);
+        self.host.post(message.to_string(), bytes);
     }
 
     fn wait(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> (Value, Option<Vec<u8>>) {

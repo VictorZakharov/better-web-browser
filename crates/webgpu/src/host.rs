@@ -13,6 +13,13 @@ use std::time::Duration;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 /// Owner threads are native resources; a page can create any number of realms.
 const MAX_OWNERS: usize = 24;
+/// Operations kept until the owner is woken once for all of them.
+const MAX_WAITING: usize = 16;
+const MAX_WAITING_BYTES: usize = 256 * 1024;
+const MAX_WAITING_TEXT: usize = 16 * 1024;
+/// The bindings write the operation first.
+const PRESENT: &str = r#"{"op":"presentCanvas""#;
+const SUBMIT: &str = r#"{"op":"submit""#;
 const STACK_BYTES: usize = 8 * 1024 * 1024;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -79,6 +86,8 @@ pub struct WebGpu {
     link: Option<Link>,
     events: Events,
     frames: Frames,
+    waiting: Vec<(String, Vec<u8>)>,
+    waiting_bytes: usize,
     /// Native bytes the garbage collector already knows about.
     reported: i64,
 }
@@ -106,40 +115,64 @@ impl WebGpu {
     }
 
     /// Queue one operation. `bytes` belongs to operations that document it.
-    pub fn post(&mut self, json: &str, bytes: Vec<u8>) {
-        let message: Message = match serde_json::from_str(json) {
-            Ok(message) => message,
-            Err(error) => {
-                self.events
-                    .protocol(&format!("rejected WebGPU message: {error}"));
-                return;
+    ///
+    /// Most operations wait for a few more: waking the owner for each one cost
+    /// the page more than the operation. Every reader of the owner's results
+    /// sends what waits, and the bindings poll for events after each operation.
+    pub fn post(&mut self, json: String, bytes: Vec<u8>) {
+        if self.link.is_none() && !self.start_for(&json) {
+            return;
+        }
+        if json.starts_with(PRESENT)
+            && let Ok(Message::PresentCanvas { canvas }) = serde_json::from_str(&json)
+        {
+            self.frames.queue(canvas);
+        }
+        let urgent = json.starts_with(PRESENT)
+            || json.starts_with(SUBMIT)
+            || json.contains("\"request\":")
+            || json.len() > MAX_WAITING_TEXT;
+        self.waiting_bytes += bytes.len();
+        self.waiting.push((json, bytes));
+        if urgent || self.waiting.len() >= MAX_WAITING || self.waiting_bytes > MAX_WAITING_BYTES {
+            self.flush();
+        }
+    }
+
+    /// Hands every waiting operation to the owner.
+    pub fn flush(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.waiting);
+        let bytes = std::mem::take(&mut self.waiting_bytes);
+        if let Some(link) = &self.link {
+            link.backlog.add(bytes);
+            if link.sender.send(Work::Batch(batch)).is_err() {
+                link.backlog.close();
             }
-        };
-        if self.link.is_none() {
-            if let Message::RequestAdapter { request, .. } = &message {
-                let request = *request;
-                match self.start() {
-                    Ok(link) => self.link = Some(link),
-                    Err(_) => {
-                        // Web content observes the same result as missing hardware.
-                        self.events.resolve(request, serde_json::Value::Null);
-                        return;
-                    }
+        }
+    }
+
+    /// Starts the owner for a first adapter request; nothing else can come first.
+    fn start_for(&mut self, json: &str) -> bool {
+        match serde_json::from_str(json) {
+            Ok(Message::RequestAdapter { request, .. }) => match self.start() {
+                Ok(link) => {
+                    self.link = Some(link);
+                    return true;
                 }
-            } else {
-                self.events
-                    .protocol("WebGPU message preceded its adapter request");
-                return;
-            }
+                // Web content observes the same result as missing hardware.
+                Err(_) => self.events.resolve(request, serde_json::Value::Null),
+            },
+            Ok(_) => self
+                .events
+                .protocol("WebGPU message preceded its adapter request"),
+            Err(error) => self
+                .events
+                .protocol(&format!("rejected WebGPU message: {error}")),
         }
-        if let Message::PresentCanvas { canvas } = &message {
-            self.frames.queue(*canvas);
-        }
-        let link = self.link.as_ref().unwrap();
-        link.backlog.add(bytes.len());
-        if link.sender.send(Work::Message(message, bytes)).is_err() {
-            link.backlog.close();
-        }
+        false
     }
 
     fn start(&self) -> Result<Link, String> {
@@ -163,11 +196,13 @@ impl WebGpu {
     }
 
     /// Completed promises, errors and lifecycle events, in owner order.
-    pub fn drain(&self) -> Vec<Event> {
+    pub fn drain(&mut self) -> Vec<Event> {
+        self.flush();
         self.events.drain()
     }
 
-    pub fn has_events(&self) -> bool {
+    pub fn has_events(&mut self) -> bool {
+        self.flush();
         !self.events.is_empty()
     }
 
@@ -177,7 +212,8 @@ impl WebGpu {
 
     /// Copy the newest canvas pixels as straight-alpha RGBA8. This waits for the
     /// GPU, so only explicit reads and software presentation use it.
-    pub fn snapshot(&self, canvas: u64) -> Option<Snapshot> {
+    pub fn snapshot(&mut self, canvas: u64) -> Option<Snapshot> {
+        self.flush();
         let link = self.link.as_ref()?;
         let (reply, result) = channel();
         link.sender
@@ -207,6 +243,8 @@ impl WebGpu {
     /// End every device of this realm. Pending promises stay unresolved, as for
     /// any destroyed document or terminated worker.
     pub fn clear(&mut self) {
+        self.waiting.clear();
+        self.waiting_bytes = 0;
         if let Some(link) = self.link.take() {
             let _ = link.sender.send(Work::Stop);
         }
@@ -246,9 +284,46 @@ mod tests {
     #[test]
     fn messages_before_an_adapter_request_start_no_thread() {
         let mut gpu = WebGpu::default();
-        gpu.post(r#"{"op":"destroy","id":1}"#, Vec::new());
-        gpu.post("not json", Vec::new());
+        gpu.post(r#"{"op":"destroy","id":1}"#.into(), Vec::new());
+        gpu.post("not json".into(), Vec::new());
         assert!(!gpu.active());
         assert_eq!(gpu.drain().len(), 2);
+    }
+
+    #[test]
+    fn operations_wait_for_a_reader_a_submission_or_a_full_batch() {
+        let mut gpu = WebGpu::default();
+        let (sender, receiver) = channel();
+        gpu.link = Some(Link {
+            sender,
+            backlog: Arc::default(),
+        });
+        let mut sizes = |gpu: &mut WebGpu, act: &dyn Fn(&mut WebGpu)| {
+            act(gpu);
+            receiver
+                .try_iter()
+                .map(|work| match work {
+                    Work::Batch(batch) => batch.len(),
+                    _ => panic!("unexpected work"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let post = |gpu: &mut WebGpu, json: &str| gpu.post(json.into(), Vec::new());
+        let destroy = r#"{"op":"destroy","id":1}"#;
+        assert_eq!(sizes(&mut gpu, &|gpu| post(gpu, destroy)), [0; 0]);
+        assert_eq!(sizes(&mut gpu, &|gpu| drop(gpu.drain())), [1]);
+        let submit = r#"{"op":"submit","device":1,"buffers":[]}"#;
+        assert_eq!(
+            sizes(&mut gpu, &|gpu| {
+                post(gpu, destroy);
+                post(gpu, submit);
+            }),
+            [2]
+        );
+        assert_eq!(
+            sizes(&mut gpu, &|gpu| (0..MAX_WAITING)
+                .for_each(|_| post(gpu, destroy))),
+            [MAX_WAITING]
+        );
     }
 }

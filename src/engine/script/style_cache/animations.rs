@@ -365,6 +365,30 @@ mod tests {
     }
 
     #[test]
+    fn text_advances_the_discovery_revision_only_for_rules_that_read_it() {
+        for (rule, reads_text) in [("p{color:red}", false), ("p:empty{color:red}", true)] {
+            let dom = crate::engine::dom::parse(&format!(
+                "<style>@keyframes fade{{to{{opacity:0}}}}{rule}</style><p>1</p>"
+            ));
+            let mut state = HostState::new(
+                dom.document.clone(),
+                "https://example.test/",
+                "UTF-8",
+                Rc::new(module_loader::WebModuleLoader::new()),
+            );
+            state.css_animation_snapshot();
+            let revision = state.css_animation_revision;
+            let text = dom.elements_named("p").next().unwrap();
+            state.record_mutation(Some(&text), MutationKind::TextChildren);
+            assert_eq!(
+                state.css_animation_revision != revision,
+                reads_text,
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
     fn authored_changes_and_loaded_stylesheets_advance_discovery_revision() {
         let mut state = state();
         let target = Node::descendants(&state.document)

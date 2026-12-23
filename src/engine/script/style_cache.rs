@@ -34,6 +34,20 @@ impl ScriptRuntime {
 }
 
 impl HostState {
+    /// Whether no element's style can depend on this change. Counters and labels are rewritten
+    /// all the time, and looking for animations again takes a walk of the document.
+    pub(super) fn keeps_every_style(
+        &self,
+        target: Option<&NodeRef>,
+        kind: MutationKind<'_>,
+    ) -> bool {
+        !render_invalidation::rebuilds_style_rules(target, kind)
+            && self
+                .computed_styles
+                .as_ref()
+                .is_some_and(|(_, styles)| !styles.mutation_can_affect_style(kind))
+    }
+
     pub(super) fn style_rules_identity(&mut self) -> crate::engine::css::cascade::RulesIdentity {
         let (version, styles) = self.take_computed_styles();
         let identity = styles.rules_identity();

@@ -94,11 +94,29 @@ pub(crate) fn interpolate(from: &str, to: &str, progress: f64) -> Option<String>
             break;
         }
     }
+    // Plain numbers and lengths always pass admission.
+    let plain = result.len() <= 16 && result.iter().all(is_plain);
     let result = serialize_transform(&TransformList(result));
+    if plain {
+        return Some(result);
+    }
     // Composed authored expressions can exceed the ordinary admission budget.
     // Keep its fail-closed contract; a rejected interpolation stays discrete.
     parse_transform(&result)?;
     Some(result)
+}
+
+fn is_plain(operation: &Operation) -> bool {
+    match operation {
+        Operation::Translate(translate) => [&translate.x, &translate.y]
+            .into_iter()
+            .all(|length| matches!(length, Length::Px(value) if value.is_finite())),
+        Operation::Scale(values) | Operation::Skew(values) => {
+            values.iter().all(|value| value.is_finite())
+        }
+        Operation::Rotate(value) => value.is_finite(),
+        Operation::Matrix(_) => false,
+    }
 }
 
 fn primitive(a: &Operation, b: &Operation, p: f64) -> Option<Operation> {

@@ -23,7 +23,7 @@ pub(in crate::engine::script) fn post_owned(
 ) -> JsResult<JsValue> {
     let message = argument_string(args, 1)?;
     let bytes = super::owned_pixels::take(args, 2).unwrap_or_default();
-    gpu.post(&message, bytes);
+    gpu.post(message, bytes);
     Ok(JsValue::Undefined)
 }
 
@@ -48,7 +48,7 @@ pub(crate) fn dispatch(
         "webGpuPost" => {
             let bytes = args.get(2).and_then(JsValue::as_bytes);
             gpu.post(
-                &argument_string(args, 1)?,
+                argument_string(args, 1)?,
                 bytes.map(<[u8]>::to_vec).unwrap_or_default(),
             );
             JsValue::Undefined

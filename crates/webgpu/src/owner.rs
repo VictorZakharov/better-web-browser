@@ -38,6 +38,8 @@ pub(crate) enum Compiled {
 }
 
 pub(crate) enum Work {
+    /// Operations as the bindings wrote them, in order.
+    Batch(Vec<(String, Vec<u8>)>),
     Message(Message, Vec<u8>),
     /// The device's shared fence passed the value it was armed with.
     Wake(Id),
@@ -94,18 +96,23 @@ impl Owner {
 
     pub(crate) fn run(&mut self, receiver: Receiver<Work>) {
         while let Ok(work) = receiver.recv() {
-            let consumed = match &work {
+            match work {
                 Work::Stop => break,
-                Work::Message(_, bytes) => bytes.len(),
-                _ => 0,
-            };
-            if self.poisoned {
-                self.refuse(work);
-            } else if catch_unwind(AssertUnwindSafe(|| self.handle(work))).is_err() {
-                self.poison();
-            }
-            if consumed != 0 {
-                self.backlog.consume(consumed);
+                Work::Batch(batch) => {
+                    for (json, bytes) in batch {
+                        let consumed = bytes.len();
+                        match serde_json::from_str(&json) {
+                            Ok(message) => self.perform(Work::Message(message, bytes)),
+                            Err(error) => self
+                                .events
+                                .protocol(&format!("rejected WebGPU message: {error}")),
+                        }
+                        if consumed != 0 {
+                            self.backlog.consume(consumed);
+                        }
+                    }
+                }
+                work => self.perform(work),
             }
         }
         self.backlog.close();
@@ -114,6 +121,14 @@ impl Owner {
             self.canvases.clear();
             self.objects.clear();
         }));
+    }
+
+    fn perform(&mut self, work: Work) {
+        if self.poisoned {
+            self.refuse(work);
+        } else if catch_unwind(AssertUnwindSafe(|| self.handle(work))).is_err() {
+            self.poison();
+        }
     }
 
     fn handle(&mut self, work: Work) {
@@ -141,7 +156,7 @@ impl Owner {
                 let snapshot = self.snapshot(request.canvas);
                 let _ = request.reply.send(snapshot);
             }
-            Work::Stop => {}
+            Work::Batch(_) | Work::Stop => {}
         }
     }
 
@@ -182,7 +197,11 @@ impl Owner {
                 let _ = request.reply.send(None);
             }
             Work::Compiled { request, .. } => self.refuse_pipeline(Some(request)),
-            Work::Wake(_) | Work::FrameReady(_) | Work::RetryFrame(_) | Work::Stop => {}
+            Work::Wake(_)
+            | Work::FrameReady(_)
+            | Work::RetryFrame(_)
+            | Work::Batch(_)
+            | Work::Stop => {}
         }
     }
 

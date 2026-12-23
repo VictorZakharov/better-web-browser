@@ -11,8 +11,8 @@ use crate::engine::invalidation::RenderInvalidation;
 use crate::engine::page::svg::Touched;
 use std::collections::HashSet;
 
-/// Beyond this many changed nodes one walk of the document is cheaper than one per node.
-const MAX_CHANGED_NODES: usize = 64;
+/// A list longer than this costs more to keep than one walk of the document saves.
+const MAX_CHANGED_NODES: usize = 4096;
 
 /// Changes recorded since the last complete refresh. The default knows of no earlier pass.
 #[derive(Debug, Default)]
@@ -71,8 +71,23 @@ impl Page {
             font_faces,
             loaded_fonts: self.fonts.len(),
         };
-        (changed.bounded && unchanged_fonts).then(|| self.dom.find_nodes_in_order(&changed.nodes))
+        (changed.bounded && unchanged_fonts)
+            .then(|| topmost(self.dom.find_nodes_in_order(&changed.nodes)))
     }
+}
+
+/// `nodes` without those below another of them, so that no part of the document is walked twice.
+fn topmost(nodes: Vec<NodeRef>) -> Vec<NodeRef> {
+    let ids = nodes.iter().map(|node| node.id()).collect::<HashSet<_>>();
+    nodes
+        .into_iter()
+        .filter(|node| {
+            !std::iter::successors(node.shadow_including_parent(), |node| {
+                node.shadow_including_parent()
+            })
+            .any(|ancestor| ids.contains(&ancestor.id()))
+        })
+        .collect()
 }
 
 /// What inline SVG images must be checked against after `changed`.

@@ -6,16 +6,17 @@
     const canvasPaintNativeRectangle = (context,state,rect,style,left,top,right,bottom) => {
         const width=right-left,height=bottom-top,pixels=width*height;
         if(pixels<256 || pixels>MAX_CANVAS_PIXELS || !(left<right && top<bottom) ||
-            style && (canvasIsGradient(style) || canvasIsPattern(style) || !style.channels ||
-                canvasDrawingState(context).compositeOperation!=='source-over')) return false;
+            style && (canvasIsGradient(style) || canvasIsPattern(style) || !style.channels)) return false;
         const drawing=canvasDrawingState(context);
+        // clearRect ignores the operator.
+        const operator=style ? drawing.compositeOperation : 'source-over';
         const request=canvasPrivateWireStringify({width,height,left,top,
             rect:[rect.x,rect.y,rect.width,rect.height],matrix:drawing.transform,
             color:style ? style.channels : null,opacity:drawing.globalAlpha,
-            opaque:canvasBitmapIsOpaque(state.pixels)});
+            opaque:operator==='source-over' && canvasBitmapIsOpaque(state.pixels)});
         return paintCanvasRegion(state,left,top,right,bottom,region =>
             canvasRectangleHost('canvasPaintRectangle',request,region,drawing.clipBits || null,
-                state.width,state.height,left,top));
+                state.width,state.height,left,top),operator);
     };
     // Gradients and patterns have a native painter for path coverage only. A
     // rectangle is a four-point path to it, instead of a scripted pixel loop.
