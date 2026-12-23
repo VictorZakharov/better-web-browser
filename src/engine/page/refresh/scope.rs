@@ -8,6 +8,7 @@ use crate::engine::css::StyleSet;
 use crate::engine::dom::{Node, NodeId, NodeRef};
 use crate::engine::font::WebFontFace;
 use crate::engine::invalidation::RenderInvalidation;
+use crate::engine::page::svg::Touched;
 use std::collections::HashSet;
 
 /// Beyond this many changed nodes one walk of the document is cheaper than one per node.
@@ -74,18 +75,30 @@ impl Page {
     }
 }
 
-/// The SVG elements above, among and below `changed`. An inline SVG image that is not one of them
-/// draws what it drew before, unless it draws elements outside itself.
-pub(super) fn touched_svg_elements(changed: &[NodeRef]) -> HashSet<NodeId> {
-    changed
-        .iter()
-        .flat_map(|node| {
-            std::iter::successors(Some(node.clone()), |node| node.shadow_including_parent())
-                .chain(Node::shadow_including_descendants(node))
+/// What inline SVG images must be checked against after `changed`.
+pub(super) fn touched_by(changed: &[NodeRef]) -> Touched {
+    let mut touched = Touched {
+        svg_elements: HashSet::new(),
+        ids: HashSet::new(),
+    };
+    let mut note = |node: &NodeRef| {
+        if node.namespace_uri() == Some("http://www.w3.org/2000/svg") {
+            touched.svg_elements.insert(node.id());
+        }
+    };
+    for node in changed {
+        std::iter::successors(node.shadow_including_parent(), |node| {
+            node.shadow_including_parent()
         })
-        .filter(|node| node.namespace_uri() == Some("http://www.w3.org/2000/svg"))
-        .map(|node| node.id())
-        .collect()
+        .for_each(|node| note(&node));
+        Node::shadow_including_descendants(node).for_each(|node| note(&node));
+    }
+    touched.ids = changed
+        .iter()
+        .flat_map(Node::shadow_including_descendants)
+        .filter_map(|node| node.attr("id"))
+        .collect();
+    touched
 }
 
 /// The changed nodes below which text can be rendered.

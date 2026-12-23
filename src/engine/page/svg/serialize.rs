@@ -1,5 +1,5 @@
 //! Bounded decoder input, including referenced definitions from sibling SVGs.
-use super::references::{IndexCache, References};
+use super::references::{Dependencies, IndexCache, References};
 use crate::engine::css::StyleSet;
 use crate::engine::dom::{NodeData, NodeRef};
 use crate::limits::{MAX_DOM_NODES, MAX_SVG_SOURCE_BYTES};
@@ -9,12 +9,12 @@ pub(super) fn source(node: &NodeRef, styles: Option<&StyleSet>) -> Result<String
     source_with_index(node, styles, &mut IndexCache::default()).map(|(source, _)| source)
 }
 
-/// The drawing's source, and whether it names elements that may lie outside `node`.
+/// The drawing's source, and what it uses outside `node`.
 pub(super) fn source_with_index(
     node: &NodeRef,
     styles: Option<&StyleSet>,
     cache: &mut IndexCache,
-) -> Result<(String, bool), String> {
+) -> Result<(String, Option<Dependencies>), String> {
     let references = References::collect_with_index(node, cache)?;
     let mut writer = Writer {
         output: String::new(),
@@ -22,7 +22,8 @@ pub(super) fn source_with_index(
         references: &references,
     };
     writer.node(node, true, styles, 0)?;
-    Ok((writer.output, references.any()))
+    let output = writer.output;
+    Ok((output, references.into_dependencies()))
 }
 
 struct Writer<'a> {

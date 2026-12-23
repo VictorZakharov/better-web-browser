@@ -2,6 +2,7 @@
 //! SVG 2 §8.3/§8.12: the containing CSS box establishes the initial viewport;
 //! neither that used size nor device density changes the element's intrinsic size.
 //! https://www.w3.org/TR/SVG2/coords.html#SVGViewport
+use super::references::{Dependencies, Touched};
 use super::*;
 use crate::engine::dom::NodeId;
 use crate::engine::layout::{DisplayItem, LayoutOutput, block::filter::ImageFilter};
@@ -16,8 +17,8 @@ const MAX_RETAINED_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub(in crate::engine::page) struct State {
     pub versions: HashMap<NodeId, u64>,
     pub enabled: bool,
-    /// Drawings that can change with elements outside them.
-    references_others: HashSet<NodeId>,
+    /// What each serialized drawing uses outside itself.
+    dependencies: HashMap<NodeId, Dependencies>,
     entries: HashMap<String, Entry>,
     intrinsic: HashMap<String, (u32, u32)>,
 }
@@ -44,22 +45,36 @@ impl State {
 
     pub fn retain(&mut self, ids: &HashSet<NodeId>, keys: &HashSet<String>) {
         self.versions.retain(|id, _| ids.contains(id));
-        self.references_others.retain(|id| ids.contains(id));
+        self.dependencies.retain(|id, _| ids.contains(id));
         self.entries.retain(|key, _| keys.contains(key));
         self.intrinsic.retain(|key, _| keys.contains(key));
     }
 
-    /// Whether `node`'s last image stays right while nothing in or above it changes.
-    pub fn is_current_alone(&self, node: NodeId) -> bool {
-        self.versions.contains_key(&node) && !self.references_others.contains(&node)
+    /// Whether a change to `touched` alone can alter any drawing, or have added one.
+    pub fn reached_by(&self, touched: &Touched) -> bool {
+        !touched.svg_elements.is_empty()
+            || self
+                .dependencies
+                .values()
+                .any(|dependencies| dependencies.touched_by(touched))
     }
 
-    pub fn note_references(&mut self, node: NodeId, references_others: bool) {
-        if references_others {
-            self.references_others.insert(node);
-        } else {
-            self.references_others.remove(&node);
-        }
+    /// Whether `node`'s last image is still right after a change to `touched` alone.
+    pub fn is_untouched(&self, node: NodeId, touched: &Touched) -> bool {
+        self.versions.contains_key(&node)
+            && !touched.svg_elements.contains(&node)
+            && self
+                .dependencies
+                .get(&node)
+                .is_some_and(|dependencies| !dependencies.touched_by(touched))
+    }
+
+    /// Without `dependencies` the drawing is checked after every change.
+    pub fn note_dependencies(&mut self, node: NodeId, dependencies: Option<Dependencies>) {
+        match dependencies {
+            Some(dependencies) => self.dependencies.insert(node, dependencies),
+            None => self.dependencies.remove(&node),
+        };
     }
 
     pub fn forget(&mut self, key: &str) {

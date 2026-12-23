@@ -11,6 +11,35 @@ pub(super) struct References {
     pub targets: Vec<NodeRef>,
     index: Option<Rc<index::Index>>,
     pub blocked_uses: HashSet<NodeId>,
+    /// `None` when an ID names an element no SVG change would report.
+    dependencies: Option<Dependencies>,
+}
+
+/// What a drawing uses besides its own subtree. While none of it changes, neither does the
+/// drawing.
+#[derive(Debug, Clone, Default)]
+pub(in crate::engine::page) struct Dependencies {
+    /// Every ID the drawing looks up, found or not. Another element can take it over.
+    ids: HashSet<String>,
+    /// The elements outside the drawing that those IDs name.
+    elements: Vec<NodeId>,
+}
+
+/// The parts of the document that can have changed since the drawings were last checked.
+pub(in crate::engine::page) struct Touched {
+    /// The SVG elements above, among and below the changed nodes.
+    pub svg_elements: HashSet<NodeId>,
+    /// The IDs of the changed nodes and of everything below them.
+    pub ids: HashSet<String>,
+}
+
+impl Dependencies {
+    pub fn touched_by(&self, touched: &Touched) -> bool {
+        self.elements
+            .iter()
+            .any(|element| touched.svg_elements.contains(element))
+            || self.ids.iter().any(|id| touched.ids.contains(id))
+    }
 }
 
 impl References {
@@ -22,6 +51,7 @@ impl References {
             targets: Vec::new(),
             index: None,
             blocked_uses: HashSet::new(),
+            dependencies: Some(Dependencies::default()),
         };
         if queue.is_empty() {
             return Ok(result);
@@ -29,6 +59,7 @@ impl References {
         let index = cache.get(root)?;
         result.blocked_uses = super::expansion::blocked_uses(root, &index.ids)?;
         let mut seen = HashSet::new();
+        let mut names_other_content = false;
         while let Some(id) = queue.pop_front() {
             if !seen.insert(id.clone()) {
                 continue;
@@ -39,9 +70,11 @@ impl References {
             let Some(target) = index.ids.get(&id) else {
                 continue;
             };
-            if target.namespace_uri() != Some("http://www.w3.org/2000/svg")
-                || included.contains(&target.id())
-            {
+            if target.namespace_uri() != Some("http://www.w3.org/2000/svg") {
+                names_other_content = true;
+                continue;
+            }
+            if included.contains(&target.id()) {
                 continue;
             }
             scan(target, &mut included, &mut queue)?;
@@ -58,13 +91,16 @@ impl References {
             !std::iter::successors(node.parent(), |parent| parent.parent())
                 .any(|parent| roots.contains(&parent.id()))
         });
+        result.dependencies = (!names_other_content).then(|| Dependencies {
+            ids: seen,
+            elements: roots.into_iter().collect(),
+        });
         result.index = Some(index);
         Ok(result)
     }
 
-    /// Whether the drawing names any element by its ID.
-    pub fn any(&self) -> bool {
-        self.index.is_some()
+    pub fn into_dependencies(self) -> Option<Dependencies> {
+        self.dependencies
     }
 
     pub fn retain_id(&self, id: &str, node: NodeId) -> bool {
