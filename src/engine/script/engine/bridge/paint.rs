@@ -3,23 +3,23 @@
 use super::*;
 
 impl HostBridge {
-    pub(super) fn dispatch_owned(&self, arguments: &mut [JsValue]) -> JsResult<JsValue> {
-        let operation = arguments
-            .first()
-            .map(JsValue::string_value)
-            .unwrap_or_default();
+    pub(super) fn dispatch_owned(
+        &self,
+        operation: &str,
+        arguments: &mut [JsValue],
+    ) -> JsResult<JsValue> {
         #[cfg(windows)]
-        if matches!(operation.as_str(), "webglCommand" | "webglReadPixels")
+        if matches!(operation, "webglCommand" | "webglReadPixels")
             && arguments.get(3).and_then(JsValue::as_bytes).is_some()
         {
-            return self.dispatch_owned_gpu(arguments);
+            return self.dispatch_owned_gpu(operation, arguments);
         }
         #[cfg(windows)]
         if operation == "webGpuPost" {
             return self.dispatch_webgpu_post(arguments);
         }
-        let Some(paint) = crate::engine::script::canvas_host::owned_painter(&operation) else {
-            return self.dispatch(arguments);
+        let Some(paint) = crate::engine::script::canvas_host::owned_painter(operation) else {
+            return self.dispatch(operation, arguments);
         };
         // This operation has no DOM, resource registry or policy side effects.
         // Preserve host liveness and the same native/bridge profile boundary.
@@ -29,7 +29,7 @@ impl HostBridge {
                 let mut host = host.borrow_mut();
                 let started = host.host_call_profile.start();
                 let result = paint(arguments);
-                host.host_call_profile.record(&operation, started);
+                host.host_call_profile.record(operation, started);
                 Ok(result)
             }
             Self::Worker(host) => {
@@ -66,7 +66,7 @@ mod tests {
                 HostBridge::Worker(Weak::new()),
             ] {
                 let error = bridge
-                    .dispatch_owned(&mut [JsValue::from(operation.to_owned())])
+                    .dispatch_owned(operation, &mut [JsValue::Undefined])
                     .unwrap_err();
                 assert!(error.message.contains("not active"));
             }

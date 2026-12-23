@@ -16,6 +16,7 @@ mod gpu_numeric;
 mod gpu_numeric_tests;
 #[cfg(windows)]
 mod gpu_packet;
+mod operation;
 mod paint;
 mod values;
 mod worker;
@@ -45,11 +46,12 @@ impl HostBridge {
         }
     }
 
-    pub(in crate::engine::script) fn dispatch(&self, arguments: &[JsValue]) -> JsResult<JsValue> {
-        let operation = arguments
-            .first()
-            .map(JsValue::string_value)
-            .unwrap_or_default();
+    /// `arguments[0]` stands for the operation, which handlers get by name.
+    pub(in crate::engine::script) fn dispatch(
+        &self,
+        operation: &str,
+        arguments: &[JsValue],
+    ) -> JsResult<JsValue> {
         if operation == "cryptoRandomBytes" {
             return super::crypto::random_bytes(arguments);
         }
@@ -73,7 +75,7 @@ impl HostBridge {
             return Ok(JsValue::from(super::crypto::trustworthy_url(&url)));
         }
         if matches!(
-            operation.as_str(),
+            operation,
             "cacheStorageSecureContext"
                 | "imageDecoderSecureContext"
                 | "audioCodecSecureContext"
@@ -120,7 +122,7 @@ impl HostBridge {
         }
         #[cfg(target_os = "windows")]
         if operation.starts_with("cryptoSubtle") {
-            return super::web_crypto::dispatch(&operation, arguments);
+            return super::web_crypto::dispatch(operation, arguments);
         }
         match self {
             Self::Document(host) => {
@@ -128,9 +130,9 @@ impl HostBridge {
                 let mut host = host.borrow_mut();
                 let started = host.host_call_profile.start();
                 let result = crate::engine::script::host_call::dispatch_host_call(
-                    &operation, arguments, &mut host,
+                    operation, arguments, &mut host,
                 );
-                host.host_call_profile.record(&operation, started);
+                host.host_call_profile.record(operation, started);
                 if operation == "webglCommand" {
                     host.host_call_profile
                         .record_webgl_command(arguments, started);
@@ -140,7 +142,7 @@ impl HostBridge {
             Self::Worker(host) => {
                 let host = host.upgrade().ok_or_else(inactive_host)?;
                 crate::engine::script::worker_host::dispatch_worker_host_call(
-                    &operation,
+                    operation,
                     arguments,
                     &mut host.borrow_mut(),
                 )
@@ -202,12 +204,10 @@ fn host_call_callback(
     arguments: v8::FunctionCallbackArguments,
     mut return_value: v8::ReturnValue,
 ) {
-    let operation = arguments.get(0).to_rust_string_lossy(scope);
-    if matches!(
-        operation.as_str(),
-        "canvasPaintPaths" | "canvasArcPointsDirect"
-    ) {
-        canvas_direct::dispatch(scope, &operation, arguments, return_value);
+    let operation = operation::Operation::read(scope, arguments.get(0));
+    let operation: &str = &operation;
+    if matches!(operation, "canvasPaintPaths" | "canvasArcPointsDirect") {
+        canvas_direct::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if operation == "canvasBitmapHasHiddenRgb" {
@@ -224,22 +224,19 @@ fn host_call_callback(
         gpu_numeric::dispatch(scope, arguments, return_value);
         return;
     }
-    if matches!(
-        operation.as_str(),
-        "workerPostMessageValue" | "workerPostValue"
-    ) {
-        worker::dispatch(scope, &operation, arguments, return_value);
+    if matches!(operation, "workerPostMessageValue" | "workerPostValue") {
+        worker::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if matches!(
-        operation.as_str(),
+        operation,
         "clonePacketBinaryEncode" | "clonePacketBufferEncode" | "clonePacketBinaryDecode"
     ) {
-        super::worker_packets::dispatch(scope, &operation, arguments, return_value);
+        super::worker_packets::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if matches!(
-        operation.as_str(),
+        operation,
         "navigate"
             | "navigateRequest"
             | "planFormNavigation"
@@ -250,14 +247,14 @@ fn host_call_callback(
         return;
     }
     if matches!(
-        operation.as_str(),
+        operation,
         "bindNodeWrapper"
             | "nodeHandle"
             | "nodeWrapper"
             | "bindAttributeWrapper"
             | "attributeComparisonData"
     ) {
-        super::node_wrappers::dispatch(scope, &operation, arguments, return_value);
+        super::node_wrappers::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if operation == "controlValidation" {
@@ -265,10 +262,10 @@ fn host_call_callback(
         return;
     }
     if matches!(
-        operation.as_str(),
+        operation,
         "frameWindow" | "frameDocument" | "discardFrame" | "frameActive" | "objectResourceChanged"
     ) {
-        super::frames::dispatch(scope, &operation, arguments, return_value);
+        super::frames::dispatch(scope, operation, arguments, return_value);
         return;
     }
     if operation == "queueMicrotask" {
@@ -305,16 +302,13 @@ fn host_call_callback(
         return;
     }
     // Check lengths before copying untrusted strings into native allocations.
-    if matches!(
-        operation.as_str(),
-        "storageGet" | "storageSet" | "storageRemove"
-    ) {
+    if matches!(operation, "storageGet" | "storageSet" | "storageRemove") {
         let units: usize = (2..arguments.length())
             .filter_map(|index| v8::Local::<v8::String>::try_from(arguments.get(index)).ok())
             .map(|value| value.length())
             .sum();
         if units > crate::limits::MAX_STORAGE_BYTES_PER_ORIGIN {
-            return_value.set(match operation.as_str() {
+            return_value.set(match operation {
                 "storageSet" => v8::Boolean::new(scope, false).into(),
                 "storageGet" => v8::null(scope).into(),
                 _ => v8::undefined(scope).into(),
@@ -323,7 +317,7 @@ fn host_call_callback(
         }
     }
     if matches!(
-        operation.as_str(),
+        operation,
         "arrayBufferDetach"
             | "arrayBufferLock"
             | "cloneBinaryEncode"
@@ -331,7 +325,7 @@ fn host_call_callback(
             | "cloneBinaryView"
             | "cloneBufferEncode"
     ) {
-        super::binary_clone::dispatch(scope, &operation, arguments, return_value);
+        super::binary_clone::dispatch(scope, operation, arguments, return_value);
         return;
     }
     let Some(bridge) = scope.get_current_context().get_slot::<HostBridge>() else {
@@ -345,17 +339,15 @@ fn host_call_callback(
         return;
     };
     let bridge_started = bridge.profile_start();
-    let mut values = Vec::with_capacity(arguments.length() as usize);
-    for index in 0..arguments.length() {
-        let value = if index >= 2
-            && matches!(
-                operation.as_str(),
-                "storageGet" | "storageSet" | "storageRemove"
-            ) {
-            storage_value_from_v8(scope, arguments.get(index))
-        } else {
-            value_from_v8(scope, arguments.get(index))
-        };
+    let mut values = Vec::with_capacity(arguments.length().max(1) as usize);
+    values.push(JsValue::Undefined);
+    for index in 1..arguments.length() {
+        let value =
+            if index >= 2 && matches!(operation, "storageGet" | "storageSet" | "storageRemove") {
+                storage_value_from_v8(scope, arguments.get(index))
+            } else {
+                value_from_v8(scope, arguments.get(index))
+            };
         match value {
             Ok(value) => values.push(value),
             Err(error) => {
@@ -368,13 +360,13 @@ fn host_call_callback(
         .then(|| super::frames::intersection_geometry(scope, &values))
         .flatten();
     let policy_updates_before = matches!(
-        operation.as_str(),
+        operation,
         "appendChild" | "insertBefore" | "innerHtmlSet" | "innerHtmlAppend"
     )
     .then(|| bridge.policy_update_count())
     .flatten();
     let result = routed
-        .map_or_else(|| bridge.dispatch_owned(&mut values), Ok)
+        .map_or_else(|| bridge.dispatch_owned(operation, &mut values), Ok)
         .and_then(|value| values::value_to_v8_owned(scope, value));
     // A dynamically inserted meta CSP takes effect before appendChild/insertBefore (or an
     // HTML-fragment setter) returns to author code. V8's string-code-generation gate must
@@ -389,7 +381,7 @@ fn host_call_callback(
             .get_current_context()
             .set_allow_generation_from_strings(allowed);
     }
-    bridge.profile_bridge(&operation, bridge_started);
+    bridge.profile_bridge(operation, bridge_started);
     #[cfg(windows)]
     if operation == "webGpuDrain" {
         bridge.report_gpu_memory(scope);
