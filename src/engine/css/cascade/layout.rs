@@ -3,6 +3,7 @@ use super::*;
 
 #[cfg(test)]
 mod regressions;
+mod slots;
 
 impl StyleSet {
     pub(super) fn compute_independent_fullscreen_roots(&mut self, document: &NodeRef) {

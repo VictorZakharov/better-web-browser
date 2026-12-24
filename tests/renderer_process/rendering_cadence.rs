@@ -1,4 +1,5 @@
 use super::support::*;
+use better_web_browser::engine::DisplayItem;
 use better_web_browser::engine::rendering::RefreshRate;
 use better_web_browser::renderer_process::{RendererEvent, RendererSession};
 use better_web_browser::renderer_protocol::PresentedViewport;
@@ -189,9 +190,21 @@ fn layout_only_viewport_change_keeps_styles_but_applies_resize_handlers() {
         "{:?}",
         scrollbar.style
     );
-    // Media queries and viewport units follow the style width, which does change here.
+    // Media queries follow the style width, which does change here. Only the four paragraphs the
+    // breakpoint's rule matches get new styles, with their texts, and <main> from the handler.
     let narrow = resize(700.0, 700.0);
-    assert!(narrow.style.full_rebuild, "{:?}", narrow.style);
+    assert!(!narrow.style.full_rebuild, "{:?}", narrow.style);
+    assert!(narrow.style.changed_styles >= 8, "{:?}", narrow.style);
+    let sizes = narrow
+        .layout
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text { font, .. } => Some(font.size),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [30.0; 4]);
     session.shutdown().expect("shutdown renderer");
 }
 

@@ -296,6 +296,7 @@ impl Page {
         if invalidation_roots.is_empty() && invalidation.attribute_changes.is_empty() {
             invalidation_roots.push(self.dom.document.clone());
         }
+        let slot_hosts = StyleSet::hosts_of_changes(&invalidation_roots);
         // Roots inside another root add nothing; the rest cover disjoint subtrees.
         let root_ids = invalidation_roots
             .iter()
@@ -321,7 +322,7 @@ impl Page {
             let styles = std::rc::Rc::try_unwrap(styles).unwrap_or_else(|shared| shared.fork());
             (width, height, styles)
         });
-        match cached {
+        let (mut styles, mut stats) = match cached {
             Some((cached_width, cached_height, mut styles))
                 if !stale
                     && !invalidation.rebuild_style_rules
@@ -406,6 +407,8 @@ impl Page {
                     },
                 )
             }
-        }
+        };
+        styles.style_newly_slotted(&slot_hosts, &mut stats);
+        (styles, stats)
     }
 }
