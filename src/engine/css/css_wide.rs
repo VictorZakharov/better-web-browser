@@ -93,6 +93,7 @@ fn is_inherited_property(property: &str) -> bool {
             | "word-spacing"
             | "accent-color"
             | "cursor"
+            | "image-rendering"
     )
 }
 
@@ -160,6 +161,7 @@ fn copy_property(style: &mut ComputedStyle, source: &ComputedStyle, property: &s
         "fill" => style.svg_fill.clone_from(&source.svg_fill),
         "stroke" => style.svg_stroke.clone_from(&source.svg_stroke),
         "object-fit" => style.object_fit = source.object_fit,
+        "image-rendering" => style.image_rendering = source.image_rendering,
         "object-position" => style.object_position = source.object_position.clone(),
         "aspect-ratio" => style.aspect_ratio = source.aspect_ratio,
         "font" => {

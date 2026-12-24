@@ -213,6 +213,7 @@ pub(crate) fn resolved_property_value(style: &ComputedStyle, property: &str) -> 
         "margin-right" => serialize_length(style.margin.right.clone()),
         "margin-top" => serialize_length(style.margin.top.clone()),
         "object-fit" => style.object_fit.css_text().to_string(),
+        "image-rendering" => style.image_rendering.css_text().to_string(),
         "object-position" => style.object_position.clone().css_text(style.font_size),
         "aspect-ratio" => style.aspect_ratio.css_text(),
         "visibility" => if style.visibility {

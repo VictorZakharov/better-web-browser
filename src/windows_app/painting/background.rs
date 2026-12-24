@@ -22,6 +22,7 @@ pub(super) unsafe fn paint(
         url,
         repeat_x,
         repeat_y,
+        ..
     } = item
     else {
         return;

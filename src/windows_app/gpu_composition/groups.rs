@@ -219,7 +219,7 @@ impl Groups {
                     },
                     extendModeX: D2D1_EXTEND_MODE_CLAMP,
                     extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
                 };
                 let brush = unsafe {
                     self.context

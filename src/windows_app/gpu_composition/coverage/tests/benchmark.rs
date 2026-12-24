@@ -89,6 +89,7 @@ impl Route {
                             bottom: border.bounds.bottom + 1.0,
                             ..border.bounds
                         },
+                        true,
                     );
                 }
             }

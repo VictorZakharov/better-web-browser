@@ -22,7 +22,7 @@ pub use widget::{AccentColor, Appearance};
 mod cursor;
 pub use cursor::Cursor;
 mod object;
-pub use object::{ObjectFit, ObjectPosition};
+pub use object::{ImageRendering, ObjectFit, ObjectPosition};
 pub(crate) mod font_features;
 pub(crate) mod grid_auto;
 pub(crate) mod grid_tracks;
@@ -244,6 +244,7 @@ pub struct ComputedStyle {
     pub scrollbar_color: Option<(Color, Color)>,
     pub object_fit: ObjectFit,
     pub object_position: ObjectPosition,
+    pub image_rendering: ImageRendering,
     pub aspect_ratio: AspectRatio,
     pub font_size: f32,
     pub(crate) root_font_size: f32,

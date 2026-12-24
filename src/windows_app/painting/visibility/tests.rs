@@ -136,6 +136,7 @@ fn invisible_image_does_not_admit_a_native_bitmap() {
         let target = Surface::new(&image(160, 110, true));
         let images = HashMap::from([("sprite".into(), image(31, 23, true))]);
         let item = DisplayItem::Image {
+            pixelated: false,
             rect: RectF {
                 x: 7.0,
                 y: 11.0,

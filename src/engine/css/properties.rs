@@ -184,6 +184,11 @@ pub(super) fn apply_declaration(
                 style.object_position = position;
             }
         }
+        "image-rendering" => {
+            if let Some(rendering) = ImageRendering::parse(value) {
+                style.image_rendering = rendering;
+            }
+        }
         "background" => apply_background_shorthand(style, value, base_url),
         "width" => assign_length(&mut style.width, value),
         "height" => assign_length(&mut style.height, value),

@@ -190,6 +190,7 @@ fn encode_item(writer: &mut WireWriter, item: &DisplayItem) -> Result<(), Protoc
             url,
             alt,
             tint,
+            pixelated,
         } => {
             writer.u8(4);
             encode_rect(writer, *rect);
@@ -203,6 +204,7 @@ fn encode_item(writer: &mut WireWriter, item: &DisplayItem) -> Result<(), Protoc
             if let Some(tint) = tint {
                 encode_color(writer, *tint);
             }
+            writer.bool(*pixelated);
         }
         DisplayItem::BackgroundImage {
             clip_rect,
@@ -210,6 +212,7 @@ fn encode_item(writer: &mut WireWriter, item: &DisplayItem) -> Result<(), Protoc
             url,
             repeat_x,
             repeat_y,
+            pixelated,
         } => {
             writer.u8(5);
             encode_rect(writer, *clip_rect);
@@ -217,6 +220,7 @@ fn encode_item(writer: &mut WireWriter, item: &DisplayItem) -> Result<(), Protoc
             writer.string(url)?;
             writer.bool(*repeat_x);
             writer.bool(*repeat_y);
+            writer.bool(*pixelated);
         }
         DisplayItem::Control(spec) => {
             writer.u8(6);
@@ -335,6 +339,7 @@ fn decode_item(reader: &mut WireReader<'_>) -> Result<DisplayItem, ProtocolError
             url: reader.string(MAX_URL_BYTES)?,
             alt: reader.string(MAX_RENDERED_TEXT_BYTES)?,
             tint: reader.bool()?.then(|| decode_color(reader)).transpose()?,
+            pixelated: reader.bool()?,
         }),
         5 => Ok(DisplayItem::BackgroundImage {
             clip_rect: decode_rect(reader)?,
@@ -342,6 +347,7 @@ fn decode_item(reader: &mut WireReader<'_>) -> Result<DisplayItem, ProtocolError
             url: reader.string(MAX_URL_BYTES)?,
             repeat_x: reader.bool()?,
             repeat_y: reader.bool()?,
+            pixelated: reader.bool()?,
         }),
         6 => Ok(DisplayItem::Control(Box::new(decode_control(reader)?))),
         _ => Err(ProtocolError::InvalidPayload("display item tag")),

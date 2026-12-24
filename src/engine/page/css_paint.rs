@@ -99,6 +99,7 @@ impl Page {
                     url: key,
                     alt: String::new(),
                     tint: None,
+                    pixelated: false,
                 }
             } else {
                 DisplayItem::SolidRect {

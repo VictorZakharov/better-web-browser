@@ -259,5 +259,6 @@ fn blurred(item: &DisplayItem, deviation: f32, shadow: Option<Color>) -> Display
         .key(url),
         alt: String::new(),
         tint: None,
+        pixelated: false,
     }
 }

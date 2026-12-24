@@ -95,6 +95,7 @@ fn layer_coverage(
         url,
         repeat_x,
         repeat_y,
+        ..
     } = layer
     else {
         if let Some(source) = paint_raster(layer, width, height) {

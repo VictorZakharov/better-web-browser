@@ -360,6 +360,7 @@ fn fitted_image_clip_round_trips_through_the_checked_codec() {
         height: 100.0,
     };
     presentation.layout.items = vec![DisplayItem::Image {
+        pixelated: true,
         rect: fitted,
         clip: Some(content_box),
         url: "https://example.com/image.png".into(),

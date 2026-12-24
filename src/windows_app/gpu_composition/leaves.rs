@@ -57,6 +57,7 @@ impl Compositor {
                 clip,
                 url,
                 tint,
+                pixelated,
                 ..
             } => {
                 if !groups.visible(primitives::rect(clip.unwrap_or(*rect), scroll, scale)) {
@@ -93,6 +94,7 @@ impl Compositor {
                         &self.device,
                         &bitmap,
                         primitives::image_rect(*rect, scroll, scale),
+                        *pixelated,
                     );
                     if clip.is_some() {
                         unsafe {
@@ -139,7 +141,7 @@ impl Compositor {
                         &resource.image,
                         tint,
                     )?;
-                    primitives::draw(&self.device, &bitmap, destination);
+                    primitives::draw(&self.device, &bitmap, destination, true);
                 }
             }
             DisplayItem::BackgroundImage {
@@ -148,10 +150,18 @@ impl Compositor {
                 url,
                 repeat_x,
                 repeat_y,
+                pixelated,
             } => {
                 if groups.visible(primitives::rect(*clip_rect, scroll, scale)) {
                     self.paint_background(
-                        images, *clip_rect, *tile_rect, url, *repeat_x, *repeat_y, scale, scroll,
+                        images,
+                        *clip_rect,
+                        *tile_rect,
+                        url,
+                        [*repeat_x, *repeat_y],
+                        *pixelated,
+                        scale,
+                        scroll,
                     )?;
                 }
             }

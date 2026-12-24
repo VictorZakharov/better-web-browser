@@ -65,18 +65,27 @@ pub(super) fn solid(
     Ok(())
 }
 
-pub(super) fn draw(device: &Device, bitmap: &ID2D1Bitmap1, bounds: D2D_RECT_F) {
+/// Paints the whole of `bitmap` over `bounds`, blending its pixels when their number differs
+/// unless `pixelated`. An affine group may still resample a bitmap of the same size.
+/// https://drafts.csswg.org/css-images-3/#the-image-rendering
+pub(super) fn draw(device: &Device, bitmap: &ID2D1Bitmap1, bounds: D2D_RECT_F, pixelated: bool) {
     if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
         return;
     }
+    let size = unsafe { bitmap.GetPixelSize() };
+    let across = (bounds.right - bounds.left) / size.width.max(1) as f32;
+    let down = (bounds.bottom - bounds.top) / size.height.max(1) as f32;
+    let interpolation = if pixelated || (across == 1.0 && down == 1.0) {
+        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+    } else if across < 0.5 || down < 0.5 {
+        // Four samples would skip pixels of a picture this much larger than its box.
+        D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR
+    } else {
+        D2D1_INTERPOLATION_MODE_LINEAR
+    };
     unsafe {
-        device.d2d.DrawBitmap(
-            bitmap,
-            Some(&bounds),
-            1.0,
-            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-            None,
-            None,
-        );
+        device
+            .d2d
+            .DrawBitmap(bitmap, Some(&bounds), 1.0, interpolation, None, None);
     }
 }

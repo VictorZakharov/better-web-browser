@@ -133,6 +133,8 @@ impl DocumentRuntime {
                 snapshot.content_size,
                 snapshot.pixels.is_some() || snapshot.gpu_frame.is_some(),
             );
+            let first_bitmap = key.is_none();
+            let node = snapshot.node;
             stable &= key.as_ref().is_some_and(|key| {
                 self.layout
                     .items
@@ -153,6 +155,10 @@ impl DocumentRuntime {
                 stable = false;
                 self.canvas_diagnostic(error);
             }
+            // Layout has no item for a canvas until it has a bitmap. A canvas first painted
+            // after its page was laid out needs one more layout, which its pixels alone do not
+            // request: they invalidate no style and no box.
+            self.rendering.dirty |= first_bitmap && self.page.has_canvas_bitmap(node);
         }
         stable
     }

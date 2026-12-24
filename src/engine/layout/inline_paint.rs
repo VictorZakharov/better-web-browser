@@ -155,6 +155,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                                 url: url.clone(),
                                 alt: alt.clone(),
                                 tint: *tint,
+                                pixelated: style.as_ref().is_some_and(|style| {
+                                    style.image_rendering.is_nearest_neighbor()
+                                }),
                             },
                             rect,
                             radius,
@@ -253,6 +256,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                         alt: String::new(),
                         tint: None,
                         clip: None,
+                        pixelated: false,
                     });
                 }
                 let node_id = spec.node_id;

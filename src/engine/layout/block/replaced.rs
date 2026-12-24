@@ -263,6 +263,7 @@ impl BlockImage {
                 url: self.url,
                 alt: self.alt,
                 tint: self.tint,
+                pixelated: style.image_rendering.is_nearest_neighbor(),
             },
             rect,
             super::super::background::rounded_images::content_radius(style, rect),

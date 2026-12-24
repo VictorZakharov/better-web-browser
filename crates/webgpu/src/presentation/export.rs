@@ -6,7 +6,7 @@ use super::interop::Bridge;
 use super::shared::{Shared, shared_bytes};
 use crate::ledger;
 use crate::owner::device::Device;
-use breeze_platform::gpu_frame::{GpuFrame, SlotCharge, next_surface_id, try_acquire};
+use breeze_platform::gpu_frame::{GpuFrame, SlotCharge, SlotState, acquire_slot, next_surface_id};
 use wgpu_types as wgt;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
@@ -175,36 +175,39 @@ impl Exporter {
         else {
             return Ok(());
         };
-        for index in 0..self.slots.len() {
-            if self.latest == Some(index) || self.slots[index].writing.is_some() {
-                continue;
-            }
-            let slot = &mut self.slots[index];
-            if !try_acquire(&slot.mutex, 0)?
-                && (slot.key == 0 || !try_acquire(&slot.mutex, slot.key)?)
-            {
-                continue;
-            }
-            let copied = &mut self.bridge.copied;
-            let context = &self.bridge.context;
-            // SAFETY: both textures belong to this device, and Direct3D 12 has finished
-            // writing to the shared one.
-            let result = unsafe {
-                context.CopyResource(&slot.texture, &newest.native.native11);
-                context.Signal(&copied.fence11, copied.value + 1)
-            };
-            if let Err(error) = result {
-                let _ = unsafe { slot.mutex.ReleaseSync(0) };
-                return Err(text(error));
-            }
-            unsafe { context.Flush() };
-            copied.value += 1;
-            newest.busy = copied.value;
-            self.copied_frame = newest.frame;
-            slot.writing = Some(copied.value);
-            slot.frame = newest.frame;
-            break;
+        let latest = self.latest;
+        let reusable = self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            (latest != Some(index) && slot.writing.is_none()).then_some((
+                index,
+                SlotState {
+                    mutex: &slot.mutex,
+                    key: slot.key,
+                    sequence: slot.frame,
+                },
+            ))
+        });
+        let Some(index) = acquire_slot(reusable)? else {
+            return Ok(());
+        };
+        let slot = &mut self.slots[index];
+        let copied = &mut self.bridge.copied;
+        let context = &self.bridge.context;
+        // SAFETY: both textures belong to this device, and Direct3D 12 has finished writing to
+        // the shared one.
+        let result = unsafe {
+            context.CopyResource(&slot.texture, &newest.native.native11);
+            context.Signal(&copied.fence11, copied.value + 1)
+        };
+        if let Err(error) = result {
+            let _ = unsafe { slot.mutex.ReleaseSync(0) };
+            return Err(text(error));
         }
+        unsafe { context.Flush() };
+        copied.value += 1;
+        newest.busy = copied.value;
+        self.copied_frame = newest.frame;
+        slot.writing = Some(copied.value);
+        slot.frame = newest.frame;
         Ok(())
     }
 

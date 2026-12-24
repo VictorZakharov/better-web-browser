@@ -36,6 +36,46 @@ impl ObjectFit {
     }
 }
 
+/// How an image is resampled when it is painted at another size.
+/// https://drafts.csswg.org/css-images-3/#the-image-rendering
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageRendering {
+    #[default]
+    Auto,
+    Smooth,
+    HighQuality,
+    CrispEdges,
+    Pixelated,
+}
+
+impl ImageRendering {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "smooth" => Some(Self::Smooth),
+            "high-quality" => Some(Self::HighQuality),
+            "crisp-edges" => Some(Self::CrispEdges),
+            "pixelated" => Some(Self::Pixelated),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn css_text(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Smooth => "smooth",
+            Self::HighQuality => "high-quality",
+            Self::CrispEdges => "crisp-edges",
+            Self::Pixelated => "pixelated",
+        }
+    }
+
+    /// `crisp-edges` may use any algorithm that adds no colors, and nearest neighbor is one.
+    pub(crate) fn is_nearest_neighbor(self) -> bool {
+        matches!(self, Self::CrispEdges | Self::Pixelated)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum PositionAxis {
     /// A percentage is relative to the leftover space, not to the element's size.

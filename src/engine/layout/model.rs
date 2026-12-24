@@ -126,6 +126,8 @@ pub enum DisplayItem {
         url: String,
         alt: String,
         tint: Option<Color>,
+        /// Drawn at another size without mixing neighboring pixels (`image-rendering`).
+        pixelated: bool,
     },
     /// Renderer-local replaced element. The child document is composed before IPC.
     EmbeddedFrame {
@@ -138,6 +140,7 @@ pub enum DisplayItem {
         url: String,
         repeat_x: bool,
         repeat_y: bool,
+        pixelated: bool,
     },
     /// Renderer-local generated CSS image; rasterized through the existing image pipeline.
     CssGradient {
