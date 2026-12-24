@@ -91,11 +91,10 @@ impl LayoutOutput {
         };
         if !styles.can_scope_inline_style_to_target()
             || (local_content && !styles.can_scope_fixed_content(invalidation.impact))
-            || Node::shadow_including_descendants(&page.dom.document).any(|node| {
-                node.is_fullscreen()
-                    || node.is_popover_open()
-                    || matches!(node.tag_name(), Some("iframe" | "video" | "audio"))
-            })
+            || Node::has_embedded_players(&page.dom.document)
+            || ((Node::any_fullscreen_elements() || Node::has_opened_popover(&page.dom.document))
+                && Node::shadow_including_descendants(&page.dom.document)
+                    .any(|node| node.is_fullscreen() || node.is_popover_open()))
         {
             return false;
         }

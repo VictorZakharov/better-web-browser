@@ -16,6 +16,8 @@ pub(crate) mod control_values;
 mod control_version;
 mod document_base;
 mod focus;
+mod named_elements;
+pub(super) use named_elements::count_element_link;
 mod node_map;
 mod popover;
 mod resource_version;

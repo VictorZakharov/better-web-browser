@@ -30,6 +30,14 @@ pub(crate) fn element_text_environment(node: &NodeRef) -> (bool, String) {
 }
 
 impl CompiledSelectorList {
+    /// The tag name every match has, for a list of one selector that names one.
+    pub(crate) fn only_tag(&self) -> Option<&str> {
+        let [selector] = self.selectors.as_slice() else {
+            return None;
+        };
+        selector.compounds.last()?.tag.as_deref()
+    }
+
     pub(crate) fn matches(&self, node: &NodeRef) -> bool {
         self.selectors
             .iter()

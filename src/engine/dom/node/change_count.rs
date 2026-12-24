@@ -39,6 +39,9 @@ impl Node {
         self.parent
             .set(parent.map(Rc::downgrade as fn(&NodeRef) -> Weak<Node>));
         count_change(self.id());
+        if self.element().is_some() {
+            super::named_elements::count_element_link();
+        }
     }
 }
 
