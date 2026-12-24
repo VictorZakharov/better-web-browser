@@ -75,7 +75,8 @@ impl Device {
         } else {
             a.hypot(b).max(c.hypot(d))
         };
-        if !(f64::from(size) * scale <= MAX_DEVICE_SIZE) {
+        let device_size = f64::from(size) * scale;
+        if !device_size.is_finite() || device_size > MAX_DEVICE_SIZE {
             return None;
         }
         // The outline is stroked after it is transformed, which only a similarity allows.
@@ -85,7 +86,7 @@ impl Device {
             return None;
         }
         Some(Shape {
-            size: (f64::from(size) * scale) as f32,
+            size: device_size as f32,
             stroke: stroke.map(|width| (f64::from(width) * scale) as f32),
             linear: [a, b, c, d].map(|value| (value / scale) as f32),
             phase: [0, 0],
