@@ -76,6 +76,7 @@ fn offscreen_mask_and_opacity_nesting_preserves_colored_backdrops_and_dirty_clip
             let opacity = DisplayItem::BeginOpacity {
                 bounds,
                 opacity: 0.5,
+                track: None,
             };
             let (a, b) = if outer_mask {
                 (&mask, &opacity)

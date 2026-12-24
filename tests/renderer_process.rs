@@ -22,6 +22,8 @@ mod checkable;
 mod clock_backpressure;
 #[path = "renderer_process/color_paint.rs"]
 mod color_paint;
+#[path = "renderer_process/composited_effects.rs"]
+mod composited_effects;
 #[path = "renderer_process/crypto.rs"]
 mod crypto;
 #[path = "renderer_process/csp_ordering.rs"]

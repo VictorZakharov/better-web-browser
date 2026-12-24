@@ -9,11 +9,14 @@
     const animationNow = () => performance.now();
     const animationEndTime = timing => Math.max(0,
         timing.delay + animationActiveDuration(timing) + timing.endDelay);
-    const applyAnimationStyles = (target, animations = documentAnimations) => {
+    const applyAnimationStyles = (target, animations = null) => {
         if (!target) return;
         if (animationSamplingTargets !== null) { animationSamplingTargets.add(target); return; }
+        // A frame passes the animations it grouped. Every other caller changed one.
+        if (animations === null) staleCompositedTargets.add(target);
+        syncCompositedEffects(target);
         const declarations = new Map();
-        const ordered = [...animations].filter(animation => animation.effect?.target === target)
+        const ordered = [...animations ?? documentAnimations].filter(animation => animation.effect?.target === target)
             .sort(compareAnimationOrder);
         for (const animation of ordered) {
             if (animation.effect?.target !== target || animation.replaceState === 'removed') continue;
@@ -27,6 +30,7 @@
         host('setAnimationStyle', nodeId(target), style);
     };
     const setTransitionStyles = (target, declarations) => {
+        syncCompositedEffects(target);
         const style = [...(declarations ?? [])].map(([name,value]) => `${name}: ${value};`).join(' ');
         if (transitionAppliedStyles.get(target) === style) return;
         transitionAppliedStyles.set(target, style);
@@ -279,6 +283,7 @@
         }
         __refresh() {
             if (!this.effect?.target) return;
+            staleCompositedTargets.add(this.effect.target);
             if (this.__state !== 'idle') documentAnimations.add(this);
             applyAnimationStyles(this.effect.target);
             scheduleAnimationTick();

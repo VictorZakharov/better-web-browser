@@ -32,7 +32,7 @@ pub(in crate::engine::layout) fn capture(
             || outer.position == Position::Sticky
             || outer.establishes_fixed_position_containing_block()
             || outer.zoom != 1.0
-            || outer.opacity < 1.0
+            || outer.has_opacity_group()
             || !outer.clip_path.is_none()
             || !outer.mask_image.0.is_empty()
             || (outer.overflow_hidden && !matches!(ancestor.tag_name(), Some("html" | "body")))

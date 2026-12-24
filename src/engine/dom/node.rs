@@ -215,6 +215,9 @@ pub struct ElementData {
     /// Web Animations declarations have their own cascade origin, not a style attribute.
     pub(crate) animation_style: RefCell<Option<Box<str>>>,
     pub(crate) transition_style: RefCell<Option<Box<str>>>,
+    /// Running effects the browser process samples between frames.
+    pub(crate) composited_effects:
+        RefCell<Option<std::sync::Arc<crate::engine::css::transform::motion::CompositedEffects>>>,
     pub template_contents: RefCell<Option<NodeRef>>,
     pub shadow_root: RefCell<Option<NodeRef>>,
     pub mathml_annotation_xml_integration_point: bool,

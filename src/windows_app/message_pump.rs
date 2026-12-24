@@ -13,6 +13,7 @@ const PM_QS_INPUT: u32 = QS_INPUT << 16;
 const PM_QS_POSTED_CHARACTERS: u32 = 0x0008 << 16;
 const POSTED_CHARACTER_MESSAGES: [u32; 5] = [0x0102, 0x0103, 0x0106, 0x0107, 0x0109];
 const WM_QUIT: u32 = 0x0012;
+const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
 
 pub(super) fn input_is_waiting() -> bool {
     // The high word describes queued input, not just newly-arrived input. This
@@ -55,6 +56,10 @@ impl InputFirstPolicy {
 }
 
 pub(super) unsafe fn run(app: &BrowserApplication) -> Result<(), String> {
+    // This thread handles input and shows every frame, in short pieces of work. Pages keep all
+    // processors busy while they load, and an ordinary thread would wait its turn behind them.
+    // https://learn.microsoft.com/windows/win32/procthread/scheduling-priorities
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     let mut policy = InputFirstPolicy::default();
     let timer = deadline::DeadlineTimer::new();
     while let Some(message) = policy.next(

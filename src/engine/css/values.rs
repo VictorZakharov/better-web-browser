@@ -309,6 +309,8 @@ pub struct ComputedStyle {
     /// `isolation: isolate` establishes a stacking context without any other effect.
     pub(crate) isolated: bool,
     pub(crate) transform: transform::TransformList,
+    /// Running effects that the browser process samples between frames.
+    pub(crate) composited: Option<Arc<transform::motion::CompositedEffects>>,
     pub(crate) translate: transform::individual::IndividualTranslate,
     pub(crate) rotate: transform::individual_linear::IndividualRotate,
     pub(crate) scale: transform::individual_linear::IndividualScale,

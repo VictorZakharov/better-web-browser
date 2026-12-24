@@ -73,6 +73,7 @@ mod tests {
             DisplayItem::BeginOpacity {
                 bounds: bounds(),
                 opacity: 0.5,
+                track: None,
             },
             DisplayItem::EndOpacity { bounds: bounds() },
             DisplayItem::EndClip { bounds: bounds() },
@@ -85,6 +86,7 @@ mod tests {
         let begin = DisplayItem::BeginTransform {
             bounds: bounds(),
             matrix: crate::engine::affine::Affine2D::IDENTITY,
+            motion: None,
         };
         let end = DisplayItem::EndTransform { bounds: bounds() };
         let clip = DisplayItem::BeginClip { bounds: bounds() };
@@ -111,6 +113,7 @@ mod tests {
             DisplayItem::BeginOpacity {
                 bounds: bounds(),
                 opacity: 0.5,
+                track: None,
             },
             DisplayItem::EndClip { bounds: bounds() },
             DisplayItem::EndOpacity { bounds: bounds() },

@@ -4,6 +4,7 @@ use super::binding_helpers::{argument_id, argument_string, js_string};
 use super::*;
 mod animations;
 mod client_rect;
+mod composited_effects;
 mod declarations;
 pub(in crate::engine::script) mod intersection;
 mod point_query;
@@ -184,6 +185,11 @@ pub(super) fn style_host_call(
             state.css_animation_revision = revision;
         }
         return Ok(Some(JsValue::undefined()));
+    }
+    if operation == "setCompositedEffects" {
+        return Ok(Some(composited_effects::set_composited_effects(
+            args, state,
+        )));
     }
     if operation == "offsetParent" {
         let parent = state

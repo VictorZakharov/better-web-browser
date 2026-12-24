@@ -142,7 +142,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                         filter_item(item, &operations);
                     }
                 }
-                FilterStep::Opacity(opacity) => self.wrap_opacity(start, opacity),
+                FilterStep::Opacity(opacity) => self.wrap_opacity(start, opacity, None),
                 FilterStep::Blur(deviation) => {
                     if deviation > 0.0
                         && let Some(index) = only_image(&self.output.items[start..])

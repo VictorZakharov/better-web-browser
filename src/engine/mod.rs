@@ -7,6 +7,7 @@ pub(crate) mod fragment_navigation;
 pub(crate) mod image_decode;
 pub mod invalidation;
 pub mod layout;
+pub mod motion;
 pub(crate) use breeze_platform::owner_cpu;
 pub mod page;
 pub(crate) mod pattern_eval;

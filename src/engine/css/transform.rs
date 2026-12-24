@@ -4,6 +4,7 @@ use super::*;
 pub(crate) mod individual;
 pub(crate) mod individual_linear;
 mod interpolation;
+pub(crate) mod motion;
 pub(crate) mod origin;
 mod parser;
 pub(super) mod properties;

@@ -32,10 +32,12 @@ fn excluded_nested_layers_do_not_allocate_or_modify_the_surviving_native_dc() {
             DisplayItem::BeginOpacity {
                 bounds: hidden,
                 opacity: 0.5,
+                track: None,
             },
             DisplayItem::BeginTransform {
                 bounds: hidden,
                 matrix: Affine2D([1.0, 0.0, 0.0, 1.0, 13.0, 17.0]),
+                motion: None,
             },
             DisplayItem::BeginMask {
                 bounds: hidden,

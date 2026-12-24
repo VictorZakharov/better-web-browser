@@ -94,6 +94,7 @@ fn native_progress_fill_draws_only_its_scaled_prefix() {
                 &DisplayItem::BeginTransform {
                     bounds: matrix.bounds(bounds()),
                     matrix,
+                    motion: None,
                 },
                 &images,
             );
@@ -140,6 +141,7 @@ fn native_transformed_opacity_uses_the_real_backdrop_in_both_nesting_orders() {
             let transform = DisplayItem::BeginTransform {
                 bounds: matrix.bounds(bounds),
                 matrix,
+                motion: None,
             };
             let opacity = DisplayItem::BeginOpacity {
                 bounds: if transform_outer {
@@ -148,6 +150,7 @@ fn native_transformed_opacity_uses_the_real_backdrop_in_both_nesting_orders() {
                     matrix.bounds(bounds)
                 },
                 opacity: 0.5,
+                track: None,
             };
             let starts = if transform_outer {
                 [&transform, &opacity]
@@ -214,6 +217,7 @@ fn rotated_clip_rejects_bounding_box_corners_and_restores_the_dc() {
             &DisplayItem::BeginTransform {
                 bounds: matrix.bounds(bounds),
                 matrix,
+                motion: None,
             },
             &images,
         );
@@ -276,6 +280,7 @@ fn rotated_mask_alpha_is_sampled_in_local_coordinates_over_the_real_backdrop() {
             &DisplayItem::BeginTransform {
                 bounds: matrix.bounds(bounds),
                 matrix,
+                motion: None,
             },
             &images,
         );
@@ -334,7 +339,11 @@ fn transparent_images_follow_the_affine_destination_without_double_alpha() {
         let bounds = matrix.bounds(local);
         surface.handle(
             &mut groups,
-            &DisplayItem::BeginTransform { bounds, matrix },
+            &DisplayItem::BeginTransform {
+                bounds,
+                matrix,
+                motion: None,
+            },
             &images,
         );
         let item = DisplayItem::Image {

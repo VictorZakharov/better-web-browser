@@ -59,6 +59,8 @@ pub enum DisplayItem {
     BeginOpacity {
         bounds: RectF,
         opacity: f32,
+        /// Samples `opacity` over time while an effect runs.
+        track: Option<std::sync::Arc<crate::engine::motion::OpacityTrack>>,
     },
     EndOpacity {
         bounds: RectF,
@@ -67,6 +69,8 @@ pub enum DisplayItem {
     BeginTransform {
         bounds: RectF,
         matrix: crate::engine::affine::Affine2D,
+        /// Samples `matrix` over time while an effect runs.
+        motion: Option<Box<crate::engine::motion::TransformMotion>>,
     },
     EndTransform {
         bounds: RectF,
@@ -225,7 +229,7 @@ pub(super) enum InlineAtom {
         image_width: f32,
         image_height: f32,
         relative_offset: (f32, f32),
-        transform: crate::engine::affine::Affine2D,
+        transform: super::transforms::UsedTransform,
         opacity: f32,
     },
     Control {

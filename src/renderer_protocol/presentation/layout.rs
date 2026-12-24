@@ -12,6 +12,7 @@ use crate::limits::{
 pub(super) mod affine;
 mod controls;
 mod groups;
+pub(super) mod motion;
 mod splice;
 pub(super) mod sticky;
 mod values;
@@ -99,19 +100,29 @@ fn encode_item(writer: &mut WireWriter, item: &DisplayItem) -> Result<(), Protoc
             writer.u8(10);
             encode_rect(writer, *bounds);
         }
-        DisplayItem::BeginOpacity { bounds, opacity } => {
+        DisplayItem::BeginOpacity {
+            bounds,
+            opacity,
+            track,
+        } => {
             writer.u8(7);
             encode_rect(writer, *bounds);
             writer.f32(*opacity);
+            motion::encode_opacity(writer, track.as_deref())?;
         }
         DisplayItem::EndOpacity { bounds } => {
             writer.u8(8);
             encode_rect(writer, *bounds);
         }
-        DisplayItem::BeginTransform { bounds, matrix } => {
+        DisplayItem::BeginTransform {
+            bounds,
+            matrix,
+            motion,
+        } => {
             writer.u8(13);
             encode_rect(writer, *bounds);
             affine::encode(writer, *matrix)?;
+            motion::encode(writer, motion.as_deref())?;
         }
         DisplayItem::EndTransform { bounds } => {
             writer.u8(14);
@@ -220,6 +231,7 @@ fn decode_item(reader: &mut WireReader<'_>) -> Result<DisplayItem, ProtocolError
         13 => Ok(DisplayItem::BeginTransform {
             bounds: decode_rect(reader)?,
             matrix: affine::decode(reader)?,
+            motion: motion::decode(reader)?,
         }),
         14 => Ok(DisplayItem::EndTransform {
             bounds: decode_rect(reader)?,
@@ -240,6 +252,7 @@ fn decode_item(reader: &mut WireReader<'_>) -> Result<DisplayItem, ProtocolError
         7 => Ok(DisplayItem::BeginOpacity {
             bounds: decode_rect(reader)?,
             opacity: finite(reader.f32()?, 0.0, 1.0, "opacity")?,
+            track: motion::decode_opacity(reader)?,
         }),
         8 => Ok(DisplayItem::EndOpacity {
             bounds: decode_rect(reader)?,

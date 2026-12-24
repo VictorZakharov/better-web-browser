@@ -18,13 +18,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         } else {
             rect
         };
-        let matrix = style.transform_from_reference(reference);
+        let transform = style.transform_from_reference(reference);
         if node.is_generated_pseudo() {
-            self.apply_generated_matrix(matrix, start);
+            self.apply_generated_matrix(transform, start);
         } else {
-            self.apply_transform_matrix(node.id(), matrix, start);
+            self.apply_transform_matrix(node.id(), transform, start);
         }
-        self.wrap_opacity(start, style.opacity);
+        self.wrap_opacity(start, style.opacity, style.opacity_track());
         let retained_fixed = self.emit_paint
             && super::super::engine::fixed_layers::capture(
                 self.styles,
@@ -35,7 +35,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if self.emit_paint
             && (style.position == Position::Sticky
                 || retained_fixed
-                || (style.opacity < 1.0 && !node.is_generated_pseudo()))
+                || (style.has_opacity_group() && !node.is_generated_pseudo()))
         {
             self.output.items.insert(
                 start,

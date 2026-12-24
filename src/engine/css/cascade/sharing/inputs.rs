@@ -15,6 +15,7 @@ impl StyleSet {
             || element.shadow_root.borrow().is_some()
             || element.animation_style.borrow().is_some()
             || element.transition_style.borrow().is_some()
+            || element.composited_effects.borrow().is_some()
             || element.fullscreen.get()
             || element.popover_order.get() != 0
         {

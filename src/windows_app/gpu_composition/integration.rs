@@ -65,6 +65,8 @@ impl BrowserState {
         } else {
             None
         };
+        let motion_due = self.page_motion_frame_due();
+        let mut awaits_canvas = false;
         let result = (|| {
             if self
                 .gpu_composition_wait_since
@@ -91,6 +93,7 @@ impl BrowserState {
                     self.app.active_memory_budget,
                 )?);
             }
+            self.sample_page_motion();
             let scale = self.page_scale();
             let tab = self.tabs.active();
             let compositor = self.gpu_compositor.as_mut().unwrap();
@@ -102,7 +105,12 @@ impl BrowserState {
                 .frames
                 .update(&compositor.device, &tab.gpu_canvases)?;
             if !compositor.frames.ready(&tab.gpu_canvases) {
-                return Ok(false);
+                // A busy GPU can take long to finish a Canvas frame. Running effects go on
+                // meanwhile, over the frame it finished last.
+                if !motion_due || !compositor.frames.showable(&tab.gpu_canvases) {
+                    return Ok(false);
+                }
+                awaits_canvas = true;
             }
             compositor.paint(
                 &tab.page_layout,
@@ -132,9 +140,12 @@ impl BrowserState {
             return false;
         }
         if result == Ok(false) {
+            self.page_motion_waits();
             self.gpu_composition_pending = true;
             return self.gpu_content_active();
         }
+        self.gpu_composition_pending = awaits_canvas;
+        self.page_motion_delivered();
         self.gpu_frames_composed = self.gpu_frames_composed.saturating_add(1);
         self.gpu_last_submit_ms = begun.elapsed().as_secs_f64() * 1000.0;
         true
@@ -142,7 +153,7 @@ impl BrowserState {
 
     pub(in crate::windows_app) fn gpu_composition_report_json(&self) -> String {
         serde_json::json!({"active":self.gpu_content_active(),"frames_composed":self.gpu_frames_composed,
-            "last_submit_ms":self.gpu_last_submit_ms,"fallback_reason":self.gpu_fallback_reason,
+            "motion":self.motion_schedule.report(),"last_submit_ms":self.gpu_last_submit_ms,"fallback_reason":self.gpu_fallback_reason,
             "bitmap_cache":self.gpu_compositor.as_ref().map(|compositor|compositor.images.report()),
             "coverage_cache":self.gpu_compositor.as_ref().map(|compositor|compositor.coverage.report()),
             "scope":"native GPU submission; excludes GPU completion and DWM presentation"}).to_string()

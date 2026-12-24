@@ -96,6 +96,7 @@ impl ComputedStyle {
             isolated: false,
             mask_composites: Vec::new(),
             transform: transform::TransformList::default(),
+            composited: None,
             translate: Default::default(),
             rotate: Default::default(),
             scale: Default::default(),

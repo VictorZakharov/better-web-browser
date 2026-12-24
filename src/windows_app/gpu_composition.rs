@@ -9,6 +9,7 @@ mod integration;
 mod scheduling;
 pub(super) const RETRY_TIMER: usize = 27;
 mod leaves;
+pub(super) mod motion;
 mod painting;
 mod presentation;
 mod primitives;

@@ -1,6 +1,7 @@
 //! Native computed and underlying styles share one cascade; effects are a separate origin.
 use super::*;
 use crate::engine::css::selector_match::visited;
+use crate::engine::css::transform::motion::CompositedEffects;
 
 impl StyleSet {
     /// The full cascade; `compute_style` reuses an earlier result where it can.
@@ -120,6 +121,10 @@ impl StyleSet {
                 transition_declarations: &transition_declarations,
             },
         );
+        style.composited = node
+            .composited_effects()
+            .filter(|_| effects)
+            .and_then(|effects| applicable_effects(effects, matching, &inline_declarations));
         style.resolve_relative_units(
             self.viewport_width,
             self.viewport_height,
@@ -158,4 +163,26 @@ impl StyleSet {
         }
         style
     }
+}
+
+/// The effects that win over the element's own `!important` declarations.
+fn applicable_effects(
+    mut effects: Arc<CompositedEffects>,
+    matching: &[&Rule],
+    inline: &[Declaration],
+) -> Option<Arc<CompositedEffects>> {
+    let important = matching
+        .iter()
+        .flat_map(|rule| rule.declarations.iter())
+        .chain(inline)
+        .filter(|declaration| declaration.important);
+    for declaration in important {
+        if matches!(
+            declaration.name.as_str(),
+            "all" | "opacity" | "transform" | "translate" | "rotate" | "scale"
+        ) {
+            Arc::make_mut(&mut effects).yield_to_important(&declaration.name);
+        }
+    }
+    (!effects.is_empty()).then_some(effects)
 }

@@ -242,6 +242,9 @@ impl BrowserState {
         installation_timing.checkpoint(benchmark::InstallationStage::Images);
         let (glyph_epoch_changed, glyphs_changed, glyphs_redefined) =
             self.install_glyph_resources(&mut presentation, first_presentation);
+        if layout_changed {
+            self.page_motion_changed();
+        }
         installation_timing.checkpoint(benchmark::InstallationStage::Glyphs);
         self.reader_url = self
             .current_url()

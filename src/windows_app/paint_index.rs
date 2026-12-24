@@ -185,6 +185,7 @@ mod tests {
         let mut items = vec![DisplayItem::BeginOpacity {
             bounds,
             opacity: 0.5,
+            track: None,
         }];
         items.extend((0..300).map(|index| item(index as f32 * 10.0, 8.0)));
         items.push(DisplayItem::EndOpacity { bounds });
@@ -232,7 +233,11 @@ mod tests {
             height: 100.0,
         };
         let bounds = matrix.bounds(local);
-        let mut items = vec![DisplayItem::BeginTransform { bounds, matrix }];
+        let mut items = vec![DisplayItem::BeginTransform {
+            bounds,
+            matrix,
+            motion: None,
+        }];
         items.extend((0..300).map(|n| DisplayItem::SolidRect {
             rect: RectF {
                 x: n as f32 * 10.0,

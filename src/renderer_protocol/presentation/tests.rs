@@ -285,6 +285,7 @@ fn balanced_opacity_groups_round_trip_through_the_checked_codec() {
         DisplayItem::BeginOpacity {
             bounds,
             opacity: 0.5,
+            track: None,
         },
     );
     presentation

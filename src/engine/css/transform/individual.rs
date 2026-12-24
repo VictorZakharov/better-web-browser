@@ -61,6 +61,10 @@ impl ComputedStyle {
             || self.rotate.0.is_some()
             || self.scale.0.is_some()
             || !self.transform.is_none()
+            || self
+                .composited
+                .as_ref()
+                .is_some_and(|effects| effects.has_transform())
     }
 
     pub(crate) fn combined_transform(&self) -> TransformList {

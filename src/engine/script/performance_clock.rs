@@ -1,4 +1,5 @@
 //! HR-Time clock shared by Window and Worker hosts, independent of author Date APIs.
+use crate::engine::motion;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -6,6 +7,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 // initialization must not shift the origin of a newly created communicating realm.
 struct SharedClock {
     started: Instant,
+    /// `started` on the clock that other processes read.
+    started_micros: i64,
     epoch_ticks: u128,
 }
 static CLOCK: OnceLock<SharedClock> = OnceLock::new();
@@ -16,6 +19,7 @@ fn shared() -> &'static SharedClock {
             .unwrap_or_default()
             .as_micros()
             / 100,
+        started_micros: motion::clock::micros(),
         started: Instant::now(),
     })
 }
@@ -38,6 +42,12 @@ impl Default for PerformanceClock {
 impl PerformanceClock {
     pub(super) fn time_origin(&self) -> f64 {
         (shared().epoch_ticks + self.origin_ticks) as f64 / 10.0
+    }
+    /// A `performance.now()` value on the clock shared with the browser process.
+    pub(super) fn shared_micros(&self, milliseconds: f64) -> Option<i64> {
+        let origin = shared().started_micros + self.origin_ticks as i64 * 100;
+        // Beyond a century of microseconds the sum below could overflow.
+        (milliseconds.abs() < 4e12).then(|| origin + (milliseconds * 1000.0) as i64)
     }
     pub(super) fn now(&self) -> f64 {
         (current_ticks() - self.origin_ticks) as f64 / 10.0

@@ -202,6 +202,7 @@ pub(super) unsafe fn flush_due_for_message(app: &BrowserApplication, message_win
     // input dispatch too, so continuous hardware input cannot starve painting.
     if let Some((_, state)) = app.browser_for_message(message_window) {
         (*state).service_due_script_runtime();
+        (*state).service_due_page_motion();
     }
 }
 
@@ -210,14 +211,22 @@ pub(super) unsafe fn next_window_deadline(app: &BrowserApplication) -> Option<In
         .into_iter()
         .filter_map(|window| {
             let state = &*app.state_pointer(window)?;
-            if state.processing_background_tab || state.renderer_clock_pending {
+            if state.processing_background_tab {
                 return None;
+            }
+            if state.renderer_clock_pending {
+                return state.page_motion_deadline();
             }
             let owner = state
                 .navigation
                 .active_document()
                 .map(|document| (state.tabs.active_id(), document));
-            state.runtime_wakeup.deadline(owner)
+            state
+                .runtime_wakeup
+                .deadline(owner)
+                .into_iter()
+                .chain(state.page_motion_deadline())
+                .min()
         })
         .min()
 }
@@ -227,6 +236,7 @@ pub(super) unsafe fn flush_due_windows(app: &BrowserApplication) {
     for window in app.window_handles() {
         if let Some(state) = app.state_pointer(window) {
             (*state).service_due_script_runtime();
+            (*state).service_due_page_motion();
         }
     }
 }

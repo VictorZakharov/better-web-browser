@@ -26,11 +26,13 @@ fn invalid_transform_suppresses_the_whole_subtree_not_just_its_boundary() {
                 DisplayItem::BeginTransform {
                     bounds: rect(),
                     matrix: Affine2D([coefficient, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                    motion: None,
                 },
                 paint(),
                 DisplayItem::BeginTransform {
                     bounds: rect(),
                     matrix: Affine2D::IDENTITY,
+                    motion: None,
                 },
                 paint(),
                 DisplayItem::EndTransform { bounds: rect() },
@@ -57,6 +59,7 @@ fn singular_matrices_are_valid_css_values_and_remain_balanced_over_ipc() {
             DisplayItem::BeginTransform {
                 bounds: rect(),
                 matrix: Affine2D([0.0; 6]),
+                motion: None,
             },
             paint(),
             DisplayItem::EndTransform { bounds: rect() },
