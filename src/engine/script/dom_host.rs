@@ -364,11 +364,7 @@ pub(super) fn dom_host_call(
             let node = (!wanted.is_empty())
                 .then_some(root)
                 .flatten()
-                .and_then(|root| {
-                    Node::find_descendant(&root, &mut |node| {
-                        node.attr_ref("id").is_some_and(|id| *id == *wanted)
-                    })
-                });
+                .and_then(|root| Node::descendant_with_id(&root, &wanted));
             JsValue::from(node.map(|node| state.id_for(&node)).unwrap_or_default())
         }
         "namedPropertyNames" => js_string(named_property_names(state)),

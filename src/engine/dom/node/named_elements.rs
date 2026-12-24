@@ -48,6 +48,11 @@ pub(in crate::engine::dom) fn count_element_link() {
     ELEMENT_LINKS.set(ELEMENT_LINKS.get().wrapping_add(1));
 }
 
+/// Equal while no element was given a parent, taken from one, or gained a shadow root.
+pub(super) fn element_links() -> u64 {
+    ELEMENT_LINKS.get()
+}
+
 impl Node {
     /// `root` and its descendants of this tag name, in tree order.
     pub(crate) fn elements_named<'a>(
