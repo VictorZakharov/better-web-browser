@@ -221,6 +221,7 @@ mod popover;
 mod private_bridge;
 mod published_geometry;
 mod ranges;
+mod repeated_walks;
 mod request_state;
 mod resize_observer;
 mod scoped_invalidation;

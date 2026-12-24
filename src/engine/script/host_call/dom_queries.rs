@@ -7,6 +7,47 @@ pub(in crate::engine::script) fn parent(state: &mut HostState, id: u32) -> u32 {
     parent.map(|node| state.id_for(&node)).unwrap_or_default()
 }
 
+/// The first or the last child.
+pub(in crate::engine::script) fn end_child(state: &mut HostState, id: u32, first: bool) -> u32 {
+    let child = state.node(id).and_then(|node| {
+        let children = node.children.borrow();
+        if first {
+            children.first()
+        } else {
+            children.last()
+        }
+        .cloned()
+    });
+    child.map(|node| state.id_for(&node)).unwrap_or_default()
+}
+
+pub(in crate::engine::script) fn query(state: &mut HostState, root: u32, selector: &str) -> u32 {
+    let found = state
+        .node(root)
+        .and_then(|root| query_selector(&root, selector));
+    found.map(|node| state.id_for(&node)).unwrap_or_default()
+}
+
+pub(in crate::engine::script) fn closest(state: &mut HostState, id: u32, selector: &str) -> u32 {
+    let found = state
+        .node(id)
+        .and_then(|node| closest_matching_element(&node, selector));
+    found.map(|node| state.id_for(&node)).unwrap_or_default()
+}
+
+pub(in crate::engine::script) fn matches(state: &HostState, id: u32, selector: &str) -> bool {
+    state
+        .node(id)
+        .is_some_and(|node| matches_selector_list(&node, selector))
+}
+
+/// Where the shared change counts hold this node's.
+pub(in crate::engine::script) fn slot(state: &HostState, id: u32) -> u32 {
+    state.node(id).map_or(0, |node| {
+        crate::engine::dom::node::change_count::node_slot(node.id())
+    })
+}
+
 pub(in crate::engine::script) fn is_inclusive_ancestor(
     state: &HostState,
     ancestor: u32,
@@ -115,20 +156,10 @@ pub(super) fn dispatch(
                 .zip(state.node(argument_id(args, 2)))
                 .map_or(0, |(first, second)| tree_position(&first, &second)),
         ),
-        "firstChild" => {
-            let child = state
-                .node(argument_id(args, 1))
-                .and_then(|node| node.children.borrow().first().cloned());
-            JsValue::from(child.map(|node| state.id_for(&node)).unwrap_or_default())
-        }
-        "lastChild" => {
-            let child = state
-                .node(argument_id(args, 1))
-                .and_then(|node| node.children.borrow().last().cloned());
-            JsValue::from(child.map(|node| state.id_for(&node)).unwrap_or_default())
-        }
-        "nextSibling" => JsValue::from(sibling_id(state, args, true)),
-        "previousSibling" => JsValue::from(sibling_id(state, args, false)),
+        "firstChild" => JsValue::from(end_child(state, argument_id(args, 1), true)),
+        "lastChild" => JsValue::from(end_child(state, argument_id(args, 1), false)),
+        "nextSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), true)),
+        "previousSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), false)),
         "children" => {
             let children = state
                 .node(argument_id(args, 1))
@@ -159,13 +190,11 @@ pub(super) fn dispatch(
                 .unwrap_or_default();
             js_string(value)
         }
-        "query" => {
-            let selector = argument_string(args, 2)?;
-            let node = state
-                .node(argument_id(args, 1))
-                .and_then(|root| query_selector(&root, &selector));
-            JsValue::from(node.map(|node| state.id_for(&node)).unwrap_or_default())
-        }
+        "query" => JsValue::from(query(
+            state,
+            argument_id(args, 1),
+            &argument_string(args, 2)?,
+        )),
         // Advances with every change to the node's tree, so script can keep what it derived
         // from the tree until then.
         "treeVersion" => JsValue::Number(
@@ -175,6 +204,7 @@ pub(super) fn dispatch(
         ),
         // Advances with every change to the node itself, its attributes included.
         "nodeVersion" => JsValue::Number(version(state, argument_id(args, 1))),
+        "nodeSlot" => JsValue::from(slot(state, argument_id(args, 1))),
         "isConnected" => JsValue::Boolean(is_connected(state, argument_id(args, 1))),
         "queryAll" => {
             let selector = argument_string(args, 2)?;
@@ -184,13 +214,11 @@ pub(super) fn dispatch(
                 .unwrap_or_default();
             js_string(join_node_ids(state, &nodes, false))
         }
-        "matches" => {
-            let selector = argument_string(args, 2)?;
-            let matches = state
-                .node(argument_id(args, 1))
-                .is_some_and(|node| matches_selector_list(&node, &selector));
-            JsValue::from(matches)
-        }
+        "matches" => JsValue::from(matches(
+            state,
+            argument_id(args, 1),
+            &argument_string(args, 2)?,
+        )),
         "setFocus" => {
             let next = state
                 .node(argument_id(args, 1))
@@ -198,13 +226,11 @@ pub(super) fn dispatch(
             state.set_focus_target(next);
             JsValue::undefined()
         }
-        "closest" => {
-            let selector = argument_string(args, 2)?;
-            let closest = state
-                .node(argument_id(args, 1))
-                .and_then(|node| closest_matching_element(&node, &selector));
-            JsValue::from(closest.map(|node| state.id_for(&node)).unwrap_or_default())
-        }
+        "closest" => JsValue::from(closest(
+            state,
+            argument_id(args, 1),
+            &argument_string(args, 2)?,
+        )),
         "layoutRect" | "layoutBoxRect" => {
             state.flush_layout_if_needed();
             let rect = state.node(argument_id(args, 1)).and_then(|node| {

@@ -3,10 +3,11 @@
     const attributeStates = new WeakMap();
     const readAttributeValue = attribute => {
         const state = attributeStates.get(attribute);
-        if (state.element && state.changes !== domChanges[0]) {
+        const changes = state.element ? changesOf(state.element) : state.changes;
+        if (state.changes !== changes) {
             const value = host('attrGetNs', nodeId(state.element), state.namespace || '', state.localName);
             if (value !== null) state.value = value;
-            state.changes = domChanges[0];
+            state.changes = changes;
         }
         return state.value;
     };

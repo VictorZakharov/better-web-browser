@@ -106,13 +106,13 @@
         get nodeName() { return this.__nodeName; }
         get ownerDocument() { return wrap(host('ownerDocument', nodeId(this))); }
         get baseURI() { return this.ownerDocument?.baseURI || null; }
-        get parentNode() { return wrap(host('parent', nodeId(this))); }
+        get parentNode() { return linkedNode(this, 'parent'); }
         get parentElement() { const parent = this.parentNode; return parent?.nodeType === 1 ? parent : null; }
         get assignedSlot() { return wrap(host('assignedSlot', nodeId(this))); }
-        get firstChild() { return wrap(host('firstChild', nodeId(this))); }
-        get lastChild() { return wrap(host('lastChild', nodeId(this))); }
-        get nextSibling() { return wrap(host('nextSibling', nodeId(this))); }
-        get previousSibling() { return wrap(host('previousSibling', nodeId(this))); }
+        get firstChild() { return linkedNode(this, 'firstChild'); }
+        get lastChild() { return linkedNode(this, 'lastChild'); }
+        get nextSibling() { return siblingNode(this, true); }
+        get previousSibling() { return siblingNode(this, false); }
         get childNodes() { return childCollection(this, false); }
         get textContent() { return host('textGet', nodeId(this)); }
         set textContent(value) {

@@ -118,8 +118,8 @@ impl Node {
         ));
         let pseudo = Self::create_element_for(origin, tag_name);
         let text = Self::create_text_for(origin, contents);
-        pseudo.parent.set(Some(Rc::downgrade(origin)));
-        text.parent.set(Some(Rc::downgrade(&pseudo)));
+        pseudo.set_parent(Some(origin));
+        text.set_parent(Some(&pseudo));
         pseudo.children.borrow_mut().push(text);
         pseudo
     }

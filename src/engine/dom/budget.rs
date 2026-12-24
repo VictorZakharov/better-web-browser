@@ -29,7 +29,7 @@ pub(super) fn enforce(dom: &Dom) -> DomLimitReport {
                 stack.push((child.clone(), depth + 1));
                 retained.push(child);
             } else {
-                child.parent.set(None);
+                child.set_parent(None);
                 report.removed_nodes += discard_subtree(child);
             }
         }
@@ -55,7 +55,7 @@ pub(super) fn enforce(dom: &Dom) -> DomLimitReport {
 
 fn discard_children(node: &NodeRef, report: &mut DomLimitReport) {
     for child in std::mem::take(&mut *node.children.borrow_mut()) {
-        child.parent.set(None);
+        child.set_parent(None);
         report.removed_nodes += discard_subtree(child);
     }
 }
@@ -75,7 +75,7 @@ fn discard_subtree(root: NodeRef) -> usize {
     while let Some(node) = stack.pop() {
         removed += 1;
         for child in std::mem::take(&mut *node.children.borrow_mut()) {
-            child.parent.set(None);
+            child.set_parent(None);
             stack.push(child);
         }
         if let Some(template) = node

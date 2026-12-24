@@ -137,7 +137,7 @@ impl Dom {
         }
         let appended = index == parent.children.borrow().len();
         self.parser_render_inserted(parent, &child, appended);
-        child.parent.set(Some(std::rc::Rc::downgrade(parent)));
+        child.set_parent(Some(parent));
         parent.children.borrow_mut().insert(index, child.clone());
         if !self.parser_depth_check.get() && !self.within_parser_depth_budget(parent, &child) {
             self.parser_depth_check.set(true);

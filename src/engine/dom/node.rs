@@ -16,10 +16,14 @@ pub(crate) mod control_values;
 mod control_version;
 mod document_base;
 mod focus;
+mod identified_elements;
+mod named_elements;
+pub(super) use named_elements::count_element_link;
 mod node_map;
 mod popover;
 mod resource_version;
 pub(crate) mod stylesheets;
+mod walk;
 
 use crate::engine::AdoptedStyleSheet;
 use html5ever::{Attribute, QualName};
@@ -333,7 +337,7 @@ impl Node {
             ancestor = node.shadow_including_parent();
             ancestors.push(node);
         }
-        change_count::count_change();
+        change_count::count_change(self.id);
         let version = root_identity.bump_mutation_version();
         if names_resources {
             root_identity.resource_version.set(version);

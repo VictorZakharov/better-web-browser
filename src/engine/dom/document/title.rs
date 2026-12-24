@@ -20,7 +20,7 @@ pub(super) fn document_title(document: &NodeRef) -> String {
             .find(|node| is(node, SVG, "title"))
             .cloned()
     } else {
-        Node::descendants(document).find(|node| is(node, HTML, "title"))
+        Node::elements_named(document, "title").find(|node| is(node, HTML, "title"))
     };
     let Some(title) = title else {
         return String::new();

@@ -69,8 +69,8 @@ pub(super) fn join_node_ids(
         .join(",")
 }
 
-pub(super) fn sibling_id(state: &mut HostState, arguments: &[JsValue], next: bool) -> u32 {
-    let Some(node) = state.node(argument_id(arguments, 1)) else {
+pub(super) fn sibling_id(state: &mut HostState, id: u32, next: bool) -> u32 {
+    let Some(node) = state.node(id) else {
         return 0;
     };
     let Some(parent) = node.parent() else {
@@ -123,19 +123,43 @@ fn compiled_selector_list(text: &str) -> Option<Rc<crate::engine::css::CompiledS
 
 pub(super) fn query_selector(root: &NodeRef, selector: &str) -> Option<NodeRef> {
     let selector = compiled_selector_list(selector)?;
-    Node::descendants(root)
-        .skip(1)
-        .find(|node| node.element().is_some() && selector.matches_with_scope(node, root))
+    // The first match may be near, so asking for it alone never makes a list.
+    if let Some(list) = selector
+        .only_tag()
+        .and_then(|tag| Node::known_elements_named(root, tag, false))
+    {
+        return list
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .find(|node| node.id() != root.id() && selector.matches_with_scope(node, root));
+    }
+    Node::find_descendant(root, &mut |node| {
+        node.element().is_some() && selector.matches_with_scope(node, root)
+    })
 }
 
 pub(super) fn query_selector_all(root: &NodeRef, selector: &str) -> Vec<NodeRef> {
     let Some(selector) = compiled_selector_list(selector) else {
         return Vec::new();
     };
-    Node::descendants(root)
-        .skip(1)
-        .filter(|node| node.element().is_some() && selector.matches_with_scope(node, root))
-        .collect()
+    if let Some(list) = selector
+        .only_tag()
+        .and_then(|tag| Node::known_elements_named(root, tag, true))
+    {
+        return list
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .filter(|node| node.id() != root.id() && selector.matches_with_scope(node, root))
+            .collect();
+    }
+    let mut found = Vec::new();
+    Node::find_descendant(root, &mut |node| {
+        if node.element().is_some() && selector.matches_with_scope(node, root) {
+            found.push(node.clone());
+        }
+        false
+    });
+    found
 }
 
 pub(super) fn matches_selector_list(node: &NodeRef, selector: &str) -> bool {

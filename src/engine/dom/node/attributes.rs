@@ -1,7 +1,10 @@
 //! Borrowed attribute reads for read-only DOM and selector operations.
+use super::identified_elements::count_id_change;
 use super::{ElementData, Node};
 use html5ever::Attribute;
+use html5ever::tendril::StrTendril;
 use std::cell::{Ref, RefCell, RefMut};
+use std::ops::{Deref, DerefMut};
 
 /// An element's `class` tokens, split once for selector matching. Selector-heavy work
 /// (style matching, `querySelectorAll`) tests classes far more often than they change, and
@@ -9,11 +12,51 @@ use std::cell::{Ref, RefCell, RefMut};
 #[derive(Debug, Default)]
 pub(crate) struct ClassTokens(RefCell<Option<Box<[Box<str>]>>>);
 
+/// Attributes borrowed for a change, which says afterwards whether the id was changed.
+pub(crate) struct AttributesMut<'a> {
+    attributes: RefMut<'a, Vec<Attribute>>,
+    id: Option<StrTendril>,
+}
+
+impl Deref for AttributesMut<'_> {
+    type Target = Vec<Attribute>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.attributes
+    }
+}
+
+impl DerefMut for AttributesMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.attributes
+    }
+}
+
+impl Drop for AttributesMut<'_> {
+    fn drop(&mut self) {
+        if id_among(&self.attributes) != self.id.as_ref() {
+            count_id_change();
+        }
+    }
+}
+
+/// The value `Node::attr_ref` answers for `id`.
+fn id_among(attributes: &[Attribute]) -> Option<&StrTendril> {
+    attributes
+        .iter()
+        .find(|attribute| attribute.name.local.as_ref().eq_ignore_ascii_case("id"))
+        .map(|attribute| &attribute.value)
+}
+
 impl ElementData {
     /// Mutable attributes. Every attribute change goes through here so derived caches reset.
-    pub(crate) fn attrs_mut(&self) -> RefMut<'_, Vec<Attribute>> {
+    pub(crate) fn attrs_mut(&self) -> AttributesMut<'_> {
         self.class_tokens.0.borrow_mut().take();
-        self.attrs.borrow_mut()
+        let attributes = self.attrs.borrow_mut();
+        AttributesMut {
+            id: id_among(&attributes).cloned(),
+            attributes,
+        }
     }
 
     fn with_class_tokens<T>(&self, read: impl FnOnce(&[Box<str>]) -> T) -> T {

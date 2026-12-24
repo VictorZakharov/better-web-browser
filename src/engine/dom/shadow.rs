@@ -90,6 +90,7 @@ impl Node {
             }),
         );
         *element.shadow_root.borrow_mut() = Some(root.clone());
+        super::node::count_element_link();
         host.mark_mutated();
         Some(root)
     }

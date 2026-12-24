@@ -179,6 +179,6 @@ impl Dom {
     }
 
     pub fn elements_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = NodeRef> + 'a {
-        Node::descendants(&self.document).filter(move |node| node.tag_name() == Some(name))
+        Node::elements_named(&self.document, name)
     }
 }

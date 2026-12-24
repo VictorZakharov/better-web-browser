@@ -104,7 +104,7 @@ impl Node {
             index -= 1;
         }
         remove_from_parent(&child);
-        child.parent.set(Some(Rc::downgrade(parent)));
+        child.set_parent(Some(parent));
         parent.children.borrow_mut().insert(index, child.clone());
         if child.has_focus_within() {
             Node::set_focus_within_ancestors(parent, true);
@@ -258,7 +258,7 @@ pub(super) fn subtree_height(root: &NodeRef) -> usize {
 
 pub(super) fn append_node(parent: &NodeRef, child: NodeRef) {
     debug_assert!(child.parent().is_none());
-    child.parent.set(Some(Rc::downgrade(parent)));
+    child.set_parent(Some(parent));
     parent.children.borrow_mut().push(child.clone());
     if child.has_focus_within() {
         Node::set_focus_within_ancestors(parent, true);
@@ -299,7 +299,7 @@ pub(super) fn remove_from_parent(target: &NodeRef) {
             Node::set_focus_within_ancestors(&parent, false);
         }
         parent.children.borrow_mut().remove(index);
-        target.parent.set(None);
+        target.set_parent(None);
         Node::stylesheet_subtree_removed(target);
         Node::control_child_changed(&parent);
         parent.mark_child_mutated(target);
@@ -312,7 +312,7 @@ fn clear_children(node: &NodeRef) {
     let only_text = children.iter().all(|child| child.is_character_data());
     let contained_focus = children.iter().any(|child| child.has_focus_within());
     for child in children.drain(..) {
-        child.parent.set(None);
+        child.set_parent(None);
         Node::stylesheet_subtree_removed(&child);
     }
     drop(children);

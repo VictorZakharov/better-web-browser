@@ -1,4 +1,4 @@
-//! The name of the native operation a script call asks for.
+//! Short strings of a script call: the native operation it asks for, or a selector.
 use std::ops::Deref;
 
 /// Longer than every operation the browser defines.

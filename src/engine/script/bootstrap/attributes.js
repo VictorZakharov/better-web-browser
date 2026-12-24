@@ -94,7 +94,7 @@
     const snapshotAttributes = element => {
         const state = cacheForAttributes(element);
         // Iterating `attributes` asks for the length and one item per step.
-        const changes = domChanges[0];
+        const changes = changesOf(element);
         if (state.snapshot !== null && state.changes === changes) return state.snapshot;
         state.changes = changes;
         const version = host('nodeVersion', nodeId(element));
