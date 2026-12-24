@@ -1,6 +1,9 @@
-//! Answers a page asks for thousands of times a second. They take node ids, return
-//! a number or a boolean and have no side effects, so they need no argument list.
+//! Answers a page asks for thousands of times a second. They take node ids and at most a
+//! selector, return a number or a boolean and have no side effects, so they need no
+//! argument list.
+use super::operation::Operation;
 use super::*;
+use crate::engine::script::binding_helpers::sibling_id;
 use crate::engine::script::host_call::dom_queries;
 
 enum Answer {
@@ -19,7 +22,9 @@ pub(super) fn answer(
 ) -> bool {
     let ids = match operation {
         "performanceNow" => 0,
-        "parent" | "documentHead" | "documentBody" | "isConnected" | "nodeVersion" => 1,
+        "parent" | "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
+        | "documentHead" | "documentBody" | "isConnected" | "nodeVersion" | "nodeSlot"
+        | "query" | "closest" | "matches" => 1,
         "isInclusiveAncestor" => 2,
         _ => return false,
     };
@@ -30,6 +35,18 @@ pub(super) fn answer(
         };
         *node = id.value();
     }
+    let selector = match operation {
+        "query" | "closest" | "matches" => {
+            let text = arguments.get(2);
+            // The general path reports what is wrong with other values.
+            if !text.is_string() {
+                return false;
+            }
+            Some(Operation::read(scope, text))
+        }
+        _ => None,
+    };
+    let selector = selector.as_deref().unwrap_or_default();
     let Some(bridge) = scope.get_current_context().get_slot::<HostBridge>() else {
         return false;
     };
@@ -45,6 +62,14 @@ pub(super) fn answer(
     let answer = match operation {
         "performanceNow" => Answer::Number(state.performance_clock.now()),
         "parent" => Answer::Id(dom_queries::parent(&mut state, first)),
+        "firstChild" => Answer::Id(dom_queries::end_child(&mut state, first, true)),
+        "lastChild" => Answer::Id(dom_queries::end_child(&mut state, first, false)),
+        "nextSibling" => Answer::Id(sibling_id(&mut state, first, true)),
+        "previousSibling" => Answer::Id(sibling_id(&mut state, first, false)),
+        "query" => Answer::Id(dom_queries::query(&mut state, first, selector)),
+        "closest" => Answer::Id(dom_queries::closest(&mut state, first, selector)),
+        "matches" => Answer::Boolean(dom_queries::matches(&state, first, selector)),
+        "nodeSlot" => Answer::Id(dom_queries::slot(&state, first)),
         "documentHead" => Answer::Id(dom_queries::document_head(&mut state, first)),
         "documentBody" => Answer::Id(dom_queries::document_body(&mut state, first)),
         "isConnected" => Answer::Boolean(dom_queries::is_connected(&state, first)),

@@ -54,7 +54,7 @@
         }
         _tokens() {
             const { element, attribute } = tokenListTarget(this);
-            return parseTokenSet(element.getAttribute(attribute) || '');
+            return parseTokenSet(attributeText(element, attribute) || '');
         }
         _set(tokens) { this.element.setAttribute(this.attribute, [...new Set(tokens)].join(' ')); }
         _validated(tokens) {
@@ -66,7 +66,10 @@
             }
             return strings;
         }
-        contains(token) { return tokenListTarget(this)._tokens().includes(String(token)); }
+        contains(token) {
+            const { element, attribute } = tokenListTarget(this);
+            return parseTokenSet(attributeText(element, attribute) || '').includes(String(token));
+        }
         add(...tokens) { this._set(this._tokens().concat(this._validated(tokens))); }
         remove(...tokens) {
             const remove = new Set(this._validated(tokens));

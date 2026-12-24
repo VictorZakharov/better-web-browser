@@ -82,7 +82,7 @@
     const shadowSlots = root => list(host('queryAll', nodeId(root), 'slot'));
     const slotNodes = slot => list(host('assignedNodes', nodeId(slot), false));
     const slotChildren = slot => list(host('children', nodeId(slot)));
-    const nativeParent = node => wrap(host('parent', nodeId(node)));
+    const nativeParent = node => linkedNode(node, 'parent');
     const nativeRoot = node => wrap(host('rootNode', nodeId(node), false));
     const nativeEventDispatch = EventTarget.prototype.dispatchEvent;
     const applyNative = Reflect.apply;

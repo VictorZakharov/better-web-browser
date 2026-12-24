@@ -250,9 +250,9 @@
         set name(value) { this.setAttribute('name', value); }
         get type() { return this.getAttribute('type') || ''; }
         set type(value) { this.setAttribute('type', value); }
-        get disabled() { return this.hasAttribute('disabled'); }
+        get disabled() { return attributeText(this, 'disabled') !== null; }
         set disabled(value) { this.toggleAttribute('disabled', !!value); }
-        get hidden() { return this.hasAttribute('hidden'); }
+        get hidden() { return attributeText(this, 'hidden') !== null; }
         set hidden(value) { this.toggleAttribute('hidden', !!value); }
         get dataset() {
             const element = this;

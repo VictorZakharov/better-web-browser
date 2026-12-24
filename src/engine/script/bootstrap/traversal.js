@@ -27,7 +27,7 @@
     }
 
     const traversalChildren = node => list(host('children', nodeId(node)));
-    const traversalParent = node => wrap(host('parent', nodeId(node)));
+    const traversalParent = node => linkedNode(node, 'parent');
     const traversalChild = (node, first) => {
         const children = traversalChildren(node);
         return children.length ? children[first ? 0 : children.length - 1] : null;

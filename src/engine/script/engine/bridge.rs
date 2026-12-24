@@ -223,7 +223,7 @@ fn host_call_callback(
         image_decode::dispatch(scope, operation, arguments, return_value);
         return;
     }
-    if operation == "domChangeCount" {
+    if operation == "nodeChangeCounts" {
         change_count::dispatch(scope, return_value);
         return;
     }

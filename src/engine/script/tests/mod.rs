@@ -250,6 +250,7 @@ mod text_direction;
 mod text_encoding;
 mod text_tracks;
 mod timer_diagnostics;
+mod repeated_walks;
 mod traversal;
 mod video_frames;
 mod web_animations;
