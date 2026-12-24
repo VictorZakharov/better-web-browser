@@ -37,6 +37,16 @@ fn invalid_coordinate_invalidates_the_entire_declaration() {
         "skew(10%)",
         "matrix(1,0,0,1,0,NaN)",
         "rotateX(20deg)",
+        "translate3d(1px, 2px)",
+        "translate3d(1px, 2px, 10%)",
+        "translate3d(1px, 2px, auto)",
+        "translate3d(1px 2px 0)",
+        "translateZ(5%)",
+        "translateZ(3)",
+        "scale3d(1, 2)",
+        "scale3d(1, 2, 1px)",
+        "rotate3d(1, 0, 0, 20deg)",
+        "perspective(100px)",
     ] {
         assert!(parse_transform(value).is_none(), "{value}");
     }
@@ -63,6 +73,28 @@ fn scale_rotation_and_skew_admit_real_nonidentity_2d_matrices() {
     let (x, y) = rotation.point(10.0, 0.0);
     assert!(x.abs() < 0.00001 && (y - 10.0).abs() < 0.00001);
     assert!(parse_transform("skewX(calc(45deg))").is_some());
+}
+
+#[test]
+fn three_dimensional_functions_within_the_page_are_their_flat_ones() {
+    for (deep, flat) in [
+        ("translate3d(10px, 50%, 0)", "translate(10px, 50%)"),
+        (
+            "TRANSLATE3D(calc(4px * -.35), 1em, 30px)",
+            "translate(-1.4px, 1em)",
+        ),
+        ("translateZ(0)", "translate(0px)"),
+        (
+            "scale3d(2, .5, 3) rotateZ(30deg)",
+            "scale(2, .5) rotate(30deg)",
+        ),
+        ("scaleZ(4)", "scale(1)"),
+    ] {
+        let matrix = |value| parse_transform(value).unwrap().matrix(100.0, 80.0, 16.0);
+        assert_eq!(matrix(deep), matrix(flat), "{deep}");
+        // Even one that moves nothing establishes a containing block and stacking context.
+        assert!(!parse_transform(deep).unwrap().is_none(), "{deep}");
+    }
 }
 
 #[test]

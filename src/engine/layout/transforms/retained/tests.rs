@@ -114,6 +114,7 @@ fn moved_groups_match_a_full_layout() {
         "transform:translate(0,0)",
         "transform:translate(10%,-20%)",
         "translate:5px 4px",
+        "transform:translate3d(calc(var(--x) * -.35),2px,0)",
         "transform:translate(0,60px)",
         "transform:translate(170px,-40px)",
     ] {
