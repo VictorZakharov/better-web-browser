@@ -8,7 +8,7 @@ pub(super) fn constrain(
     auto_height: bool,
     style: &ComputedStyle,
     containing: InlineContainingBlock,
-    viewport: RectF,
+    viewport: &LayoutViewport,
 ) -> (f32, f32) {
     // CSS 2.2 10.4/10.7: min/max constraints apply to replaced elements too.
     // With both dimensions auto, preserve the intrinsic ratio where constraints permit it.
@@ -98,7 +98,7 @@ mod tests {
                     true,
                     &style,
                     containing,
-                    RectF::default()
+                    &LayoutViewport::new(1.0, 1.0),
                 ),
                 expected
             );

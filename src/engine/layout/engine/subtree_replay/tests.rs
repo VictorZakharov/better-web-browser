@@ -9,6 +9,7 @@ mod overflow;
 mod positioned;
 mod settling;
 mod snapshot;
+mod viewport;
 
 const WIDTH: f32 = 800.0;
 const HEIGHT: f32 = 600.0;

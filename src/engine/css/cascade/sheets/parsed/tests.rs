@@ -22,8 +22,10 @@ fn compile(
     previous: Option<&CompiledRules>,
     limit: usize,
 ) -> CompiledRules {
+    let recording = Recording::start();
     let (rules, parsed) = assemble_with_limit(&mut inputs, environment, previous, limit);
     CompiledRules {
+        media_answers: recording.finish(),
         index: RuleIndex::new(&rules),
         nonlocal_dependencies: super::super::dependencies::NonlocalDependencies::for_rules(&rules),
         cross_tree_or_scoped: super::super::dependencies::cross_tree_or_scoped(&rules),
@@ -230,4 +232,41 @@ fn shared_chunks_do_not_outlive_their_last_live_cascade() {
     assert!(weak.upgrade().is_some());
     drop(updated);
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn another_media_answer_keeps_the_rules_outside_its_block() {
+    const SOURCE: &str = "/* c */ .a, .b {color:red} @media (max-width:500px) {.c {color:blue} \
+        @layer {.d {color:navy}}} .e {color:lime; & i {top:0}} @layer {.f {margin:1px}} \
+        .g {@media (max-width:500px) {left:1px}} @supports (color:red) {.h {width:1px}} .i {top:1px}";
+    let at = |width| MediaEnvironment::new(width, 600.0, 1.0, false);
+    let sheet = || vec![input(SOURCE)];
+    let wide = compile(sheet(), at(800.0), None, 100);
+    let narrow = compile(sheet(), at(400.0), Some(&wide), 100);
+    let fresh = compile(sheet(), at(400.0), None, 100);
+    assert!(!Rc::ptr_eq(&wide.parsed[0], &narrow.parsed[0]));
+    assert_eq!(narrow.rules.len(), fresh.rules.len());
+    for (kept, parsed) in narrow.rules.iter().zip(&fresh.rules) {
+        assert_eq!(format!("{kept:?}"), format!("{parsed:?}"));
+    }
+    let shared = |set: &CompiledRules, other: &CompiledRules| {
+        let known = other.rules.iter().map(Rule::data_ptr).collect::<Vec<_>>();
+        set.rules
+            .iter()
+            .filter(|rule| known.contains(&rule.data_ptr()))
+            .count()
+    };
+    assert_eq!(wide.rules.len(), 8);
+    // All but the rule that contains a query itself.
+    assert_eq!(shared(&narrow, &wide), 7);
+    // And back, from the narrow parse.
+    let again = compile(sheet(), at(800.0), Some(&narrow), 100);
+    assert_eq!(shared(&again, &wide), 7);
+    assert_eq!(format!("{:?}", again.rules), format!("{:?}", wide.rules));
+    // A budget that ends inside a repeated rule cuts it like a parse does.
+    for limit in 1..8 {
+        let cut = compile(sheet(), at(400.0), Some(&wide), limit);
+        let parsed = compile(sheet(), at(400.0), None, limit);
+        assert_eq!(format!("{:?}", cut.rules), format!("{:?}", parsed.rules));
+    }
 }

@@ -44,7 +44,7 @@ pub(super) fn width_from_height(
 pub(super) fn automatic_outer_width(
     style: &ComputedStyle,
     percentage_height_basis: Option<f32>,
-    viewport: RectF,
+    viewport: &LayoutViewport,
     horizontal_insets: f32,
     vertical_insets: f32,
 ) -> Option<f32> {

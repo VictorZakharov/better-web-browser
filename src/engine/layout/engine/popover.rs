@@ -50,12 +50,7 @@ pub(super) fn append_top_layer<M: TextMeasurer>(
             replayed_roots: Default::default(),
             absolute_scope: Default::default(),
             subgrid_rows: HashMap::new(),
-            viewport: RectF {
-                x: 0.0,
-                y: 0.0,
-                width: width.max(1.0),
-                height: height.max(1.0),
-            },
+            viewport: LayoutViewport::new(width, height),
             output: LayoutOutput {
                 background: Color::TRANSPARENT,
                 content_height: height,

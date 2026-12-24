@@ -118,7 +118,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             specified_height.is_none(),
             style,
             containing_block,
-            self.viewport,
+            &self.viewport,
         );
         let outer_width = width + margin.horizontal() + padding.horizontal() + border.horizontal();
         let outer_height = height + margin.vertical() + padding.vertical() + border.vertical();

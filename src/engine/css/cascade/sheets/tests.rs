@@ -9,7 +9,8 @@ fn shares_only_identical_rule_inputs_and_never_computed_styles() {
     second.clear_computed_styles();
     assert!(!first.styles.is_empty());
     assert!(second.styles.is_empty());
-    assert!(!Rc::ptr_eq(
+    // No media query tells these widths apart.
+    assert!(Rc::ptr_eq(
         &first.compiled,
         &StyleSet::from_dom(&dom, &[], 900.0).compiled
     ));
@@ -158,7 +159,9 @@ fn shadow_scopes_adopted_sources_and_media_invalidate_sharing() {
     let visible = StyleSet::from_dom(&dom, &[], 1000.0);
     assert!(!visible.compiled.rules.is_empty());
     let weak = Rc::downgrade(&visible.compiled);
-    drop(visible);
+    // Its only rules are those the sheet had without a media query, so they are the same ones.
+    assert!(Rc::ptr_eq(&edited.compiled, &visible.compiled));
+    drop((edited, visible));
     assert!(
         weak.upgrade().is_none(),
         "the global lookup must not retain compiled sources"
@@ -198,4 +201,24 @@ fn source_urls_and_source_order_are_part_of_compiled_rule_identity() {
         environment,
     );
     assert!(!Rc::ptr_eq(&first, &base_changed));
+}
+
+#[test]
+fn a_width_that_changes_a_media_answer_has_its_own_rules() {
+    let dom = dom::parse(
+        "<style>p {color:red} @media (min-width:850px) {p {color:blue}}</style><p>x</p>",
+    );
+    let narrow = StyleSet::from_dom(&dom, &[], 800.0);
+    let wide = StyleSet::from_dom(&dom, &[], 900.0);
+    assert!(!Rc::ptr_eq(&narrow.compiled, &wide.compiled));
+    let paragraph = dom.elements_named("p").next().unwrap();
+    assert_eq!(narrow.get(&paragraph).color, Color::rgb(255, 0, 0));
+    assert_eq!(wide.get(&paragraph).color, Color::rgb(0, 0, 255));
+    // The keyframes and faces of a sheet ask queries too, even when nothing is parsed again.
+    let more = [StylesheetSource::injected("", "b {color:red}".into())];
+    let extended = StyleSet::from_dom(&dom, &["b {color:red}".into()], 900.0);
+    let environment = MediaEnvironment::new(800.0, 800.0, 1.0, false);
+    assert!(!extended.compiled.serves(environment));
+    let narrow = collect(&dom.document, "", &more, environment);
+    assert!(!Rc::ptr_eq(&narrow, &extended.compiled));
 }

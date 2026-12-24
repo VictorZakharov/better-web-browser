@@ -5,7 +5,8 @@
 // every other rule's parsed payload, cascade layer and relative order, the matched rules of an
 // element that no changed rule can target are identical, so its computed style is too. Computed
 // styles name animations but do not contain their keyframes, which animation discovery looks up
-// in the new rule set, so `@keyframes` changes alone restyle nothing. Changes to font faces, the
+// in the new rule set, so `@keyframes` changes alone restyle nothing. A window size on the other side
+// of a breakpoint adds and removes whole rules as well. Changes to font faces, the rest of the
 // media environment, or cross-tree and scoped rules keep the whole-document rebuild. This
 // mirrors stylesheet invalidation in engines that compute rule-set diffs instead of restyling
 // the document for every inserted or removed sheet.
@@ -151,7 +152,9 @@ pub(super) fn changed_rule_subjects(
     new: &CompiledRules,
     document: &NodeRef,
 ) -> Option<RuleDiff> {
-    if old.environment != new.environment
+    if !new
+        .environment
+        .is_some_and(|environment| old.serves(environment) || old.differs_in_size(environment))
         || old.cross_tree_or_scoped
         || new.cross_tree_or_scoped
         || old.font_faces != new.font_faces

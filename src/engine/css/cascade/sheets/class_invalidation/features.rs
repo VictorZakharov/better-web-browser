@@ -1,4 +1,4 @@
-//! The class tokens, attribute names and `:hover` state that selectors name, and where.
+//! The class tokens, attribute names and `:hover` or `:fullscreen` states that selectors name, and where.
 use super::super::subject_keys::{SubjectKey, ascii_lowercase};
 use super::ClassUse;
 use crate::engine::css::selector_model::{CompoundSelector, Selector};
@@ -27,6 +27,11 @@ impl Feature {
                     compound
                         .requires_hover
                         .then_some(crate::engine::invalidation::HOVER_STATE.into()),
+                )
+                .chain(
+                    compound
+                        .requires_fullscreen
+                        .then_some(crate::engine::invalidation::FULLSCREEN_STATE.into()),
                 )
                 .collect(),
         }

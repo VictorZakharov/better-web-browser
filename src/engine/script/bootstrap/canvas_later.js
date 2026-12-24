@@ -1,13 +1,17 @@
     // Native painters that the script does not wait for. The paint joins a tape in
     // call order and sets `state.queued`; reading `state.pixels` settles the bitmap. A painter that could decline is called at once instead, because
     // the script then has to paint the shape another way.
-    const canvasLaterHost = __hostCall, canvasLaterApply = Reflect.apply;
+    const canvasLaterHost = __hostCall, canvasLaterApply = Reflect.apply,
+        canvasLaterMin = Math.min, canvasLaterMax = Math.max;
     const canvasSettle = state => {
         if (canvasBatchState === state) canvasFlushPaths();
+        state.tidy = null;
         if (!state.queued) return;
         state.queued = false;
         canvasLaterHost('canvasSettle', state.bitmap);
     };
+    // `state.tidy` is set while only this rectangle of the bitmap can have colour in fully
+    // transparent pixels. It holds until anything but another word may have changed the bitmap.
     // `args` are the painter's, with null in place of the region's pixels.
     const canvasPaintLater = (state, left, top, right, bottom, operator, args) => {
         if (!state.bitmap) return false;
@@ -18,6 +22,11 @@
         for (let index = 0; index < args.length; index++) all[first + index] = args[index];
         if (!canvasLaterApply(canvasLaterHost, undefined, all)) return false;
         state.queued = true;
+        const tidy = state.tidy;
+        // A shadow's region is that of its shape, which it reaches beyond.
+        if (tidy) state.tidy = args[0] === 'canvasPaintShadowPath' ? null :
+            [canvasLaterMin(tidy[0], left), canvasLaterMin(tidy[1], top),
+                canvasLaterMax(tidy[2], right), canvasLaterMax(tidy[3], bottom)];
         return true;
     };
     // Whether the native rasterizer takes this path, given in the pen's coordinates.

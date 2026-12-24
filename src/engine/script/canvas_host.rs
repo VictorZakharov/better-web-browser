@@ -20,6 +20,7 @@ mod filter_gaussian;
 pub(in crate::engine::script) mod filter_parser;
 mod glyph_paint;
 mod gradient_mask;
+pub(in crate::engine::script) mod hidden_rgb;
 mod image_paint;
 mod image_resize;
 pub(in crate::engine::script) mod later;

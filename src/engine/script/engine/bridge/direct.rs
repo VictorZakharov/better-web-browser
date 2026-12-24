@@ -19,7 +19,7 @@ pub(super) fn answer(
 ) -> bool {
     let ids = match operation {
         "performanceNow" => 0,
-        "parent" | "isConnected" | "nodeVersion" => 1,
+        "parent" | "documentHead" | "documentBody" | "isConnected" | "nodeVersion" => 1,
         "isInclusiveAncestor" => 2,
         _ => return false,
     };
@@ -45,6 +45,8 @@ pub(super) fn answer(
     let answer = match operation {
         "performanceNow" => Answer::Number(state.performance_clock.now()),
         "parent" => Answer::Id(dom_queries::parent(&mut state, first)),
+        "documentHead" => Answer::Id(dom_queries::document_head(&mut state, first)),
+        "documentBody" => Answer::Id(dom_queries::document_body(&mut state, first)),
         "isConnected" => Answer::Boolean(dom_queries::is_connected(&state, first)),
         "nodeVersion" => Answer::Number(dom_queries::version(&state, first)),
         _ => Answer::Boolean(dom_queries::is_inclusive_ancestor(&state, first, second)),

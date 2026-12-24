@@ -45,6 +45,20 @@ impl StyleSet {
         matching: &[&Rule],
         effects: bool,
     ) -> ComputedStyle {
+        let (mut style, uses_viewport) = style_reads::reads_viewport(|| {
+            self.compute_style_reading(node, parent, matching, effects)
+        });
+        style.uses_viewport = uses_viewport;
+        style
+    }
+
+    fn compute_style_reading(
+        &self,
+        node: &NodeRef,
+        parent: Option<&ComputedStyle>,
+        matching: &[&Rule],
+        effects: bool,
+    ) -> ComputedStyle {
         let mut style = ComputedStyle::inherit_from(parent);
         // Anonymous text runs receive their direct decorating box's underline,
         // not an inherited CSS property on descendant elements. display:contents

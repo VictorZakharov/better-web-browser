@@ -44,7 +44,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         // atoms or intrinsic widths to normal flow (CSS 2.2, absolute positioning model).
         if style.display == Display::None
             || matches!(style.position, Position::Absolute | Position::Fixed)
-            || style_collapses_overflow(style, self.viewport)
+            || style_collapses_overflow(style, &self.viewport)
         {
             return;
         }

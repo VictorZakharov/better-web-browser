@@ -21,6 +21,7 @@ mod scope;
 mod sharing;
 mod sheets;
 mod sources;
+pub(super) mod style_reads;
 mod svg_presentation;
 pub use fallbacks::InvalidationFallbacks;
 pub(crate) use sheets::{AppendedChildDependencies, RulesIdentity};
@@ -72,8 +73,11 @@ pub struct StyleSet {
     generated_nodes: NodeMap<(NodeId, PseudoElement), NodeRef>,
     generated_styles: NodeMap<NodeId, Arc<ComputedStyle>>,
     compiled: std::rc::Rc<sheets::CompiledRules>,
+    /// The rules the same sheets had at the window size before (see `use_rules`).
+    other_size: Option<std::rc::Rc<sheets::CompiledRules>>,
     ancestor_filters: std::cell::RefCell<super::selector_match::AncestorFilterCache>,
-    remembered: std::cell::RefCell<remembered::RememberedStyles>,
+    /// Shared with forks, which style the same elements from the same inputs.
+    remembered: std::rc::Rc<std::cell::RefCell<remembered::RememberedStyles>>,
     // A shared inherited variable map is inspected by every descendant with var() rules.
     revert_layer_variables: std::cell::RefCell<InheritedLayerRevertCache>,
     revert_variables: std::cell::RefCell<InheritedLayerRevertCache>,
@@ -247,6 +251,7 @@ impl StyleSet {
             generated_nodes: NodeMap::default(),
             generated_styles: NodeMap::default(),
             compiled,
+            other_size: None,
             ancestor_filters: std::cell::RefCell::default(),
             remembered: Default::default(),
             revert_layer_variables: std::cell::RefCell::default(),
@@ -267,11 +272,11 @@ impl StyleSet {
         }
     }
 
-    /// Elements whose styles were stored since the last call, or `None` when that is unknown
-    /// (too many changes) or incomplete (styles below non-rendered elements are deferred).
+    /// Elements whose styles were stored since the last call, or `None` after too many changes.
+    /// Styles deferred below a non-rendered element are logged once they are computed.
     pub(crate) fn take_style_log(&mut self) -> Option<Vec<NodeId>> {
         let log = std::mem::take(&mut self.style_log);
-        (!log.overflowed && !self.defer_nonrendered_descendants).then_some(log.nodes)
+        (!log.overflowed).then_some(log.nodes)
     }
 
     /// Script-visible computed styles must not reveal history.

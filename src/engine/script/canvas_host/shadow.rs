@@ -103,6 +103,35 @@ pub(super) fn fits([width, height]: [u32; 2], blur: f64, offset: [f64; 2]) -> bo
         .is_some_and(|pixels| pixels <= MAX_WORKING_PIXELS)
 }
 
+/// Whether `destination` holds everything that a shape within `source` and its shadow can reach.
+pub(super) fn stays_inside(
+    size: [u32; 2],
+    source: [u32; 4],
+    blur: f64,
+    offset: [f64; 2],
+    destination: [u32; 4],
+) -> bool {
+    let [left, top, right, bottom] = source;
+    let padding = padding(blur.min(MAX_SIGMA * 2.0) / 2.0);
+    let shadow = sampling_bounds::translated_support(
+        size,
+        [right - left + padding * 2, bottom - top + padding * 2],
+        [
+            f64::from(left) - f64::from(padding),
+            f64::from(top) - f64::from(padding),
+        ],
+        offset,
+    );
+    [source, shadow].iter().all(|[left, top, right, bottom]| {
+        left >= right
+            || top >= bottom
+            || *left >= destination[0]
+                && *top >= destination[1]
+                && *right <= destination[2]
+                && *bottom <= destination[3]
+    })
+}
+
 /// The Gaussian kernel is truncated at three standard deviations. Retain
 /// transparent border pixels so edge extension cannot feed alpha back in.
 fn padding(sigma: f64) -> u32 {

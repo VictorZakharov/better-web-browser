@@ -211,8 +211,8 @@
         get scripts() { return documentCollection(this, 'scripts', 'script'); }
         get documentElement() { return this.children[0] || null; }
         get doctype() { return wrap(host('doctype', nodeId(this))); }
-        get head() { return this.querySelector('head'); }
-        get body() { return this.querySelector('body'); }
+        get head() { return wrap(host('documentHead', nodeId(this))); }
+        get body() { return wrap(host('documentBody', nodeId(this))); }
         get title() { return documentTitleValue(this); }
         set title(value) { setDocumentTitleValue(this, value); }
         get URL() { return host('documentUrl', nodeId(this)); }

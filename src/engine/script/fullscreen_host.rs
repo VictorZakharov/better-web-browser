@@ -37,7 +37,7 @@ pub(super) fn fullscreen_host_call(
         "fullscreenSet" => {
             if let Some(node) = state.node(argument_id(args, 1)) {
                 node.set_fullscreen(args.get(2).and_then(JsValue::as_boolean).unwrap_or(false));
-                state.record_mutation(Some(&node), MutationKind::Attribute("fullscreen"));
+                state.record_mutation(Some(&node), MutationKind::Fullscreen);
             }
             Ok(Some(JsValue::undefined()))
         }

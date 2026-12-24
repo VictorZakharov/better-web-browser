@@ -12,6 +12,16 @@ mod element_roots;
 mod element_roots_tests;
 mod unchanged;
 
+/// Which children of a recomputed node are recomputed as well.
+pub(super) enum Descend<'a> {
+    Stop,
+    Whole,
+    /// All, but only because they inherit. `roots` are the ones whose own inputs changed too.
+    Inheriting {
+        roots: &'a HashSet<NodeId>,
+    },
+}
+
 impl StyleSet {
     pub(crate) fn refresh_subtrees(
         &mut self,
@@ -147,7 +157,7 @@ impl StyleSet {
                     .expect("parent style is computed before its children");
                 if node.element().is_none() {
                     (
-                        self.shared_text_style(&mut cache, &node, parent_style),
+                        self.shared_text_style(&node, parent_style),
                         parent_group,
                         None,
                     )
@@ -166,6 +176,7 @@ impl StyleSet {
                 pending.extend(children.map(|child| (child, group)));
             }
         }
+        self.remembered.borrow_mut().finish_traversal();
         #[cfg(test)]
         sharing::LAST_STATS.with(|stats| stats.set(cache.stats));
     }
@@ -176,25 +187,25 @@ impl StyleSet {
         parent: Option<&Arc<ComputedStyle>>,
         stats: &mut StyleRefreshStats,
     ) {
-        self.recompute_tree(node, parent, stats, |_, _| true);
+        self.recompute_tree(node, parent, stats, |_, _| Descend::Whole);
     }
 
-    /// Recomputes `node` and the descendants below each node for which `descend(node,
-    /// changed)` holds; `changed` says whether that node's computed style changed.
-    pub(super) fn recompute_tree(
+    /// Recomputes `node` and the descendants that `descend(node, changed)` asks for below each
+    /// recomputed node; `changed` says whether that node's computed style changed.
+    pub(super) fn recompute_tree<'a>(
         &mut self,
         node: &NodeRef,
         parent: Option<&Arc<ComputedStyle>>,
         stats: &mut StyleRefreshStats,
-        mut descend: impl FnMut(&NodeRef, bool) -> bool,
+        mut descend: impl FnMut(&NodeRef, bool) -> Descend<'a>,
     ) {
         let root = node_id(node);
         // Every node is restyled after its parent in this traversal, so share groups hold as
         // in `compute_subtree`: equal siblings and cousins reuse one computed style.
         let mut cache = sharing::SharingCache::default();
         let mut unchanged = unchanged::UnchangedStyles::default();
-        let mut pending = vec![(node.clone(), cache.new_group())];
-        while let Some((node, parent_group)) = pending.pop() {
+        let mut pending = vec![(node.clone(), cache.new_group(), false)];
+        while let Some((node, parent_group, inherits_only)) = pending.pop() {
             let style_started = std::time::Instant::now();
             let (style, group, source) = if node_id(&node) == root {
                 self.compute_style_shared(&mut cache, &node, parent, parent_group)
@@ -207,10 +218,15 @@ impl StyleSet {
                     .expect("parent style is recomputed before its children");
                 if node.element().is_none() {
                     (
-                        self.shared_text_style(&mut cache, &node, parent_style),
+                        self.shared_text_style(&node, parent_style),
                         parent_group,
                         None,
                     )
+                } else if let Some(style) = inherits_only
+                    .then(|| self.inheriting_style(&node, parent_style))
+                    .flatten()
+                {
+                    (style, cache.new_group(), None)
                 } else {
                     self.compute_style_shared(&mut cache, &node, Some(parent_style), parent_group)
                 }
@@ -271,14 +287,22 @@ impl StyleSet {
             }
             stats.pseudo_style_time += pseudo_started.elapsed();
             if !self.defer_nonrendered_descendants || displayed {
-                if descend(&node, changed) {
-                    let children = Node::composed_children(&node).into_iter().rev();
-                    pending.extend(children.map(|child| (child, group)));
-                }
+                let roots = match descend(&node, changed) {
+                    Descend::Stop => continue,
+                    Descend::Whole => None,
+                    Descend::Inheriting { roots } => Some(roots),
+                };
+                let children = Node::composed_children(&node).into_iter().rev();
+                pending.extend(children.map(|child| {
+                    let inherits_only =
+                        roots.is_some_and(|roots| !roots.contains(&node_id(&child)));
+                    (child, group, inherits_only)
+                }));
             } else {
                 stats.removed_styles += self.forget_deferred_styles(&node, false);
             }
         }
+        self.remembered.borrow_mut().finish_traversal();
         #[cfg(test)]
         sharing::LAST_STATS.with(|stats| stats.set(cache.stats));
     }

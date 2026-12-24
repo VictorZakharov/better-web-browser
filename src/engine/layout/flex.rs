@@ -59,7 +59,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
             let child_style = self.styles.get(&child).clone();
             if child_style.display == Display::None
-                || style_collapses_overflow(&child_style, self.viewport)
+                || style_collapses_overflow(&child_style, &self.viewport)
             {
                 continue;
             }
@@ -133,7 +133,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         };
         let specified = specified.or_else(|| {
             let vertical_insets = border.vertical() + padding.vertical();
-            aspect_ratio::automatic_outer_width(style, None, self.viewport, insets, vertical_insets)
+            aspect_ratio::automatic_outer_width(
+                style,
+                None,
+                &self.viewport,
+                insets,
+                vertical_insets,
+            )
         });
         let intrinsic_width = if specified.is_some() {
             0.0

@@ -11,6 +11,7 @@ pub(in crate::engine::css) fn apply_fullscreen_ua_style(
     if !node.is_fullscreen() {
         return;
     }
+    crate::engine::css::cascade::style_reads::note_viewport();
     // These important UA declarations apply after the author cascade without mutating author DOM.
     // https://fullscreen.spec.whatwg.org/#user-agent-level-style-sheet-defaults
     style.position = Position::Fixed;

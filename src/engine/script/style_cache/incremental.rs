@@ -64,7 +64,7 @@ impl HostState {
     }
 
     /// Brings both caches up to the document's current version.
-    pub(super) fn apply_script_style_changes(&mut self) {
+    pub(in crate::engine::script) fn apply_script_style_changes(&mut self) {
         let changes = std::mem::take(&mut self.script_style_changes);
         let version = self.document.document_mutation_version();
         let mut invalidation = None;

@@ -110,6 +110,19 @@ impl PendingInvalidation {
             // selectors and tree membership unchanged. Recompute inheritance
             // below the target; geometry changes still request normal layout.
             MutationKind::StyleOverlay | MutationKind::ElementScroll => target.clone(),
+            // The root element's subtree is the document. Its declarations reach that only by
+            // inheritance, which the bounded scope follows without matching selectors again.
+            MutationKind::Attribute("style")
+                if selector_independent_style
+                    && target
+                        .parent()
+                        .is_some_and(|parent| parent.id() == document.id()) =>
+            {
+                self.record_bounded_change(document, target, |changes| {
+                    crate::engine::invalidation::record_attribute_change(changes, target, "style");
+                });
+                return;
+            }
             MutationKind::Attribute("style") if selector_independent_style => target.clone(),
             // A stylesheet's text replacement keeps the old child-list scope;
             // rebuilding rules already clears local-content evidence above.
@@ -137,6 +150,16 @@ impl PendingInvalidation {
                         changes,
                         target,
                         crate::engine::invalidation::HOVER_STATE,
+                    );
+                });
+                return;
+            }
+            MutationKind::Fullscreen => {
+                self.record_bounded_change(document, target, |changes| {
+                    crate::engine::invalidation::record_attribute_change(
+                        changes,
+                        target,
+                        crate::engine::invalidation::FULLSCREEN_STATE,
                     );
                 });
                 return;

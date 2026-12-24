@@ -1,9 +1,9 @@
 //! Reuse immutable per-sheet parsing while rebuilding source order and the page rule budget.
 use super::*;
 use crate::engine::css::layers::{LayerEvent, LayerRegistry, occurrence_path};
-use crate::engine::css::stylesheet::parse_stylesheet_with_layer_events;
 #[cfg(test)]
 use crate::engine::css::stylesheet::parse_stylesheet_with_rule_budget;
+use crate::engine::css::stylesheet::{ParseLog, RuleBlocks, parse_stylesheet_with_layer_events};
 use crate::limits::{MAX_CSS_RULES_PER_STYLESHEET, MAX_PAGE_CSS_RULES};
 
 #[derive(Debug)]
@@ -11,6 +11,7 @@ pub(super) struct ParsedSheet {
     pub(super) input: Rc<SheetInput>,
     rules: Vec<Rule>,
     events: Vec<LayerEvent>,
+    blocks: RuleBlocks,
     keyframes: std::cell::OnceCell<(
         Vec<crate::engine::css::stylesheet::keyframes::KeyframeDefinition>,
         Vec<crate::engine::css::layers::LayerPath>,
@@ -70,7 +71,13 @@ fn assemble_with_limit(
     // This lookup borrows the lifetime of live compiled cascades, not a global strong cache.
     // Hash collisions still compare the complete source/base/scope key for equality.
     let mut available = HashMap::<Rc<SheetInput>, Rc<ParsedSheet>>::new();
-    if let Some(previous) = previous.filter(|set| set.environment == Some(environment)) {
+    // Other media answers select other parts of a sheet, whose rules are mostly the same.
+    let mut earlier = HashMap::<&SheetInput, &ParsedSheet>::new();
+    if let Some(previous) = previous.filter(|set| !set.serves(environment)) {
+        for sheet in &previous.parsed {
+            earlier.entry(&*sheet.input).or_insert(sheet);
+        }
+    } else if let Some(previous) = previous {
         for sheet in &previous.parsed {
             let entry = available
                 .entry(Rc::clone(&sheet.input))
@@ -109,6 +116,7 @@ fn assemble_with_limit(
                         input: Rc::clone(input),
                         rules: sheet.rules[..budget].to_vec(),
                         events: sheet.events[..=last].to_vec(),
+                        blocks: RuleBlocks::default(),
                         keyframes: std::cell::OnceCell::new(),
                         font_faces: std::cell::OnceCell::new(),
                         budget,
@@ -116,7 +124,9 @@ fn assemble_with_limit(
                 }
                 None => {
                     let mut rules = Vec::new();
-                    let mut events = Vec::new();
+                    let earlier = earlier.get(&**input);
+                    let mut log =
+                        ParseLog::after(earlier.map(|sheet| (&sheet.blocks, &*sheet.rules)));
                     parse_stylesheet_with_layer_events(
                         &input.source,
                         &input.base_url,
@@ -127,12 +137,13 @@ fn assemble_with_limit(
                         budget,
                         input.implicit_scope_root,
                         &input.import_scope_prefixes,
-                        &mut events,
+                        &mut log,
                     );
                     let sheet = Rc::new(ParsedSheet {
                         input: Rc::clone(input),
                         rules,
-                        events,
+                        events: log.events,
+                        blocks: log.blocks,
                         keyframes: std::cell::OnceCell::new(),
                         font_faces: std::cell::OnceCell::new(),
                         budget,

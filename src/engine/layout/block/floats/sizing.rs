@@ -40,7 +40,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             aspect_ratio::automatic_outer_width(
                 &style,
                 None,
-                self.viewport,
+                &self.viewport,
                 insets,
                 vertical_insets,
             )

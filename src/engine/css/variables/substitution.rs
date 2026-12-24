@@ -19,6 +19,16 @@ pub(super) fn substitute_variable_references(
     )
 }
 
+/// The substituted value, and every custom property that was looked up for it.
+pub(super) fn substitute_and_report(
+    value: &str,
+    custom_properties: &HashMap<String, String>,
+) -> (Option<String>, Vec<String>) {
+    let mut budget = Budget::default();
+    let result = references(value, custom_properties, &mut Vec::new(), 0, &mut budget);
+    (result, budget.read)
+}
+
 fn references(
     value: &str,
     custom_properties: &HashMap<String, String>,
@@ -126,6 +136,9 @@ fn components<'i>(
                             true
                         };
 
+                        if !budget.read.contains(&name) {
+                            budget.read.push(name.clone());
+                        }
                         let replacement = if stack.iter().any(|active| active == &name) {
                             None
                         } else if let Some(custom_value) = custom_properties.get(&name) {

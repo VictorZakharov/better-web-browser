@@ -34,8 +34,10 @@ impl Page {
         self.style_for_viewport(viewport_width, viewport_width)
     }
 
+    /// The document's styles at this size, without those below `display: none`, as the cached
+    /// ones are.
     pub fn style_for_viewport(&self, viewport_width: f32, viewport_height: f32) -> StyleSet {
-        StyleSet::from_sources_for_media_environment(
+        StyleSet::from_sources_for_layout(
             &self.dom,
             &self.base_url,
             &self.stylesheet_sources,
@@ -276,12 +278,25 @@ impl Page {
             }
             None => invalidation,
         };
-        self.changed_nodes
-            .record(invalidation, self.dom.document.id());
+        let resized = self
+            .cached_styles
+            .as_ref()
+            .is_some_and(|(width, height, _)| {
+                (*width - viewport_width).abs() >= 0.5 || (*height - viewport_height).abs() >= 0.5
+            });
+        let document = self.dom.document.id();
+        if resized {
+            // Images and media also choose their sources by the size.
+            self.changed_nodes
+                .record(&RenderInvalidation::full(document), document);
+        } else {
+            self.changed_nodes.record(invalidation, document);
+        }
         let mut invalidation_roots = self.dom.find_nodes_in_order(&invalidation.roots);
         if invalidation_roots.is_empty() && invalidation.attribute_changes.is_empty() {
             invalidation_roots.push(self.dom.document.clone());
         }
+        let slot_hosts = StyleSet::hosts_of_changes(&invalidation_roots);
         // Roots inside another root add nothing; the rest cover disjoint subtrees.
         let root_ids = invalidation_roots
             .iter()
@@ -307,7 +322,7 @@ impl Page {
             let styles = std::rc::Rc::try_unwrap(styles).unwrap_or_else(|shared| shared.fork());
             (width, height, styles)
         });
-        match cached {
+        let (mut styles, mut stats) = match cached {
             Some((cached_width, cached_height, mut styles))
                 if !stale
                     && !invalidation.rebuild_style_rules
@@ -367,12 +382,10 @@ impl Page {
                 (styles, stats)
             }
             None => {
-                let build = if layout_only {
-                    StyleSet::from_sources_for_layout
-                } else {
-                    StyleSet::from_sources_for_media_environment
-                };
-                let styles = build(
+                // Nothing below `display: none` generates a box, and closed menus can hold most
+                // of a document, so those styles wait until something reveals or asks for them.
+                // https://drafts.csswg.org/css-display-4/#valdef-display-none
+                let styles = StyleSet::from_sources_for_layout(
                     &self.dom,
                     &self.base_url,
                     &self.stylesheet_sources,
@@ -394,6 +407,8 @@ impl Page {
                     },
                 )
             }
-        }
+        };
+        styles.style_newly_slotted(&slot_hosts, &mut stats);
+        (styles, stats)
     }
 }

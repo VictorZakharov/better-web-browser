@@ -83,7 +83,7 @@ fn unchanged_rules_still_prune_newly_unassigned_and_removed_nodes() {
 }
 
 #[test]
-fn viewport_and_inline_url_base_changes_cannot_take_the_scoped_path() {
+fn a_viewport_change_reaches_its_users_and_an_inline_url_base_change_everything() {
     let dom = dom::parse(
         "<section>x</section><p style='background-image:url(image.png);width:10vw'>elsewhere</p>",
     );
@@ -92,7 +92,11 @@ fn viewport_and_inline_url_base_changes_cannot_take_the_scoped_path() {
     let mut changed = environment();
     changed.viewport_width = 1000.0;
     let stats = styles.refresh_rules_after_invalidation(&dom, "", &[], changed, &dirty(&root));
-    assert!(stats.full_rebuild && stats.layout_changed);
+    assert!(!stats.full_rebuild && stats.layout_changed);
+    assert_eq!(
+        styles.styles,
+        StyleSet::from_sources_for_viewport(&dom, "", &[], 1000.0, changed.viewport_height).styles
+    );
     let stats = styles.refresh_rules_after_invalidation(
         &dom,
         "https://example.test/new/",
@@ -139,4 +143,35 @@ fn a_rule_change_with_a_body_insertion_restyles_only_the_insertion_and_rule_subj
     assert!(!stats.full_rebuild);
     assert!(stats.recomputed_styles < 20, "{stats:?}");
     assert_eq!(styles.styles, StyleSet::from_dom(&dom, &[], 800.0).styles);
+}
+
+#[test]
+fn going_back_to_the_other_window_size_reads_no_sheet_again() {
+    let dom = dom::parse(
+        "<style>@media (max-width:900px){p{color:red}} @keyframes a{to{color:blue}}</style><p>x",
+    );
+    let mut styles = StyleSet::from_dom(&dom, &[], 800.0);
+    let narrow = std::rc::Rc::downgrade(&styles.compiled);
+    let mut wide_environment = environment();
+    wide_environment.viewport_width = 1000.0;
+    let resize = RenderInvalidation {
+        rebuild_style_rules: true,
+        ..Default::default()
+    };
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &resize);
+    let wide = std::rc::Rc::downgrade(&styles.compiled);
+    assert!(!narrow.ptr_eq(&wide));
+
+    styles.refresh_rules_after_invalidation(&dom, "", &[], environment(), &resize);
+    assert!(narrow.ptr_eq(&std::rc::Rc::downgrade(&styles.compiled)));
+    assert_eq!(styles.styles, StyleSet::from_dom(&dom, &[], 800.0).styles);
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &resize);
+    assert!(wide.ptr_eq(&std::rc::Rc::downgrade(&styles.compiled)));
+
+    // Changed sheets make the kept rules useless, so they are let go.
+    let style = dom.elements_named("style").next().unwrap();
+    Node::set_text_content(&style, "p{color:green}");
+    styles.refresh_rules_after_invalidation(&dom, "", &[], wide_environment, &dirty(&style));
+    assert!(styles.other_size.is_none());
+    assert!(narrow.upgrade().is_none() && wide.upgrade().is_none());
 }

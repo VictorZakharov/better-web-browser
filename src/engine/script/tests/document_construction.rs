@@ -146,3 +146,27 @@ fn xhtml_documents_from_create_document_expose_title_body_and_forms() {
     );
     assert_eq!(status, r#""":Sparrow:1"#);
 }
+
+#[test]
+fn head_and_body_are_children_of_the_html_element() {
+    let status = status_after_script(
+        r#"<script>
+            const html = 'http://www.w3.org/1999/xhtml';
+            const results = [document.body === document.querySelector('body'), document.head.localName];
+            const other = document.implementation.createHTMLDocument('x');
+            const first = other.body;
+            const nested = other.createElement('body');
+            first.append(nested);
+            results.push(other.body === first);
+            first.replaceWith(other.createElement('frameset'));
+            results.push(other.body.localName);
+            other.body.remove();
+            results.push(other.body);
+            const unrelated = document.implementation.createDocument(null, 'root', null);
+            unrelated.documentElement.append(unrelated.createElementNS(html, 'body'));
+            results.push(unrelated.body, unrelated.head);
+            document.getElementById('status').textContent = results.map(String).join(':');
+        </script>"#,
+    );
+    assert_eq!(status, "true:head:true:frameset:null:null:null");
+}

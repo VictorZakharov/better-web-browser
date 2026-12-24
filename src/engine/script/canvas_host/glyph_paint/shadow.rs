@@ -29,6 +29,42 @@ pub(in crate::engine::script::canvas_host) fn paint_owned(args: &mut [JsValue]) 
     finish(args, Cow::Owned(destination))
 }
 
+/// Whether painting these arguments, all but the pixels, cannot fail.
+pub(in crate::engine::script::canvas_host) fn is_certain(
+    args: &[JsValue],
+    destination: [usize; 4],
+) -> bool {
+    let (Some(JsValue::String(encoded)), Some(JsValue::Array(glyphs))) = (args.get(1), args.get(3))
+    else {
+        return false;
+    };
+    let Some(clip) = super::clip(args) else {
+        return false;
+    };
+    encoded.len() <= 4096
+        && serde_json::from_str::<ShadowRequest>(encoded).is_ok_and(|request| {
+            let glyph = &request.glyph;
+            let [left, top, right, bottom] = glyph.region;
+            glyph.operator == "source-over"
+                && request.destination.map(|edge| edge as usize) == destination
+                && super::admitted(glyph, glyphs, clip).is_some()
+                && glyph.width <= 16384
+                && glyph.height <= 16384
+                && super::super::shadow::fits(
+                    [right - left, bottom - top],
+                    request.blur,
+                    request.offset,
+                )
+                && super::super::shadow::stays_inside(
+                    [glyph.width, glyph.height],
+                    glyph.region,
+                    request.blur,
+                    request.offset,
+                    request.destination,
+                )
+        })
+}
+
 fn finish(args: &[JsValue], destination: Cow<'_, [u8]>) -> JsValue {
     let result = (|| {
         let JsValue::String(encoded) = args.get(1)? else {

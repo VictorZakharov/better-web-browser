@@ -72,7 +72,7 @@ impl BrowserState {
         while self.gpu_composition_pending {
             self.flush_gpu_composition();
             if self.gpu_composition_pending {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline && !self.gpu_devices.are_starting() {
                     return Err("GPU composition did not settle before capture".into());
                 }
                 std::thread::sleep(Duration::from_millis(1));

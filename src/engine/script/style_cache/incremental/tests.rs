@@ -166,3 +166,54 @@ fn an_unchanged_animation_snapshot_is_delivered_once() {
         Some(1)
     );
 }
+
+#[test]
+fn another_window_size_keeps_the_styles_it_cannot_change() {
+    let mut state = fixture();
+    let sheet = "<style>
+        #deep{width:10vw}#one{color:red}#p::before{content:'x';width:5vh}
+        #far{color:rgb(1,2,var(--n))}
+        @media (min-width:900px){#a{color:lime}#a > *{color:navy}}
+        @media (min-width:900px){#ul{animation:spin 1s}}
+        @keyframes spin{to{color:red}}
+        </style>";
+    let head = Node::descendants(&state.document)
+        .find(|node| node.tag_name() == Some("head"))
+        .unwrap();
+    Node::replace_inner_html(&head, &format!("{CSS}{sheet}"), true);
+    state.record_mutation(Some(&head), MutationKind::Stylesheet);
+    let environment = state.media_environment;
+    let sized = |width, height| environment.with_viewport(width, height);
+    let animated = |state: &mut HostState| match state.css_animation_snapshot() {
+        JsValue::Array(animations) => animations.len(),
+        _ => unreachable!("a snapshot is an array"),
+    };
+    state.change_media_environment(sized(800.0, 600.0));
+    colors(&mut state);
+    assert_eq!(animated(&mut state), 0);
+    let cached = |state: &HostState| state.computed_styles.as_ref().unwrap().1.styles.len();
+    let before = cached(&state);
+
+    // No rule depends on this size, and one element uses the viewport.
+    state.change_media_environment(sized(820.0, 500.0));
+    assert_eq!(cached(&state), before - 1);
+    let deep = by_id(&state, "deep");
+    assert_eq!(
+        state.computed_style_property(&deep, "width").as_deref(),
+        Some("82px")
+    );
+    assert_fresh(&mut state, "resized");
+
+    // A class change that is still pending meets rules that the new size turns on.
+    set(&mut state, "a", "class", "on");
+    state.change_media_environment(sized(1000.0, 500.0));
+    assert!(
+        cached(&state) > before / 3,
+        "only the class change drops styles"
+    );
+    assert_eq!(animated(&mut state), 1);
+    assert_fresh(&mut state, "past the breakpoint");
+    state.change_media_environment(sized(800.0, 500.0));
+    assert_eq!(animated(&mut state), 0);
+    assert_fresh(&mut state, "back again");
+}

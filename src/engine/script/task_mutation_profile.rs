@@ -17,6 +17,7 @@ impl TaskMutationProfile {
             | MutationKind::CharacterData
             | MutationKind::Viewport
             | MutationKind::State
+            | MutationKind::Fullscreen
             | MutationKind::StyleOverlay
             | MutationKind::ElementScroll
             | MutationKind::PointerDesignation => {

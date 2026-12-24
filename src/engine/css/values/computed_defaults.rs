@@ -91,6 +91,7 @@ impl ComputedStyle {
             opacity: 1.0,
             zoom: 1.0,
             effective_zoom: 1.0,
+            uses_viewport: false,
             clip_path: clip_path::ClipPath::default(),
             isolated: false,
             mask_composites: Vec::new(),

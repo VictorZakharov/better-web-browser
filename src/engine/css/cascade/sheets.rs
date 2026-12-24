@@ -1,7 +1,10 @@
 //! Immutable compiled-rule sharing between a document's independent style consumers.
 use super::*;
 use crate::engine::css::layers::{LayerPath, import_owner_path};
-use crate::engine::css::media::MediaEnvironment;
+use crate::engine::css::media::{
+    MediaEnvironment,
+    answers::{MediaAnswers, Recording},
+};
 use crate::engine::css::rule_index::RuleIndex;
 use std::rc::Rc;
 
@@ -59,9 +62,48 @@ pub(super) struct CompiledRules {
     inputs: Vec<Rc<SheetInput>>,
     parsed: Vec<Rc<parsed::ParsedSheet>>,
     environment: Option<MediaEnvironment>,
+    media_answers: MediaAnswers,
+}
+
+impl CompiledRules {
+    /// Whether collecting the same sources in `environment` would give these rules.
+    fn serves(&self, environment: MediaEnvironment) -> bool {
+        self.environment.is_some_and(|own| {
+            own == environment
+                || (own.resolution_dppx == environment.resolution_dppx
+                    && self.media_answers.hold_in(environment))
+        })
+    }
+
+    /// Whether `environment` is another viewport size and nothing else, which can only change
+    /// the rules that apply, not what one of them declares.
+    fn differs_in_size(&self, environment: MediaEnvironment) -> bool {
+        self.environment.is_some_and(|own| {
+            own.with_viewport(environment.viewport_width, environment.viewport_height)
+                == environment
+        })
+    }
 }
 
 impl StyleSet {
+    /// Replaces the rules and returns the ones they replace. A window that enters and leaves full
+    /// screen goes back and forth between two sizes; when they answer media queries differently,
+    /// keeping the last rules of the other size saves reading every sheet again each time.
+    fn use_rules(&mut self, compiled: Rc<CompiledRules>) -> Rc<CompiledRules> {
+        let previous = std::mem::replace(&mut self.compiled, compiled);
+        if !Rc::ptr_eq(&previous, &self.compiled) {
+            self.other_size =
+                (previous.inputs == self.compiled.inputs).then(|| Rc::clone(&previous));
+        }
+        previous
+    }
+
+    fn is_for_viewport(&self, environment: MediaEnvironment) -> bool {
+        self.viewport_width == environment.viewport_width
+            && self.viewport_height == environment.viewport_height
+            && self.resolution_dppx == environment.resolution_dppx
+    }
+
     /// Recompute every element after rule changes while retaining previous values for exact
     /// equality checks and generated-box reconciliation. No old rule matches are reused.
     pub(crate) fn rebuild_rules_for_media_environment(
@@ -72,11 +114,14 @@ impl StyleSet {
         environment: MediaEnvironment,
         removed_nodes: &[NodeId],
     ) -> StyleRefreshStats {
-        let viewport_changed = self.viewport_width != environment.viewport_width
-            || self.viewport_height != environment.viewport_height
-            || self.resolution_dppx != environment.resolution_dppx;
+        let viewport_changed = !self.is_for_viewport(environment);
         let (removed_styles, removed_generated) = self.prune_uncomposed_styles(dom);
-        self.compiled = collect(&dom.document, base_url, external_stylesheets, environment);
+        self.use_rules(collect(
+            &dom.document,
+            base_url,
+            external_stylesheets,
+            environment,
+        ));
         // Remembered results follow the previous rules' anchor order.
         self.has_results.clear();
         self.document_base_url = base_url.to_string();
@@ -105,6 +150,7 @@ pub(super) fn collect(
     external_stylesheets: &[crate::engine::css::StylesheetSource],
     environment: MediaEnvironment,
 ) -> Rc<CompiledRules> {
+    let recording = Recording::start();
     let mut inputs = Vec::new();
     owners::append(
         document,
@@ -188,8 +234,8 @@ pub(super) fn collect(
     let mut inputs = inputs.into_iter().map(Rc::new).collect::<Vec<_>>();
     let candidates = registry::candidates(document.id());
     if let Some(cached) = candidates.iter().find(|cached| {
-        cached.environment == Some(environment)
-            && cached.inputs == inputs
+        cached.inputs == inputs
+            && cached.serves(environment)
             // Empty shadow roots must not force static pages into full rule rebuilds.
             // Scope ancestry is only observed when a keyframe definition can be referenced.
             && (cached.keyframes.is_empty() || cached.scope_parents == scope_parents)
@@ -197,9 +243,8 @@ pub(super) fn collect(
         registry::remember(document.id(), cached);
         return Rc::clone(cached);
     }
-    let previous = candidates
-        .iter()
-        .find(|set| set.environment == Some(environment));
+    let serving = candidates.iter().find(|set| set.serves(environment));
+    let previous = serving.or(candidates.first());
     let (rules, parsed) = parsed::assemble(&mut inputs, environment, previous.map(Rc::as_ref));
     let transition_rule_indices = transitions::rule_indices(&rules);
     let attribute_dependencies = attribute_dependencies::AttributeDependencies::for_rules(&rules);
@@ -222,6 +267,11 @@ pub(super) fn collect(
         class_invalidation::ClassInvalidation::for_rules(&rules, cross_tree_or_scoped);
     let child_list_invalidation =
         child_list_invalidation::ChildListInvalidation::for_rules(&rules, cross_tree_or_scoped);
+    let mut media_answers = recording.finish();
+    if let Some(previous) = serving {
+        // Sheets that were not parsed again asked their queries when they were.
+        media_answers.merge(&previous.media_answers);
+    }
     let compiled = Rc::new(CompiledRules {
         index: RuleIndex::new(&rules),
         animation_index: RuleIndex::for_indices(&rules, &animation_rule_indices),
@@ -243,6 +293,7 @@ pub(super) fn collect(
         inputs,
         parsed,
         environment: Some(environment),
+        media_answers,
     });
     registry::remember(document.id(), &compiled);
     compiled

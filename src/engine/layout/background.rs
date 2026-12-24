@@ -72,18 +72,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             natural.0,
             natural.1,
             style.font_size,
-            self.viewport,
+            &self.viewport,
         )?;
         let tile_rect = RectF {
             x: area.x
-                + resolve_background_position(x, area.width, width, style.font_size, self.viewport),
+                + resolve_background_position(
+                    x,
+                    area.width,
+                    width,
+                    style.font_size,
+                    &self.viewport,
+                ),
             y: area.y
                 + resolve_background_position(
                     y,
                     area.height,
                     height,
                     style.font_size,
-                    self.viewport,
+                    &self.viewport,
                 ),
             width,
             height,
@@ -150,7 +156,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             image.width as f32 * style.effective_zoom,
             image.height as f32 * style.effective_zoom,
             style.font_size,
-            self.viewport,
+            &self.viewport,
         )?;
         let x = clip_rect.x
             + resolve_background_position(
@@ -158,7 +164,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 clip_rect.width,
                 width,
                 style.font_size,
-                self.viewport,
+                &self.viewport,
             );
         let y = clip_rect.y
             + resolve_background_position(
@@ -166,7 +172,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 clip_rect.height,
                 height,
                 style.font_size,
-                self.viewport,
+                &self.viewport,
             );
         Some(RectF {
             x,
@@ -208,7 +214,7 @@ pub(super) fn resolve_background_size(
     natural_width: f32,
     natural_height: f32,
     font_size: f32,
-    viewport: RectF,
+    viewport: &LayoutViewport,
 ) -> Option<(f32, f32)> {
     if natural_width <= 0.0 || natural_height <= 0.0 {
         return None;
@@ -244,7 +250,7 @@ pub(super) fn resolve_background_position(
     area_size: f32,
     image_size: f32,
     font_size: f32,
-    viewport: RectF,
+    viewport: &LayoutViewport,
 ) -> f32 {
     match position {
         Length::Percent(percent) => (area_size - image_size) * percent / 100.0,
@@ -261,10 +267,7 @@ pub(super) fn resolve_background_position(
             px + (area_size - image_size) * percent / 100.0
                 + font_size * em
                 + 16.0 * rem
-                + viewport.width * vw / 100.0
-                + viewport.height * vh / 100.0
-                + viewport.width.min(viewport.height) * vmin / 100.0
-                + viewport.width.max(viewport.height) * vmax / 100.0
+                + viewport.units(vw, vh, vmin, vmax)
         }
         _ => resolve_background_length(position, area_size, font_size, viewport).unwrap_or(0.0),
     }
@@ -274,25 +277,21 @@ pub(super) fn resolve_background_length(
     length: Length,
     basis: f32,
     font_size: f32,
-    viewport: RectF,
+    viewport: &LayoutViewport,
 ) -> Option<f32> {
     match length {
         Length::Math(value) => value
-            .map_lengths(&|length| {
-                length
-                    .clone()
-                    .resolve_viewport_units(viewport.width, viewport.height)
-            })
+            .map_lengths(&|length| viewport.resolve_units(length.clone()))
             .resolve(Some(basis), font_size),
         Length::Auto => None,
         Length::Px(value) => Some(value),
         Length::Percent(value) => Some(basis * value / 100.0),
         Length::Em(value) => Some(font_size * value),
         Length::Rem(value) => Some(16.0 * value),
-        Length::Vw(value) => Some(viewport.width * value / 100.0),
-        Length::Vh(value) => Some(viewport.height * value / 100.0),
-        Length::Vmin(value) => Some(viewport.width.min(viewport.height) * value / 100.0),
-        Length::Vmax(value) => Some(viewport.width.max(viewport.height) * value / 100.0),
+        Length::Vw(value) => Some(viewport.units(value, 0.0, 0.0, 0.0)),
+        Length::Vh(value) => Some(viewport.units(0.0, value, 0.0, 0.0)),
+        Length::Vmin(value) => Some(viewport.units(0.0, 0.0, value, 0.0)),
+        Length::Vmax(value) => Some(viewport.units(0.0, 0.0, 0.0, value)),
         Length::Calc {
             px,
             percent,
@@ -306,10 +305,7 @@ pub(super) fn resolve_background_length(
             px + basis * percent / 100.0
                 + font_size * em
                 + 16.0 * rem
-                + viewport.width * vw / 100.0
-                + viewport.height * vh / 100.0
-                + viewport.width.min(viewport.height) * vmin / 100.0
-                + viewport.width.max(viewport.height) * vmax / 100.0,
+                + viewport.units(vw, vh, vmin, vmax),
         ),
     }
 }

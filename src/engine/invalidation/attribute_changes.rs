@@ -9,7 +9,7 @@ pub struct AttributeChange {
     pub node: NodeId,
     pub tokens: Vec<String>,
     /// ASCII-lowercase names of attributes for which `selector_only_attribute` holds, and
-    /// [`HOVER_STATE`] when the element entered or left `:hover`.
+    /// [`HOVER_STATE`] or [`FULLSCREEN_STATE`] when the element entered or left that state.
     pub attributes: Vec<String>,
 }
 
@@ -18,6 +18,11 @@ pub struct AttributeChange {
 /// is read only by selectors: the cascade bounds the change by the rules that use it.
 /// https://drafts.csswg.org/selectors-4/#the-hover-pseudo
 pub(crate) const HOVER_STATE: &str = ":hover";
+
+/// The same for an element that became or stopped being fullscreen. Its user-agent styles apply
+/// to the element itself, which every such change restyles.
+/// https://fullscreen.spec.whatwg.org/#:fullscreen-pseudo-class
+pub(crate) const FULLSCREEN_STATE: &str = ":fullscreen";
 
 /// Whether a change of attribute `name` can affect rendering only through selectors that name
 /// it (and `attr()` on the element itself). HTML gives `data-*`, `aria-*` and `role` no

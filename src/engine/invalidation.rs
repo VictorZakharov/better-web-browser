@@ -27,8 +27,8 @@ mod attribute_changes;
 mod attributes;
 pub use attribute_changes::AttributeChange;
 pub(crate) use attribute_changes::{
-    HOVER_STATE, changed_class_tokens, record_attribute_change, record_class_change,
-    selector_only_attribute,
+    FULLSCREEN_STATE, HOVER_STATE, changed_class_tokens, record_attribute_change,
+    record_class_change, selector_only_attribute,
 };
 pub(crate) use attributes::is_local_graphics_attribute;
 
@@ -133,6 +133,8 @@ pub enum MutationKind<'a> {
     State,
     /// Pointer designation can change selectors, but does not itself change content or controls.
     PointerDesignation,
+    /// Becoming or no longer being the fullscreen element.
+    Fullscreen,
     /// Native CSS animation/transition declarations, not DOM or control state.
     StyleOverlay,
     /// A scroll offset moves an element's contents; no selector or declaration reads it.
@@ -187,7 +189,7 @@ impl MutationKind<'_> {
                 .union(InvalidationImpact::LAYOUT)
                 .union(InvalidationImpact::INTRINSIC_SIZE)
                 .union(InvalidationImpact::PAINT),
-            Self::Viewport | Self::State => InvalidationImpact::STYLE
+            Self::Viewport | Self::State | Self::Fullscreen => InvalidationImpact::STYLE
                 .union(InvalidationImpact::LAYOUT)
                 .union(InvalidationImpact::PAINT),
         }

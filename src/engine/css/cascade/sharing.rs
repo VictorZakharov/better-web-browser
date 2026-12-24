@@ -65,9 +65,6 @@ pub(super) struct SharingTables {
 #[derive(Default)]
 pub(super) struct SharingCache {
     candidates: NodeMap<ShareGroup, std::collections::VecDeque<Candidate>>,
-    /// Text styles by parent style allocation. The parent is kept alive so its address
-    /// cannot be reused by another style during the traversal.
-    text: NodeMap<*const ComputedStyle, (Arc<ComputedStyle>, Arc<ComputedStyle>)>,
     /// Ancestor filters by parent: siblings share one, and the DOM is not mutated mid-pass.
     ancestor_filters: NodeMap<NodeId, AncestorFilter>,
     /// Share sources' generated pseudo-elements; `None` when another element cannot reuse one.
@@ -143,13 +140,12 @@ impl StyleSet {
         (style, group, None)
     }
 
-    /// A text node's style when another text node with the same parent style was already
-    /// styled in this traversal. Text has no attributes or matching rules of its own: its style
+    /// A text node's style, which is the one of any text node with the same parent style.
+    /// Text has no attributes or matching rules of its own: its style
     /// inherits from its parent, except for a closed `details` element's hidden content and for
     /// slotted text, which never share.
     pub(super) fn shared_text_style(
         &self,
-        cache: &mut SharingCache,
         node: &NodeRef,
         parent: &Arc<ComputedStyle>,
     ) -> Arc<ComputedStyle> {
@@ -161,17 +157,7 @@ impl StyleSet {
         if !shareable {
             return self.compute_style(node, Some(parent));
         }
-        if let Some((_, style)) = cache.text.get(&Arc::as_ptr(parent)) {
-            #[cfg(debug_assertions)]
-            assert_eq!(**style, self.cascade_style(node, Some(parent)));
-            return Arc::clone(style);
-        }
-        let style = self.compute_style(node, Some(parent));
-        cache.text.insert(
-            Arc::as_ptr(parent),
-            (Arc::clone(parent), Arc::clone(&style)),
-        );
-        style
+        self.text_style(node, parent)
     }
 
     fn shared_style(

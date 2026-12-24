@@ -104,7 +104,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let canvas_rect = RectF {
             x: 0.0,
             y: 0.0,
-            width: self.viewport.width.max(root_box.x + root_box.width),
+            width: self.viewport.width().max(root_box.x + root_box.width),
             height: self.output.content_height,
         };
         for (index, layer) in canvas.slots {

@@ -75,6 +75,10 @@ pub(in crate::engine::css) fn color_side(property: &str) -> Option<usize> {
 
 impl ComputedStyle {
     pub(in crate::engine::css) fn snap_border_widths(&mut self, scale: f32) {
+        if self.border_width == Edges::ZERO {
+            return;
+        }
+        crate::engine::css::cascade::style_reads::note_borders(&self.border_width);
         // CSS Values 4 §6: positive sub-device-pixel strokes round up; larger
         // strokes round down. Do this before layout so CSSOM, geometry and paint agree.
         // https://www.w3.org/TR/css-values-4/#snap-a-length-as-a-border-width

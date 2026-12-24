@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::dom::node::NodeSet;
 use crate::engine::invalidation::RenderInvalidation;
+mod environment;
 mod rule_diff;
 #[cfg(test)]
 mod tests;
@@ -17,16 +18,31 @@ impl StyleSet {
     ) -> StyleRefreshStats {
         let compiled = collect(&dom.document, base_url, sources, environment);
         // Sharing requires exact source text, source order, URLs, shadow scope and media
-        // environment. Inline declarations also resolve URLs against the document base.
+        // answers. Values can still use the viewport, so a new one restyles below. Inline
+        // declarations also resolve URLs against the document base.
         // An identical rule set does not make DOM changes a no-op: refresh every dirty
         // subtree, including inheritance, structural selectors and generated content.
-        if Rc::ptr_eq(&compiled, &self.compiled)
+        let resized = !self.is_for_viewport(environment)
+            && self.resolution_dppx == environment.resolution_dppx
             && self.document_base_url == base_url
-            && !invalidation.is_empty()
+            && !invalidation.roots.contains(&dom.document.id());
+        // The elements whose styles used the old size, found before it is replaced.
+        let viewport_users = if resized {
+            self.viewport_width = environment.viewport_width;
+            self.viewport_height = environment.viewport_height;
+            self.viewport_users(dom)
+        } else {
+            Vec::new()
+        };
+        let same_viewport = self.is_for_viewport(environment);
+        if same_viewport
+            && Rc::ptr_eq(&compiled, &self.compiled)
+            && self.document_base_url == base_url
+            && (resized || !invalidation.is_empty())
             && !invalidation.roots.contains(&dom.document.id())
         {
             let mut roots = dom.find_nodes_in_order(&invalidation.roots);
-            let mut elements = Vec::new();
+            let mut elements = viewport_users;
             let fallbacks = self.resolve_attribute_changes(
                 dom,
                 &invalidation.attribute_changes,
@@ -50,14 +66,17 @@ impl StyleSet {
                 invalidation.impact,
             );
             stats.removed_styles += removed_styles;
-            stats.layout_changed |= removed_styles != 0 || removed_generated;
-            stats.non_deferable_paint_changes |= removed_styles != 0 || removed_generated;
+            // Used sizes can follow the viewport although every computed style stays equal.
+            let boxes_changed = resized || removed_styles != 0 || removed_generated;
+            stats.layout_changed |= boxes_changed;
+            stats.non_deferable_paint_changes |= boxes_changed;
             stats.invalidation_fallbacks = fallbacks;
             return stats;
         }
         // A changed rule set whose difference is whole, keyed rules restyles only the subjects
         // of those rules plus the mutation roots. A document root still means everything.
-        if self.document_base_url == base_url
+        if same_viewport
+            && self.document_base_url == base_url
             && !invalidation.roots.contains(&dom.document.id())
             && let Some(diff) =
                 rule_diff::changed_rule_subjects(&self.compiled, &compiled, &dom.document)
@@ -65,14 +84,14 @@ impl StyleSet {
             // Resolve class changes against the outgoing rules too: a removed rule may have
             // matched through a token that changed in the same checkpoint.
             let mut roots = dom.find_nodes_in_order(&invalidation.roots);
-            let mut elements = Vec::new();
+            let mut elements = viewport_users;
             let outgoing = self.resolve_attribute_changes(
                 dom,
                 &invalidation.attribute_changes,
                 &mut roots,
                 &mut elements,
             );
-            self.compiled = compiled;
+            self.use_rules(compiled);
             let mut fallbacks = outgoing.saturating_add(self.resolve_attribute_changes(
                 dom,
                 &invalidation.attribute_changes,
@@ -108,18 +127,40 @@ impl StyleSet {
                 invalidation.impact,
             );
             stats.removed_styles += removed_styles;
-            stats.layout_changed |= removed_styles != 0 || removed_generated;
-            stats.non_deferable_paint_changes |= removed_styles != 0 || removed_generated;
+            // Used sizes can follow the viewport although every computed style stays equal.
+            let boxes_changed = resized || removed_styles != 0 || removed_generated;
+            stats.layout_changed |= boxes_changed;
+            stats.non_deferable_paint_changes |= boxes_changed;
             stats.invalidation_fallbacks = fallbacks;
             return stats;
         }
-        self.rebuild_rules_for_media_environment(
+        let mut stats = self.rebuild_rules_for_media_environment(
             dom,
             base_url,
             sources,
             environment,
             &invalidation.removed_nodes,
-        )
+        );
+        stats.layout_changed |= resized;
+        stats.non_deferable_paint_changes |= resized;
+        stats
+    }
+
+    /// The elements whose own or generated style was computed from the viewport.
+    fn viewport_users(&self, dom: &Dom) -> Vec<NodeRef> {
+        let users = self
+            .styles
+            .iter()
+            .filter(|(_, style)| style.uses_viewport)
+            .map(|(node, _)| *node)
+            .chain(
+                self.pseudo_styles
+                    .iter()
+                    .filter(|(_, style)| style.uses_viewport)
+                    .map(|((origin, _), _)| *origin),
+            )
+            .collect::<Vec<_>>();
+        dom.find_nodes_in_order(&users)
     }
 
     pub(super) fn prune_uncomposed_styles(&mut self, dom: &Dom) -> (usize, bool) {

@@ -57,10 +57,12 @@ fn sibling_rules_below_a_changed_container_restyle_their_subjects_only() {
         ".a td + td{color:blue}",
     ] {
         let html = format!("<style>{css}</style><table id=target><tbody>{rows}</tbody></table>");
+        // Hidden rows lose the styles below them, so count the nodes that have one at first.
+        let total = Page::parse(&html, "https://example.test/")
+            .style(800.0)
+            .styles
+            .len();
         let stats = change_class(&html, "a");
-        assert!(
-            stats.recomputed_styles < stats.total_styles / 2,
-            "{css}: {stats:?}"
-        );
+        assert!(stats.recomputed_styles < total / 2, "{css}: {stats:?}");
     }
 }

@@ -6,7 +6,9 @@ mod memo;
 mod substitution;
 use memo::Substitution;
 pub(super) use memo::SubstitutionMemo;
-use substitution::{substitute_component_values, substitute_variable_references};
+use substitution::{
+    substitute_and_report, substitute_component_values, substitute_variable_references,
+};
 
 const MAX_CACHED_LITERAL_BYTES: usize = 4 * 1024;
 
@@ -39,6 +41,7 @@ pub(super) fn apply_custom_properties(
         .iter()
         .filter(|declaration| declaration.name.starts_with("--"))
     {
+        cascade::style_reads::note_variables(None);
         let value = declaration.value.trim();
         if value.eq_ignore_ascii_case("initial") {
             Arc::make_mut(&mut style.custom_properties).remove(&declaration.name);
@@ -133,6 +136,9 @@ pub(super) fn substitute_variables(
     value: &str,
     custom_properties: &HashMap<String, String>,
 ) -> Option<String> {
+    if value.contains('(') {
+        cascade::style_reads::note_variables(None);
+    }
     substitute_variable_references(value, custom_properties, &mut Vec::new(), 0)
 }
 

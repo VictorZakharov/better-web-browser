@@ -46,6 +46,10 @@ impl Page {
             }
             _ => {
                 for node in Node::shadow_including_descendants(&self.dom.document) {
+                    // What is not rendered needs no images, and asking for its style computes it.
+                    if styles.has_deferred_ancestor(&node) {
+                        continue;
+                    }
                     // Hydrate newly connected chains through the same computed-style API.
                     if let Some(style) = styles.computed_style_for_node(&node) {
                         discover(style, &mut self.resources);
