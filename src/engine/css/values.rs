@@ -22,7 +22,7 @@ pub use widget::{AccentColor, Appearance};
 mod cursor;
 pub use cursor::Cursor;
 mod object;
-pub use object::{ObjectFit, ObjectPosition};
+pub use object::{ImageRendering, ObjectFit, ObjectPosition};
 pub(crate) mod font_features;
 pub(crate) mod grid_auto;
 pub(crate) mod grid_tracks;
@@ -244,6 +244,7 @@ pub struct ComputedStyle {
     pub scrollbar_color: Option<(Color, Color)>,
     pub object_fit: ObjectFit,
     pub object_position: ObjectPosition,
+    pub image_rendering: ImageRendering,
     pub aspect_ratio: AspectRatio,
     pub font_size: f32,
     pub(crate) root_font_size: f32,
@@ -321,6 +322,8 @@ pub struct ComputedStyle {
     pub(crate) transform_style_preserve_3d: bool,
     pub(crate) contain_layout_or_paint: bool,
     pub(crate) will_change_containing_block: bool,
+    /// The author expects `transform`, `translate`, `rotate` or `scale` to change.
+    pub(crate) will_change_transform: bool,
     pub overflow_hidden: bool,
     pub(crate) overflow: overflow::OverflowAxes,
     pub justify_content_end: bool,

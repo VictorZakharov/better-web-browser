@@ -86,7 +86,8 @@ fn style_named_properties_do_not_claim_unknown_capabilities() {
             checks.push(style.getPropertyValue('absent-property') === '');
         }
         checks.push(CSS.supports('transform', 'translateX(10px)'),
-            !CSS.supports('transform', 'translate3d(10px, 0, 0)'),
+            CSS.supports('transform', 'translate3d(10px, 0, 0)'),
+            !CSS.supports('transform', 'rotateY(10deg)'),
             !CSS.supports('perspective', 'initial'), !CSS.supports('transform-style', 'preserve-3d'));
         document.querySelector('output').textContent = checks.every(Boolean) ? 'yes' : checks.join();
         </script></body>"#,

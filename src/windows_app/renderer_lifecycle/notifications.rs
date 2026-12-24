@@ -47,6 +47,18 @@ impl BrowserState {
         });
     }
 
+    /// Whether a turn left output that can be handled now, and the session it came from.
+    fn waiting_output(&self) -> Option<(TabId, u64)> {
+        self.tabs.iter().find_map(|tab| {
+            let session = tab.renderer_session.as_ref()?;
+            super::turn_budget::can_continue(
+                tab.deferred_renderer_events.front(),
+                session.pending_events(),
+            )
+            .then(|| (tab.id, session.snapshot().session_id))
+        })
+    }
+
     pub(in crate::windows_app) unsafe fn renderer_events_ready(
         &mut self,
         id: TabId,
@@ -59,10 +71,32 @@ impl BrowserState {
         });
         if current {
             self.poll_renderer(id);
-            // Backlogged batches use the low-priority 16 ms monitor timer. Posting
-            // an endless continuation chain would starve native input and paint:
+            // A backlogged batch continues when the message queue is empty
+            // (`continue_waiting_output`), with the 16 ms monitor timer as a fallback. Posting
+            // a continuation from here would starve native input and paint:
             // https://learn.microsoft.com/windows/win32/winmsg/about-messages-and-message-queues
             self.ensure_renderer_monitoring();
         }
     }
+}
+
+/// Wakes a window whose last renderer turn left output behind. Output that arrives during a turn
+/// posts no wake of its own, and a reply left to the monitor timer costs the page two frames.
+/// Call only with an empty message queue: input, paint and timers have then had their turn.
+pub(in crate::windows_app) unsafe fn continue_waiting_output(app: &BrowserApplication) -> bool {
+    let mut posted = false;
+    for window in app.window_handles() {
+        let waiting = app
+            .state_pointer(window)
+            .and_then(|state| (*state).waiting_output());
+        if let Some((id, session_id)) = waiting {
+            posted |= PostMessageW(
+                window,
+                WM_APP_RENDERER_EVENTS,
+                id.get() as usize,
+                session_id as isize,
+            ) != 0;
+        }
+    }
+    posted
 }

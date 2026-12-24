@@ -34,6 +34,20 @@ pub fn resident_slot_bytes() -> usize {
 /// Reserved presentation storage, returned when dropped.
 pub struct SlotCharge(usize);
 
+/// How many presentation slots a canvas of this size gets.
+///
+/// One is shown and one is written. The rest hold frames whose descriptions are on their way to
+/// the browser: two for a canvas up to 1080p, so that one drawing at 144 Hz may be about three
+/// frames ahead, and one for a larger canvas, which would take most of the allowance otherwise.
+pub fn slot_count(width: u32, height: u32) -> usize {
+    let bytes = width as usize * height as usize * 4;
+    if bytes * 4 <= MAX_SLOT_BYTES / 2 {
+        4
+    } else {
+        3
+    }
+}
+
 impl SlotCharge {
     pub fn reserve(bytes: usize) -> Option<Self> {
         SLOT_BYTES
@@ -89,6 +103,44 @@ pub fn try_acquire(
     // https://learn.microsoft.com/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync
     let result = unsafe { (mutex.vtable().AcquireSync)(mutex.as_raw(), key, 0) }.0;
     acquire_result(result)
+}
+
+/// A producer's slot as `acquire_slot` sees it.
+#[cfg(windows)]
+pub struct SlotState<'a> {
+    pub mutex: &'a windows::Win32::Graphics::Dxgi::IDXGIKeyedMutex,
+    /// The key of the frame published in it, or 0 before the first.
+    pub key: u64,
+    /// Grows with every frame, in the order they were published.
+    pub sequence: u64,
+}
+
+/// Takes ownership of the slot for a producer's next frame and returns its position.
+///
+/// A slot whose frame the browser has read comes first. Otherwise the oldest unread frame is
+/// given up: its description may still be on its way to the browser, and the newer ones are
+/// those that can still be shown. Taking any other slot lets a canvas that draws faster than
+/// its frames travel overwrite each of them before it is read.
+#[cfg(windows)]
+pub fn acquire_slot<'a>(
+    slots: impl Iterator<Item = (usize, SlotState<'a>)>,
+) -> Result<Option<usize>, String> {
+    let mut unread = Vec::new();
+    for (index, slot) in slots {
+        if try_acquire(slot.mutex, 0)? {
+            return Ok(Some(index));
+        }
+        if slot.key != 0 {
+            unread.push((index, slot));
+        }
+    }
+    unread.sort_by_key(|(_, slot)| slot.sequence);
+    for (index, slot) in unread {
+        if try_acquire(slot.mutex, slot.key)? {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(windows)]

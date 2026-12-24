@@ -25,6 +25,7 @@ pub(super) unsafe fn paint(
         url,
         alt,
         tint,
+        ..
     } = item
     else {
         return;

@@ -57,6 +57,18 @@ impl<'a> BoxTree<'a> {
         tree
     }
 
+    /// The document's box tree since its last whole layout, updated for `base`.
+    pub fn current(
+        base: &'a StyleSet,
+        store: &'a std::cell::RefCell<RetainedBoxes>,
+    ) -> Option<Self> {
+        let root = {
+            let boxes = store.borrow();
+            boxes.nodes.get(&boxes.root?)?.clone()
+        };
+        Some(Self::retained(&root, base, store, false))
+    }
+
     fn with_boxes(
         base: &'a StyleSet,
         boxes: RetainedBoxes,

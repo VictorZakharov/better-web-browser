@@ -184,6 +184,11 @@ pub(super) fn apply_declaration(
                 style.object_position = position;
             }
         }
+        "image-rendering" => {
+            if let Some(rendering) = ImageRendering::parse(value) {
+                style.image_rendering = rendering;
+            }
+        }
         "background" => apply_background_shorthand(style, value, base_url),
         "width" => assign_length(&mut style.width, value),
         "height" => assign_length(&mut style.height, value),
@@ -280,12 +285,11 @@ pub(super) fn apply_declaration(
                     .any(|token| matches!(token, "layout" | "paint"));
         }
         "will-change" => {
-            style.will_change_containing_block = value.split(',').map(str::trim).any(|token| {
-                matches!(
-                    token,
-                    "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter"
-                )
-            });
+            let names =
+                |wanted: &[&str]| value.split(',').any(|token| wanted.contains(&token.trim()));
+            style.will_change_transform = names(&["transform", "translate", "rotate", "scale"]);
+            style.will_change_containing_block =
+                style.will_change_transform || names(&["perspective", "filter"]);
         }
         "overflow" | "overflow-x" | "overflow-y" => style.apply_overflow(name, value),
         "align-content" => {

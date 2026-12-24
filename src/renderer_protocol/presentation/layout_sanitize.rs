@@ -174,6 +174,7 @@ fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
             url,
             alt,
             tint,
+            pixelated,
         } => DisplayItem::Image {
             rect: sanitize_rect(rect)?,
             clip: match clip {
@@ -189,6 +190,7 @@ fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
             },
             alt,
             tint,
+            pixelated,
         },
         DisplayItem::BackgroundImage {
             clip_rect,
@@ -196,6 +198,7 @@ fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
             url,
             repeat_x,
             repeat_y,
+            pixelated,
         } => DisplayItem::BackgroundImage {
             clip_rect: sanitize_rect(clip_rect)?,
             tile_rect: sanitize_rect(tile_rect)?,
@@ -206,6 +209,7 @@ fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
             },
             repeat_x,
             repeat_y,
+            pixelated,
         },
         DisplayItem::Control(spec) => DisplayItem::Control(Box::new(sanitize_control(*spec)?)),
     })

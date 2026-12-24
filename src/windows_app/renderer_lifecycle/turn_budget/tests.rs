@@ -1,4 +1,6 @@
 use super::*;
+use better_web_browser::renderer_protocol::{DocumentId, StorageMutationRequest};
+use better_web_browser::storage::{StorageAreaKind, StorageMutation, StorageOperation};
 use std::cell::Cell;
 use std::collections::VecDeque;
 
@@ -149,4 +151,29 @@ fn broker_tail_still_defers_terminal_recovery_after_the_local_queue_drains() {
     assert!(finish_notification(true, || panic!(
         "a local FIFO tail must keep the existing notification pending"
     )));
+}
+
+#[test]
+fn an_idle_window_continues_output_but_does_not_spin_on_a_request_waiting_for_room() {
+    let diagnostic = RendererEvent::Diagnostic {
+        code: 1,
+        text: "tail".into(),
+    };
+    let storage = RendererEvent::StorageMutation(StorageMutationRequest {
+        sequence: 1,
+        source_url: "https://example.com/".into(),
+        document: DocumentId::new(1).unwrap(),
+        mutation: StorageMutation {
+            area: StorageAreaKind::Local,
+            expected_version: 1,
+            operation: StorageOperation::Set {
+                key: "".into(),
+                value: "x".into(),
+            },
+        },
+    });
+    assert!(!can_continue(None, 0));
+    assert!(can_continue(None, 1), "arrived while a turn was handled");
+    assert!(can_continue(Some(&diagnostic), 0));
+    assert!(!can_continue(Some(&storage), 1));
 }

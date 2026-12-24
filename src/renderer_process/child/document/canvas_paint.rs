@@ -25,7 +25,21 @@ impl DocumentRuntime {
             && self
                 .layout
                 .try_refresh_opacity(&self.page, viewport, &outcome.invalidation, &stats);
-        let retained = (unchanged || opacity_repaint) && self.install_canvas_presentation();
+        let moved = !unchanged
+            && !opacity_repaint
+            && self.layout.try_refresh_transforms(
+                &self.page,
+                viewport,
+                &outcome.invalidation,
+                &stats,
+            );
+        let retained =
+            (unchanged || opacity_repaint || moved) && self.install_canvas_presentation();
+        if moved && retained {
+            // The next geometry read must not style the document again for what moved here.
+            self.renew_script_layout_styles();
+            self.publish_script_geometry();
+        }
         (stats, retained)
     }
 
@@ -133,6 +147,8 @@ impl DocumentRuntime {
                 snapshot.content_size,
                 snapshot.pixels.is_some() || snapshot.gpu_frame.is_some(),
             );
+            let first_bitmap = key.is_none();
+            let node = snapshot.node;
             stable &= key.as_ref().is_some_and(|key| {
                 self.layout
                     .items
@@ -153,6 +169,10 @@ impl DocumentRuntime {
                 stable = false;
                 self.canvas_diagnostic(error);
             }
+            // Layout has no item for a canvas until it has a bitmap. A canvas first painted
+            // after its page was laid out needs one more layout, which its pixels alone do not
+            // request: they invalidate no style and no box.
+            self.rendering.dirty |= first_bitmap && self.page.has_canvas_bitmap(node);
         }
         stable
     }

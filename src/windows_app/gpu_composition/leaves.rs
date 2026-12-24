@@ -57,6 +57,7 @@ impl Compositor {
                 clip,
                 url,
                 tint,
+                pixelated,
                 ..
             } => {
                 if !groups.visible(primitives::rect(clip.unwrap_or(*rect), scroll, scale)) {
@@ -82,17 +83,16 @@ impl Compositor {
                 };
                 if let Some(bitmap) = bitmap {
                     if let Some(clip) = clip {
-                        unsafe {
-                            self.device.d2d.PushAxisAlignedClip(
-                                &primitives::rect(*clip, scroll, scale),
-                                D2D1_ANTIALIAS_MODE_ALIASED,
-                            );
-                        }
+                        primitives::push_clip(
+                            &self.device,
+                            &primitives::rect(*clip, scroll, scale),
+                        );
                     }
                     primitives::draw(
                         &self.device,
                         &bitmap,
                         primitives::image_rect(*rect, scroll, scale),
+                        primitives::Sampling::image(*pixelated),
                     );
                     if clip.is_some() {
                         unsafe {
@@ -139,7 +139,12 @@ impl Compositor {
                         &resource.image,
                         tint,
                     )?;
-                    primitives::draw(&self.device, &bitmap, destination);
+                    primitives::draw(
+                        &self.device,
+                        &bitmap,
+                        destination,
+                        primitives::Sampling::Native,
+                    );
                 }
             }
             DisplayItem::BackgroundImage {
@@ -148,10 +153,18 @@ impl Compositor {
                 url,
                 repeat_x,
                 repeat_y,
+                pixelated,
             } => {
                 if groups.visible(primitives::rect(*clip_rect, scroll, scale)) {
                     self.paint_background(
-                        images, *clip_rect, *tile_rect, url, *repeat_x, *repeat_y, scale, scroll,
+                        images,
+                        *clip_rect,
+                        *tile_rect,
+                        url,
+                        [*repeat_x, *repeat_y],
+                        *pixelated,
+                        scale,
+                        scroll,
                     )?;
                 }
             }

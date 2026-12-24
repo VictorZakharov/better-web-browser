@@ -114,23 +114,26 @@ impl WebGl {
         self.native.make_current()?;
         let mut submitted = false;
         if self.surface.presentation_dirty {
-            // Check each reusable slot without waiting for an external reader.
-            for index in 0..pool.slots.len() {
-                if pool.latest == Some(index) || pool.slots[index].completion.is_some() {
-                    continue;
-                }
+            // Never waits for an external reader.
+            let latest = pool.latest;
+            let reusable = pool.slots.iter().enumerate().filter_map(|(index, slot)| {
+                (latest != Some(index) && slot.completion.is_none()).then_some((
+                    index,
+                    SlotState {
+                        mutex: &slot.surface.mutex,
+                        key: slot.key,
+                        sequence: slot.sequence,
+                    },
+                ))
+            });
+            if let Some(index) = acquire_slot(reusable)? {
                 let slot = &mut pool.slots[index];
-                let key = slot.key.checked_add(1).ok_or("GPU frame key exhausted")?;
-                let sequence = pool
-                    .sequence
-                    .checked_add(1)
-                    .ok_or("GPU frame sequence exhausted")?;
-                if !try_acquire(&slot.surface.mutex, 0)?
-                    && (slot.key == 0 || !try_acquire(&slot.surface.mutex, slot.key)?)
-                {
-                    continue;
-                }
                 let result = (|| {
+                    let key = slot.key.checked_add(1).ok_or("GPU frame key exhausted")?;
+                    let sequence = pool
+                        .sequence
+                        .checked_add(1)
+                        .ok_or("GPU frame sequence exhausted")?;
                     pool.copy.order_copy_after_author(&self.native)?;
                     if let Some(source) = self.surface.presentation_resolve_source() {
                         pool.copy.resolve(
@@ -141,26 +144,27 @@ impl WebGl {
                         )?;
                         self.surface.mark_presentation_resolved();
                     }
-                    pool.copy.copy(
+                    let handle = pool.copy.copy(
                         &slot.surface,
                         self.surface.presentation_texture(),
                         pool.width,
                         pool.height,
                         self.options.alpha,
                         self.options.premultiplied_alpha,
-                    )
+                    )?;
+                    Ok::<_, String>(completion::Completion {
+                        handle,
+                        key,
+                        sequence,
+                    })
                 })();
                 match result {
-                    Ok(handle) => {
-                        slot.completion = Some(completion::Completion {
-                            handle,
-                            key,
-                            sequence,
-                        });
-                        pool.sequence = sequence;
+                    Ok(completion) => {
+                        let handle = completion.handle;
+                        pool.sequence = completion.sequence;
+                        slot.completion = Some(completion);
                         pool.copy.order_author_after_copy(&self.native, handle)?;
                         submitted = true;
-                        break;
                     }
                     Err(error) => {
                         // A failed fence allocation may follow a successful draw.

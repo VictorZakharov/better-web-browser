@@ -67,6 +67,18 @@ impl ComputedStyle {
                 .is_some_and(|effects| effects.has_transform())
     }
 
+    /// Whether the transform is painted as a group even where moving the items would do: it is
+    /// expected to change, and a group can follow without layout.
+    /// https://www.w3.org/TR/css-will-change-1/#valdef-will-change-custom-ident
+    pub(crate) fn keeps_transform_group(&self) -> bool {
+        self.has_transform()
+            && (self.will_change_transform
+                || self
+                    .composited
+                    .as_ref()
+                    .is_some_and(|effects| effects.has_transform()))
+    }
+
     pub(crate) fn combined_transform(&self) -> TransformList {
         let mut result = self.transform.clone();
         if let Some(value) = self.scale.0 {

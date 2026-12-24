@@ -89,6 +89,7 @@ impl StyleSet {
         let mut stats = StyleRefreshStats {
             opacity_only: true,
             text_color_only: true,
+            transform_only: true,
             ..StyleRefreshStats::default()
         };
         self.refresh_roots(&roots, element_roots, &mut stats);
@@ -137,6 +138,7 @@ impl StyleSet {
             !stats.layout_changed && stats.removed_styles == 0 && !removed_pseudos;
         stats.text_color_only &=
             !stats.layout_changed && stats.removed_styles == 0 && !removed_pseudos;
+        stats.transform_only &= stats.removed_styles == 0 && !removed_pseudos;
         stats.total_styles = self.styles.len();
         stats
     }
@@ -251,6 +253,10 @@ impl StyleSet {
                     if stats.opacity_only {
                         stats.opacity_only = previous.retained_opacity_equivalent(&style);
                     }
+                    if stats.transform_only && !previous.differs_only_in_variables(&style) {
+                        stats.transform_only = previous.retained_transform_equivalent(&style);
+                        stats.changed_transforms += 1;
+                    }
                     if stats.text_color_only {
                         stats.text_color_only = previous.text_color_equivalent(&style)
                             && !paints_color_outside_text(&node);
@@ -263,6 +269,7 @@ impl StyleSet {
                     stats.non_deferable_paint_changes = true;
                     stats.opacity_only = false;
                     stats.text_color_only = false;
+                    stats.transform_only = false;
                 }
                 _ => changed = false,
             }
@@ -282,6 +289,7 @@ impl StyleSet {
             stats.non_deferable_paint_changes |= pseudo_changes.paint_changed;
             stats.opacity_only &= !pseudo_changes.paint_changed;
             stats.text_color_only &= !pseudo_changes.paint_changed;
+            stats.transform_only &= !pseudo_changes.paint_changed;
             if pseudo_changes.paint_changed {
                 stats.first_changed_node.get_or_insert(node.id());
             }

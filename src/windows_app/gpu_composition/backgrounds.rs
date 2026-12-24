@@ -13,8 +13,8 @@ impl Compositor {
         clip_rect: RectF,
         tile_rect: RectF,
         url: &str,
-        repeat_x: bool,
-        repeat_y: bool,
+        [repeat_x, repeat_y]: [bool; 2],
+        pixelated: bool,
         scale: f32,
         scroll: i32,
     ) -> Result<(), String> {
@@ -28,14 +28,15 @@ impl Compositor {
         {
             return Err("GPU background tile count exceeds limit".into());
         }
-        unsafe {
-            self.device
-                .d2d
-                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
-        }
+        primitives::push_clip(&self.device, &clip);
         // Snap each tile like the GDI painter so both paths cover the same device pixels.
         for tile in background_tiles(clip_rect, tile_rect, repeat_x, repeat_y) {
-            primitives::draw(&self.device, &bitmap, primitives::rect(tile, scroll, scale));
+            primitives::draw(
+                &self.device,
+                &bitmap,
+                primitives::rect(tile, scroll, scale),
+                primitives::Sampling::image(pixelated),
+            );
         }
         unsafe {
             self.device.d2d.PopAxisAlignedClip();

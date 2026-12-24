@@ -13,6 +13,38 @@ impl ComputedStyle {
         self == &normalized
     }
 
+    /// Whether both styles paint a transform group and differ only in where it puts the element.
+    /// Custom properties reach other elements through their own computed values.
+    pub(crate) fn retained_transform_equivalent(&self, other: &Self) -> bool {
+        if !self.keeps_transform_group() || !other.keeps_transform_group() {
+            return false;
+        }
+        let mut normalized = other.clone();
+        normalized.transform.clone_from(&self.transform);
+        normalized.translate.clone_from(&self.translate);
+        normalized.rotate.clone_from(&self.rotate);
+        normalized.scale.clone_from(&self.scale);
+        normalized
+            .custom_properties
+            .clone_from(&self.custom_properties);
+        if self.opacity_track() == other.opacity_track() {
+            normalized.composited.clone_from(&self.composited);
+        }
+        self == &normalized
+    }
+
+    /// Whether `other` differs from this style in nothing but variables, which paint nothing.
+    pub(crate) fn differs_only_in_variables(&self, other: &Self) -> bool {
+        if self.custom_properties == other.custom_properties {
+            return false;
+        }
+        let mut normalized = other.clone();
+        normalized
+            .custom_properties
+            .clone_from(&self.custom_properties);
+        self == &normalized
+    }
+
     /// Whether `other` differs from this style only in `color`, and that color reaches paint only
     /// through text runs, which record it as their `color_owner`. `currentColor` is resolved while
     /// painting, so a box whose borders, shadows or images use it is excluded, as are replaced
@@ -125,6 +157,7 @@ impl ComputedStyle {
             && self.transform_style_preserve_3d == other.transform_style_preserve_3d
             && self.contain_layout_or_paint == other.contain_layout_or_paint
             && self.will_change_containing_block == other.will_change_containing_block
+            && self.will_change_transform == other.will_change_transform
             && self.overflow_hidden == other.overflow_hidden
             && self.scrollbar_width == other.scrollbar_width
             && self.justify_content_end == other.justify_content_end

@@ -57,6 +57,7 @@ pub(super) fn paint(
             bottom: bounds.bottom + 1.0,
             ..bounds
         },
+        primitives::Sampling::Native,
     );
     Ok(())
 }

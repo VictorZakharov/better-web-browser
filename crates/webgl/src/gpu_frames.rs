@@ -1,9 +1,10 @@
 //! GPU-only copies into bounded, immutable-until-handoff presentation slots.
 use super::{WebGl, context::SharedSurface, gl};
-use breeze_platform::gpu_frame::{GpuFrame, SlotCharge, next_surface_id, try_acquire};
+use breeze_platform::gpu_frame::{
+    GpuFrame, SlotCharge, SlotState, acquire_slot, next_surface_id, slot_count, try_acquire,
+};
 use windows::{Win32::Graphics::Dxgi::IDXGIDevice, core::Interface};
 
-const SLOTS: usize = 3;
 #[cfg(test)]
 mod command_samples;
 mod completion;
@@ -81,11 +82,12 @@ impl Pool {
         width: u32,
         height: u32,
     ) -> Result<(Vec<Slot>, SlotCharge), String> {
-        let bytes = width as usize * height as usize * 4 * SLOTS;
+        let count = slot_count(width, height);
+        let bytes = width as usize * height as usize * 4 * count;
         let charge =
             SlotCharge::reserve(bytes).ok_or("GPU frame slots exceed the renderer budget")?;
-        let mut slots = Vec::with_capacity(SLOTS);
-        for _ in 0..SLOTS {
+        let mut slots = Vec::with_capacity(count);
+        for _ in 0..count {
             slots.push(Slot {
                 surface: context.native.shared_surface(width, height)?,
                 id: next_surface_id()?,

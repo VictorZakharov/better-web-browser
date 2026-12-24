@@ -86,6 +86,13 @@ impl Page {
         (image.width == width && image.height == height).then_some(key)
     }
 
+    /// Whether layout would find a bitmap for this canvas.
+    pub(crate) fn has_canvas_bitmap(&self, node_id: NodeId) -> bool {
+        self.dom
+            .find_node(node_id)
+            .is_some_and(|node| image_url(self, &node).is_some())
+    }
+
     pub(crate) fn install_canvas_bitmap(
         &mut self,
         node_id: NodeId,

@@ -181,7 +181,7 @@ fn gpu_frames_do_not_wait_for_a_consumer_or_reuse_an_old_generation() {
         let mut held = Vec::new();
         let mut first = None;
         let device = context.native.d3d_device().unwrap();
-        for _ in 0..SLOTS {
+        for _ in 0..slot_count(4, 2) {
             let frame = context.gpu_frame().unwrap().unwrap();
             let mut texture: Option<ID3D11Texture2D> = None;
             unsafe {
@@ -229,5 +229,49 @@ fn gpu_frames_do_not_wait_for_a_consumer_or_reuse_an_old_generation() {
         }
         drop(context);
         assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), baseline);
+    });
+}
+
+/// A canvas may draw faster than the descriptions of its frames travel. Each newest frame must
+/// then stay readable while the ones after it are published, or none ever reaches the screen.
+#[test]
+fn an_unread_frame_outlives_every_older_one() {
+    super::super::session::run_native_test(|| {
+        let mut context = WebGl::new_with_backend(
+            4,
+            2,
+            Options {
+                api: ApiVersion::Two,
+                antialias: false,
+                ..Default::default()
+            },
+            Backend::Software,
+        )
+        .unwrap();
+        let device = context.native.d3d_device().unwrap();
+        let count = slot_count(4, 2);
+        let mut frames = Vec::new();
+        for _ in 0..count * 2 + 1 {
+            context.surface.presentation_dirty = true;
+            frames.push(context.gpu_frame().unwrap().unwrap());
+        }
+        for (age, frame) in frames.iter().rev().enumerate() {
+            let mut texture: Option<ID3D11Texture2D> = None;
+            unsafe {
+                device
+                    .OpenSharedResource(
+                        windows::Win32::Foundation::HANDLE(frame.handle as usize as *mut _),
+                        &mut texture,
+                    )
+                    .unwrap();
+            }
+            let mutex: windows::Win32::Graphics::Dxgi::IDXGIKeyedMutex =
+                texture.unwrap().cast().unwrap();
+            let readable = try_acquire(&mutex, frame.key).unwrap();
+            assert_eq!(readable, age < count, "the frame {age} before the newest");
+            if readable {
+                unsafe { mutex.ReleaseSync(frame.key).unwrap() };
+            }
+        }
     });
 }

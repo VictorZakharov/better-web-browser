@@ -101,6 +101,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 url: url.clone(),
                 repeat_x: repeats.0,
                 repeat_y: repeats.1,
+                pixelated: style.image_rendering.is_nearest_neighbor(),
             },
             ImageSource::Gradient(gradient) => DisplayItem::CssGradient {
                 clip_rect: rect,

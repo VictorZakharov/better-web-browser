@@ -49,6 +49,7 @@ fn overlong_image_resource_key_does_not_invalidate_the_document() {
     let layout = LayoutOutput {
         items: vec![
             DisplayItem::Image {
+                pixelated: false,
                 rect: RectF {
                     x: 0.0,
                     y: 0.0,

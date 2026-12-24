@@ -359,6 +359,12 @@ impl DocumentRuntime {
         // Every completed full layout paints current computed colors, including
         // pending hover colors absorbed by an unrelated resize/resource change.
         self.color_paint.clear();
+        self.publish_script_geometry();
+        refreshed
+    }
+
+    /// Shows script the boxes of the current layout and lets observers compare them.
+    pub(super) fn publish_script_geometry(&mut self) {
         if let Some(runtime) = self.script_runtime.as_mut() {
             runtime.set_layout_geometry(&self.layout.node_bounds);
             runtime.set_hit_test_snapshot(&self.layout);
@@ -370,6 +376,5 @@ impl DocumentRuntime {
             self.geometry_observers_pending = true;
             self.resize_observers_pending = true;
         }
-        refreshed
     }
 }

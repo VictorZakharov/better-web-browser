@@ -38,7 +38,11 @@ fn resized_gpu_pool_preserves_completed_pixels_and_author_state() {
             assert_eq!(unsafe { gl::GetError() }, gl::NO_ERROR);
             assert_eq!(
                 breeze_platform::gpu_frame::resident_slot_bytes(),
-                initial + width as usize * height as usize * 4 * SLOTS
+                initial
+                    + width as usize
+                        * height as usize
+                        * 4
+                        * slot_count(width as u32, height as u32)
             );
         }
         let bitmap = context.last_gpu_bitmap().unwrap().unwrap();
@@ -128,7 +132,10 @@ fn synchronous_repair_and_retirement_complete_pending_copies() {
         assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), initial);
         context.surface.presentation_dirty = true;
         assert!(context.poll_gpu_frame().unwrap().submitted);
-        assert_eq!(context.gpu_frames.as_ref().unwrap().slots.len(), SLOTS);
+        assert_eq!(
+            context.gpu_frames.as_ref().unwrap().slots.len(),
+            slot_count(4, 2)
+        );
         drop(context);
         assert_eq!(breeze_platform::gpu_frame::resident_slot_bytes(), initial);
     });

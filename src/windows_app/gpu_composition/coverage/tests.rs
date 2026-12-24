@@ -106,6 +106,7 @@ fn native_gpu_coverage_matches_raster_pixels_and_reuses_geometry_across_colors()
                             bottom: bounds.bottom + 1.0,
                             ..bounds
                         },
+                        primitives::Sampling::Native,
                     )
                 });
                 coverage.next_frame().unwrap();

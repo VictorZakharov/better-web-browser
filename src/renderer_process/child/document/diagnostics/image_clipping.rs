@@ -61,6 +61,7 @@ mod tests {
             ..outer
         };
         let image = DisplayItem::Image {
+            pixelated: false,
             rect: outer,
             clip: None,
             url: "frame".into(),

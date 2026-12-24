@@ -44,6 +44,7 @@ fn url_masks_use_alpha_tile_geometry_and_resource_identity() {
     let item = DisplayItem::BeginCssMask {
         bounds: tile,
         layers: vec![DisplayItem::BackgroundImage {
+            pixelated: false,
             clip_rect: tile,
             tile_rect: tile,
             url: "mask.png".into(),

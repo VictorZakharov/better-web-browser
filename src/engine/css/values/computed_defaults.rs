@@ -36,6 +36,7 @@ impl ComputedStyle {
             scrollbar_color: None,
             object_fit: ObjectFit::Fill,
             object_position: ObjectPosition::default(),
+            image_rendering: ImageRendering::Auto,
             aspect_ratio: AspectRatio::Auto,
             font_size: 16.0,
             root_font_size: 16.0,
@@ -107,6 +108,7 @@ impl ComputedStyle {
             transform_style_preserve_3d: false,
             contain_layout_or_paint: false,
             will_change_containing_block: false,
+            will_change_transform: false,
             overflow_hidden: false,
             overflow: overflow::OverflowAxes::default(),
             justify_content_end: false,
@@ -167,6 +169,7 @@ impl ComputedStyle {
             style.line_height = parent.line_height;
             style.line_height_value = parent.line_height_value.clone();
             style.text_align = parent.text_align;
+            style.image_rendering = parent.image_rendering;
             style.direction = parent.direction;
             style.text_transform = parent.text_transform;
             style.text_shadows.clone_from(&parent.text_shadows);

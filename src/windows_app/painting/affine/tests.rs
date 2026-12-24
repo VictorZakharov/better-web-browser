@@ -347,6 +347,7 @@ fn transparent_images_follow_the_affine_destination_without_double_alpha() {
             &images,
         );
         let item = DisplayItem::Image {
+            pixelated: false,
             rect: local,
             clip: None,
             url: "image".into(),

@@ -262,6 +262,7 @@ fn declaration(property: &str, value: &str, preserve_unclassified: bool) -> bool
         }
         "background-size" => shorthands::background::list(&value, parse_background_size).is_some(),
         "object-fit" => ObjectFit::parse(&value).is_some(),
+        "image-rendering" => ImageRendering::parse(&value).is_some(),
         "object-position" => ObjectPosition::parse(&value).is_some(),
         "text-transform" => TextTransform::parse(&value).is_some(),
         "aspect-ratio" => values::scalars::RatioValue::parse(&value).is_some(),

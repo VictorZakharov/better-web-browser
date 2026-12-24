@@ -62,7 +62,7 @@ fn endpoints_and_finite_overshoot_preserve_animation_semantics() {
 fn unsupported_transforms_do_not_acquire_a_fake_matrix_fallback() {
     for value in [
         "rotateX(10deg)",
-        "scaleZ(2)",
+        "scale3d(2, 2)",
         "translateX(calc(1s))",
         "translate(1px, auto)",
     ] {
