@@ -4,16 +4,16 @@
 use super::*;
 use crate::engine::FontSpec;
 use crate::engine::font::shaping::{FontCatalog, ShapeOptions, TextShaper};
+use raster::{Device, Shape};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
-use swash::scale::{Render, ScaleContext, Source, StrikeWith, image::Content};
-use swash::zeno::{Angle, Format, Transform};
+use swash::scale::{ScaleContext, image::Content};
 
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_TEXT_GLYPHS: usize = 4096;
 const MAX_TEXT_RASTER_BYTES: usize = 16 * 1024 * 1024;
 mod glyph_cache;
+mod raster;
 mod run_cache;
 
 thread_local! {
@@ -47,11 +47,19 @@ impl CanvasTextFonts {
         spec: &FontSpec,
         stroke_width: Option<f32>,
         options: &ShapeOptions,
+        device: Option<Device>,
     ) -> JsValue {
-        let key = run_cache::RunKey::new(text, spec, stroke_width, options);
+        let key = run_cache::RunKey::new(text, spec, stroke_width, options, device);
         if let Some(value) = self.run_cache.get(&key) {
             return value;
         }
+        let shape = match device {
+            Some(device) => device.shape(spec.size, stroke_width),
+            None => Some(Shape::unscaled(spec.size, stroke_width)),
+        };
+        let Some(shape) = shape else {
+            return JsValue::Null;
+        };
         let shaped = self
             .shaper
             .shape_with_options(&mut self.catalog, text, spec, options);
@@ -61,10 +69,26 @@ impl CanvasTextFonts {
             .map_or(spec.size * 0.9, |glyph| glyph.baseline);
         let mut glyphs = Vec::new();
         let mut bytes = 0usize;
+        // A device run that would lose a glyph is refused whole: its caller then stretches
+        // the run drawn at the font's size, which has its own limits.
+        if shaped.glyphs.len() > MAX_TEXT_GLYPHS && device.is_some() {
+            return JsValue::Null;
+        }
         if shaped.glyphs.len() <= MAX_TEXT_GLYPHS {
             for glyph in shaped.glyphs {
-                let Some(image) = self.raster(&glyph.font, glyph.glyph_id, spec.size, stroke_width)
+                let x = f64::from(glyph.x);
+                let y = f64::from(glyph.baseline - baseline);
+                let ([x, y], phase) = device.map_or(([x, y], [0, 0]), |device| device.place(x, y));
+                let Some(image) =
+                    self.raster(&glyph.font, glyph.glyph_id, Shape { phase, ..shape })
                 else {
+                    // Some glyphs, such as a space, have no picture at any size.
+                    let unscaled = Shape::unscaled(spec.size, stroke_width);
+                    if device.is_some()
+                        && self.raster(&glyph.font, glyph.glyph_id, unscaled).is_some()
+                    {
+                        return JsValue::Null;
+                    }
                     continue;
                 };
                 let width = image.placement.width;
@@ -96,13 +120,14 @@ impl CanvasTextFonts {
                 };
                 bytes = bytes.saturating_add(data.len());
                 if bytes > MAX_TEXT_RASTER_BYTES {
+                    if device.is_some() {
+                        return JsValue::Null;
+                    }
                     break;
                 }
                 glyphs.push(JsValue::Array(vec![
-                    JsValue::from(f64::from(glyph.x) + f64::from(image.placement.left)),
-                    JsValue::from(
-                        f64::from(glyph.baseline - baseline) - f64::from(image.placement.top),
-                    ),
+                    JsValue::from(x + f64::from(image.placement.left)),
+                    JsValue::from(y - f64::from(image.placement.top)),
                     JsValue::from(width),
                     JsValue::from(height),
                     JsValue::from(image.content == Content::Color),
@@ -118,84 +143,6 @@ impl CanvasTextFonts {
         ]);
         self.run_cache.insert(key, &value);
         value
-    }
-
-    fn raster(
-        &mut self,
-        selected: &crate::engine::font::shaping::SelectedFont,
-        glyph_id: u16,
-        size: f32,
-        stroke_width: Option<f32>,
-    ) -> Option<Rc<swash::scale::image::Image>> {
-        // FontInstanceKey contains the blob/face identity and the selection's
-        // weight/italic synthesis. A registry change clears the entire cache.
-        let key = glyph_cache::GlyphKey {
-            font: selected.instance,
-            glyph: glyph_id,
-            size_bits: size.to_bits(),
-            stroke_bits: stroke_width.map(f32::to_bits),
-        };
-        if let Some(image) = self.glyph_cache.get(&key) {
-            return Some(image);
-        }
-        let mut font =
-            swash::FontRef::from_index(selected.font.blob.as_ref(), selected.font.index as usize)?;
-        font.key = *self
-            .font_keys
-            .entry((selected.font.blob.id(), selected.font.index))
-            .or_insert(font.key);
-        let settings = selected
-            .font
-            .synthesis
-            .variation_settings()
-            .iter()
-            .map(|(tag, value)| (swash::Tag::from_be_bytes(tag.to_be_bytes()), *value));
-        let coords = font
-            .variations()
-            .normalized_coords(settings)
-            .collect::<Vec<_>>();
-        let mut builder = self.scale.builder(font).size(size).hint(true);
-        if !coords.is_empty() {
-            builder = builder.normalized_coords(&coords);
-        }
-        let mut scaler = builder.build();
-        let transform =
-            selected.font.synthesis.skew().map(|degrees| {
-                Transform::skew(Angle::from_degrees(degrees), Angle::from_degrees(0.0))
-            });
-        let fill_sources = [
-            Source::ColorOutline(0),
-            Source::ColorBitmap(StrikeWith::BestFit),
-            Source::Outline,
-        ];
-        let stroke_sources = [Source::Outline];
-        let mut render = Render::new(if stroke_width.is_some() {
-            &stroke_sources
-        } else {
-            &fill_sources
-        });
-        render.format(Format::Alpha).transform(transform).embolden(
-            if selected.font.synthesis.embolden() {
-                size * 0.02
-            } else {
-                0.0
-            },
-        );
-        if let Some(width) = stroke_width {
-            render.style(swash::zeno::Stroke::new(width));
-        }
-        let image = Rc::new(render.render(&mut scaler, glyph_id)?);
-        // Validate raster dimensions before retaining provider output, not only
-        // before exporting it to JavaScript.
-        let pixels = u64::from(image.placement.width) * u64::from(image.placement.height);
-        if image.placement.width > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-            || image.placement.height > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-            || pixels > crate::limits::MAX_GLYPH_RASTER_PIXELS
-        {
-            return None;
-        }
-        self.glyph_cache.insert(key, image.clone());
-        Some(image)
     }
 }
 
@@ -239,8 +186,8 @@ fn font_spec(value: Option<&JsValue>) -> Option<FontSpec> {
 }
 
 pub(super) fn dispatch(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue>> {
-    dispatch_with(operation, args, |text, spec, stroke, options| {
-        FONTS.with_borrow_mut(|fonts| fonts.run(text, spec, stroke, options))
+    dispatch_with(operation, args, |text, spec, stroke, options, device| {
+        FONTS.with_borrow_mut(|fonts| fonts.run(text, spec, stroke, options, device))
     })
 }
 
@@ -250,7 +197,7 @@ pub(in crate::engine::script) fn dispatch_owned(
     owned: &mut Option<CanvasTextFonts>,
     web_fonts: &[crate::engine::WebFont],
 ) -> JsResult<Option<JsValue>> {
-    dispatch_with(operation, args, |text, spec, stroke, options| {
+    dispatch_with(operation, args, |text, spec, stroke, options, device| {
         let fonts = owned.get_or_insert_with(CanvasTextFonts::new);
         if fonts.catalog.register_web_fonts(web_fonts) {
             fonts.shaper.clear();
@@ -259,14 +206,14 @@ pub(in crate::engine::script) fn dispatch_owned(
             fonts.run_cache.clear();
             fonts.scale = ScaleContext::new();
         }
-        fonts.run(text, spec, stroke, options)
+        fonts.run(text, spec, stroke, options, device)
     })
 }
 
 fn dispatch_with(
     operation: &str,
     args: &[JsValue],
-    run: impl FnOnce(&str, &FontSpec, Option<f32>, &ShapeOptions) -> JsValue,
+    run: impl FnOnce(&str, &FontSpec, Option<f32>, &ShapeOptions, Option<Device>) -> JsValue,
 ) -> JsResult<Option<JsValue>> {
     if operation == "canvasParseSpacing" {
         let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
@@ -302,7 +249,7 @@ fn dispatch_with(
     }
     if !matches!(
         operation,
-        "canvasMeasureText" | "canvasRasterText" | "canvasStrokeText"
+        "canvasMeasureText" | "canvasRasterText" | "canvasStrokeText" | "canvasDeviceText"
     ) {
         return Ok(None);
     }
@@ -314,7 +261,9 @@ fn dispatch_with(
     }
     let spec = font_spec(args.get(2))
         .ok_or_else(|| JsNativeError::typ().with_message("Canvas text requires a valid font"))?;
-    let stroke_width = if operation == "canvasStrokeText" {
+    let on_device = operation == "canvasDeviceText";
+    let strokes = on_device && !matches!(args.get(3), None | Some(JsValue::Null));
+    let stroke_width = if operation == "canvasStrokeText" || strokes {
         let width = args.get(3).and_then(JsValue::as_number).unwrap_or(1.0);
         Some(width.clamp(0.01, 128.0) as f32)
     } else {
@@ -323,7 +272,25 @@ fn dispatch_with(
     let options = shaping_options(args.get(4)).ok_or_else(|| {
         JsNativeError::typ().with_message("Canvas text requires valid shaping options")
     })?;
-    Ok(Some(run(&text, &spec, stroke_width, &options)))
+    let device = if on_device {
+        Some(device(args.get(5)).ok_or_else(|| {
+            JsNativeError::typ().with_message("Canvas text requires a usable transform")
+        })?)
+    } else {
+        None
+    };
+    Ok(Some(run(&text, &spec, stroke_width, &options, device)))
+}
+
+fn device(value: Option<&JsValue>) -> Option<Device> {
+    let JsValue::Array(parts) = value? else {
+        return None;
+    };
+    let values = parts
+        .iter()
+        .map(JsValue::as_number)
+        .collect::<Option<Vec<_>>>()?;
+    Device::new(values.try_into().ok()?)
 }
 
 fn shaping_options(value: Option<&JsValue>) -> Option<ShapeOptions> {

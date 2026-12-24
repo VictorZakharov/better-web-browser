@@ -19,6 +19,7 @@ pub(super) struct RunKey {
     letter_spacing: u32,
     word_spacing: u32,
     stroke: Option<u32>,
+    device: Option<[u64; 6]>,
     rtl: Option<bool>,
     language: Option<harfrust::Language>,
     kerning: bool,
@@ -32,6 +33,7 @@ impl RunKey {
         font: &FontSpec,
         stroke: Option<f32>,
         options: &ShapeOptions,
+        device: Option<super::raster::Device>,
     ) -> Self {
         Self {
             text: text.into(),
@@ -42,6 +44,7 @@ impl RunKey {
             letter_spacing: font.letter_spacing.to_bits(),
             word_spacing: font.word_spacing.to_bits(),
             stroke: stroke.map(f32::to_bits),
+            device: device.map(|device| device.bits()),
             rtl: options.rtl,
             language: options.language.clone(),
             kerning: options.kerning,

@@ -100,10 +100,10 @@
                 terms[6] * canvasPrivateMath.max(width, height)) / 100;
     };
     const canvasTextKey = Function.call.bind(Array.prototype.join);
-    const canvasTextRun = (context, text, stroke = false) => {
+    const canvasTextRun = (context, text, stroke = false, device = null) => {
         text = canvasTextValue(text);
         const state = canvasDrawingState(context);
-        prepareCanvasFontFaces(state.font, text);
+        if (!device) prepareCanvasFontFaces(state.font, text);
         const environment = canvasTextEnvironment(context);
         const spec = [...state.fontSpec, canvasTextSpacing(context, state.letterSpacing[1], environment),
             canvasTextSpacing(context, state.wordSpacing[1], environment)];
@@ -120,12 +120,13 @@
         }
         const reusable = text.length <= 64;
         const key = reusable && canvasTextKey([stroke ? state.lineWidth : 0, spec, direction,
-            language, state.fontKerning, text], '\u001f');
+            language, state.fontKerning, device, text], '\u001f');
         const known = reusable && canvasTextRunGet(canvasTextRuns, key);
         if (known) return known;
-        const run = host(stroke ? 'canvasStrokeText' : 'canvasRasterText',
-            text, spec, state.lineWidth, [direction, language, state.fontKerning]);
-        if (reusable) {
+        const options = [direction, language, state.fontKerning];
+        const run = device ? host('canvasDeviceText', text, spec, stroke ? state.lineWidth : null, options, device) :
+            host(stroke ? 'canvasStrokeText' : 'canvasRasterText', text, spec, state.lineWidth, options);
+        if (reusable && run) {
             canvasTextRunSet(canvasTextRuns, key, run);
             for (const glyph of run[3]) canvasTextRunPixels += glyph[2] * glyph[3] * (glyph[4] ? 4 : 1);
         }
@@ -186,6 +187,28 @@
     Object.defineProperty(TextMetrics.prototype, Symbol.toStringTag, { value: 'TextMetrics' });
     globalThis.TextMetrics = TextMetrics;
 
+    // Glyph pictures are made at the font's size. Under a scale or a turn, stretching them would
+    // show their pixels, so the outlines are drawn again in canvas pixels, at the spacing the
+    // run was laid out with. Null where the stretched pictures already are the pixels, or where
+    // the glyphs can't be drawn that way (bitmap emoji on a slant, sizes past the raster limits).
+    const canvasTextOnPixels = (context, text, stroke, x, y, scale) => {
+        const transform = canvasDrawingState(context).transform;
+        const [a, b, c, d] = transform;
+        if (a * scale === 1 && b === 0 && c === 0 && d === 1) return null;
+        const whole = canvasPrivateMath.floor;
+        // A baseline along the pixel grid sits on it; other places keep quarters of a pixel.
+        const split = (value, snap) => {
+            const place = snap ? whole(value + 0.5) : whole(value * 4 + 0.5) / 4;
+            return [whole(place), place - whole(place)];
+        };
+        const origin = matrixPoint2D(transform, x, y);
+        if (!Number.isFinite(origin[0]) || !Number.isFinite(origin[1])) return null;
+        const [left, across] = split(origin[0], a === 0 && d === 0);
+        const [top, down] = split(origin[1], b === 0 && c === 0);
+        const run = canvasTextRun(context, text, stroke, [a * scale, b * scale, c, d, across, down]);
+        return run && { glyphs: run[3], x: left, y: top, scale: 1,
+            transform: [1, 0, 0, 1, 0, 0], inverse: [1, 0, 0, 1, 0, 0] };
+    };
     const canvasTextPaint = function(text, x, y, maxWidth, stroke, preparation, shadow = false) {
         const state = stateForCanvas(this.canvas);
         if (!state.bitmap || !Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -199,20 +222,23 @@
         const inverse = matrixInverse2D(canvasDrawingState(this).transform);
         if (!inverse) return;
         const paint = stroke ? canvasDrawingState(this).stroke : canvasDrawingState(this).fill;
-        if (shadow) return canvasPaintGlyphShadow(this, state, glyphs, paint,
-            x+shift, y+baselineShift, scale, inverse, stroke);
-        if (canvasPaintGlyphs(this, state, glyphs, paint, x+shift, y+baselineShift, scale, inverse, stroke))
-            return;
-        for (const [left, top, glyphWidth, glyphHeight, colorGlyph, data] of glyphs) {
-            const gx = x + shift + left * scale, gy = y + baselineShift + top;
-            const bounds = canvasTransformedBounds(canvasDrawingState(this).transform, gx, gy,
-                glyphWidth * scale, glyphHeight, state);
+        const left = x + shift, top = y + baselineShift;
+        // A declined shadow paints the same glyphs again without shaping them twice.
+        const placed = preparation?.placed || canvasTextOnPixels(this, text, stroke, left, top, scale) ||
+            { glyphs, x: left, y: top, scale, transform: canvasDrawingState(this).transform, inverse };
+        if (preparation) preparation.placed = placed;
+        if (shadow) return canvasPaintGlyphShadow(this, state, placed, paint, stroke);
+        if (canvasPaintGlyphs(this, state, placed, paint, stroke)) return;
+        for (const [glyphLeft, glyphTop, glyphWidth, glyphHeight, colorGlyph, data] of placed.glyphs) {
+            const gx = placed.x + glyphLeft * placed.scale, gy = placed.y + glyphTop;
+            const bounds = canvasTransformedBounds(placed.transform, gx, gy,
+                glyphWidth * placed.scale, glyphHeight, state);
             if (!bounds) continue;
             const [minX, minY, maxX, maxY] = bounds;
             for (let py = minY; py < maxY; py++) for (let px = minX; px < maxX; px++) {
                 if (!canvasClipAllows(this, px, py, state.width)) continue;
-                const [ux, uy] = matrixPoint2D(inverse, px + 0.5, py + 0.5);
-                const sx = canvasPrivateMath.floor((ux - gx) / scale), sy = canvasPrivateMath.floor(uy - gy);
+                const [ux, uy] = matrixPoint2D(placed.inverse, px + 0.5, py + 0.5);
+                const sx = canvasPrivateMath.floor((ux - gx) / placed.scale), sy = canvasPrivateMath.floor(uy - gy);
                 if (sx < 0 || sy < 0 || sx >= glyphWidth || sy >= glyphHeight) continue;
                 const source = sy * glyphWidth + sx;
                 const coverage = colorGlyph ? data[source * 4 + 3] : data[source];

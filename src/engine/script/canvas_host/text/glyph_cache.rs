@@ -16,6 +16,8 @@ pub(super) struct GlyphKey {
     pub(super) glyph: u16,
     pub(super) size_bits: u32,
     pub(super) stroke_bits: Option<u32>,
+    pub(super) linear_bits: [u32; 4],
+    pub(super) phase: [u8; 2],
 }
 
 #[derive(Default)]
@@ -76,6 +78,8 @@ mod tests {
             glyph,
             size_bits: 20f32.to_bits(),
             stroke_bits: None,
+            linear_bits: [1f32, 0.0, 0.0, 1.0].map(f32::to_bits),
+            phase: [0, 0],
         }
     }
     fn image(bytes: usize) -> Rc<Image> {
@@ -86,7 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_keys_separate_font_instance_size_glyph_and_stroke() {
+    fn exact_keys_separate_font_instance_size_glyph_stroke_and_placement() {
         let mut cache = GlyphCache::default();
         let original = key(1);
         cache.insert(original, image(400));
@@ -102,6 +106,14 @@ mod tests {
             },
             GlyphKey {
                 stroke_bits: Some(1f32.to_bits()),
+                ..original
+            },
+            GlyphKey {
+                linear_bits: [1.25f32, 0.0, 0.0, 1.0].map(f32::to_bits),
+                ..original
+            },
+            GlyphKey {
+                phase: [1, 0],
                 ..original
             },
             GlyphKey {

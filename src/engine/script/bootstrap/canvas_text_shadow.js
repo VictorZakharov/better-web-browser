@@ -1,10 +1,10 @@
     // HTML draws the unclipped text source, then its shadow, then the source.
     // Keep the same sampling/compositing arithmetic but transfer only affected
     // destination rows. Filters and destructive operators use the dense path.
-    const canvasPaintGlyphShadow = (context,state,glyphs,paint,x,y,scale,inverse,stroke) => {
+    const canvasPaintGlyphShadow = (context,state,placed,paint,stroke) => {
         if (state.width*state.height < 256 || canvasIsGradient(paint) || canvasIsPattern(paint) ||
             !paint.channels) return false;
-        const {packet,bounds} = canvasGlyphPacket(context,state,glyphs,x,y,scale);
+        const {packet,bounds} = canvasGlyphPacket(state,placed);
         if (!packet.length) return true;
         const drawing = canvasDrawingState(context);
         const padding = canvasPrivateMath.ceil(canvasPrivateMath.min(drawing.shadowBlur,128)*1.5)+3;
@@ -16,7 +16,8 @@
         const [top,bottom]=axis(bounds[1],bounds[3],drawing.shadowOffsetY,state.height);
         const width=right-left,height=bottom-top;
         const color=canvasPrivateColorBytes(drawing.shadowColor.channels);
-        const request={glyph:{width:state.width,height:state.height,region:bounds,inverse,scale,
+        const request={glyph:{width:state.width,height:state.height,region:bounds,
+            inverse:placed.inverse,scale:placed.scale,
             opacity:drawing.globalAlpha,operator:drawing.compositeOperation,paint:paint.channels,
             opaque:canvasBitmapIsOpaque(state.bitmap),stroke},destination:[left,top,right,bottom],
             blur:drawing.shadowBlur,offset:[drawing.shadowOffsetX,drawing.shadowOffsetY],
