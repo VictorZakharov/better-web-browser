@@ -108,6 +108,9 @@ unsafe fn read_with_deadline(
         if PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
             return Ok(Some(message));
         }
+        if renderer_lifecycle::notifications::continue_waiting_output(app) {
+            continue;
+        }
         let Some(due) = runtime::next_window_deadline(app) else {
             return read_ordinary();
         };

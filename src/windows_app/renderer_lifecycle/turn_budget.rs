@@ -29,6 +29,17 @@ impl RendererTurnBudget {
     }
 }
 
+/// Whether an idle window can continue a session's output at once. A storage or broadcast request
+/// at the head of the deferred tail may be waiting for room elsewhere; retrying it at once would
+/// spin, so it stays with the monitor timer.
+pub(super) fn can_continue(deferred: Option<&RendererEvent>, pending: usize) -> bool {
+    match deferred {
+        Some(RendererEvent::StorageMutation(_) | RendererEvent::BroadcastCommand(_)) => false,
+        Some(_) => true,
+        None => pending > 0,
+    }
+}
+
 fn finish_notification(has_deferred: bool, finish: impl FnOnce() -> bool) -> bool {
     has_deferred || finish()
 }
@@ -65,7 +76,7 @@ impl BrowserState {
         // The broker may be empty while this window owns the unprocessed tail.
         // Keep its wake marked pending until both queues drain: new arrivals must
         // not create a posted-message continuation chain ahead of native input.
-        // The existing monitor sees deferred work and resumes it at low priority.
+        // An idle message pump resumes the tail, or the monitor timer if the pump stays busy.
         Some(finish_notification(
             !tab.deferred_renderer_events.is_empty(),
             || session.finish_event_drain(),
