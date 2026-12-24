@@ -47,7 +47,7 @@ impl LayoutOutput {
                 return false;
             };
             if style.opacity != *opacity {
-                if style.opacity >= 1.0 {
+                if !style.has_opacity_group() {
                     return false;
                 }
                 changed_nodes.insert(*node_id);

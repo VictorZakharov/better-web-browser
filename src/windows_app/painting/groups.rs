@@ -111,7 +111,9 @@ impl PaintGroups {
                     self.layers.push((Layer::Transform { dc, saved }, 0));
                 }
             }
-            DisplayItem::BeginOpacity { bounds, opacity } => {
+            DisplayItem::BeginOpacity {
+                bounds, opacity, ..
+            } => {
                 if *opacity <= 0.0 {
                     self.skipped = 1;
                 } else {

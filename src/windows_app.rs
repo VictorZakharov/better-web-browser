@@ -28,6 +28,7 @@ mod navigation_transaction;
 mod notifications;
 mod page_controls;
 mod page_crash;
+mod page_motion;
 mod paint_index;
 mod paint_primitives;
 mod paint_service;

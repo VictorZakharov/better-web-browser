@@ -70,6 +70,7 @@ impl BrowserState {
         let left = ((client.right - reading_width) / 2).max(content_margin);
         let damage = DisplayListDamage::full(self.draw_items.len());
         self.paint_index = PaintIndex::default();
+        self.page_motion = Default::default();
         if let (Some(fonts), Some(document)) = (self.fonts.as_ref(), self.document.as_ref()) {
             let (items, height) = layout_document(dc, fonts, document, left, reading_width);
             self.draw_items = items;

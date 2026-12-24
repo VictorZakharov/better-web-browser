@@ -29,6 +29,11 @@ impl PagePromotion {
         self.promoted |= self.updates >= ANIMATED_UPDATES;
     }
 
+    /// An effect that the browser process samples needs a frame for every display refresh.
+    pub(super) fn record_motion(&mut self) {
+        self.promoted = true;
+    }
+
     /// Returns the page to the CPU painter until its document changes.
     pub(super) fn decline(&mut self) {
         self.declined = true;

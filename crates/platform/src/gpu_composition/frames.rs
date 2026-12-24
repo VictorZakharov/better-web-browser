@@ -29,6 +29,14 @@ impl Frames {
                 .is_some_and(|front| front.frame == value.frame)
         })
     }
+    /// Whether every Canvas has a completed frame of its current size, if not its newest one.
+    pub fn showable(&self, values: &[PresentedGpuCanvas]) -> bool {
+        values.iter().all(|value| {
+            self.fronts.get(&value.url).is_some_and(|front| {
+                (front.frame.width, front.frame.height) == (value.frame.width, value.frame.height)
+            })
+        })
+    }
     pub fn bitmap(&self, url: &str) -> Option<&ID2D1Bitmap1> {
         self.fronts.get(url).map(|front| &front.bitmap)
     }

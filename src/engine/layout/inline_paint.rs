@@ -164,22 +164,23 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                         }
                     }
                 }
-                use crate::engine::affine::Affine2D;
-                let matrix = Affine2D::translate(f64::from(rect.x), f64::from(rect.y))
-                    .then_local(*transform)
-                    .then_local(Affine2D::translate(-f64::from(rect.x), -f64::from(rect.y)));
-                if let Some((x, y)) = matrix.translation() {
-                    if let Some(node) = self.styles.node(*node_id) {
+                let used = transform
+                    .clone()
+                    .moved(f64::from(rect.x), f64::from(rect.y));
+                let node = self.styles.node(*node_id);
+                if let Some((x, y)) = used.fixed_translation() {
+                    if let Some(node) = &node {
                         let end = self.output.items.len();
-                        self.translate_layout_subtree(Some(&node), item_start, end, x, y);
+                        self.translate_layout_subtree(Some(node), item_start, end, x, y);
                     }
                 } else {
-                    if let Some(node) = self.styles.node(*node_id) {
-                        self.transform_geometry(&node, matrix);
+                    if let Some(node) = &node {
+                        self.transform_geometry(node, used.matrix);
                     }
-                    self.wrap_transform(item_start, matrix);
+                    self.wrap_transform(item_start, used);
                 }
-                self.wrap_opacity(item_start, *opacity);
+                let track = self.running_opacity(*node_id);
+                self.wrap_opacity(item_start, *opacity, track.as_ref());
             }
             InlineAtom::Control {
                 spec,
@@ -272,7 +273,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                         item_start,
                     );
                 }
-                self.wrap_opacity(item_start, *opacity);
+                let track = self.running_opacity(node_id);
+                self.wrap_opacity(item_start, *opacity, track.as_ref());
             }
             InlineAtom::InlineBox {
                 children,

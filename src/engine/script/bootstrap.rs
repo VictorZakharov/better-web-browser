@@ -161,6 +161,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/web_animations_interpolate.js"),
     include_str!("bootstrap/web_animations_transform.js"),
     include_str!("bootstrap/web_animations_order.js"),
+    include_str!("bootstrap/composited_effects.js"),
     include_str!("bootstrap/web_animations.js"),
     include_str!("bootstrap/css_transitions.js"),
     include_str!("bootstrap/fullscreen.js"),

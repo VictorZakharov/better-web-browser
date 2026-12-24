@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 enum Group {
     Clip(D2D_RECT_F),
+    /// A clip that is a rotated or skewed rectangle on screen, and the layer bytes it costs.
+    ShapedClip(D2D_RECT_F, usize),
     Layer(usize),
     Transform(Affine2D),
 }
@@ -110,15 +112,18 @@ impl Groups {
         }
         match item {
             DisplayItem::BeginTransform { matrix: local, .. } => {
-                self.stack.push(Group::Transform(self.matrix));
-                self.matrix =
-                    self.matrix
-                        .then_local(super::super::painting::affine::screen_matrix(
-                            *local, scroll, 0, scale,
-                        ));
-                if self.matrix.inverse().is_none() {
-                    return Err("GPU transform is not invertible".into());
+                let next = self
+                    .matrix
+                    .then_local(super::super::painting::affine::screen_matrix(
+                        *local, scroll, 0, scale,
+                    ));
+                if next.inverse().is_none() {
+                    // The content collapses to a line or a point, which has no ink.
+                    self.skipped = 1;
+                    return Ok(true);
                 }
+                self.stack.push(Group::Transform(self.matrix));
+                self.matrix = next;
                 transform(&compositor.device, self.matrix);
             }
             DisplayItem::EndTransform { .. } => {
@@ -134,32 +139,46 @@ impl Groups {
                     self.skipped = 1;
                     return Ok(true);
                 }
-                if !self.axis_aligned() {
-                    return Err("GPU rotated clips require bitmap fallback".into());
-                }
-                self.stack.push(Group::Clip(self.clip));
                 let world = self.world(rect);
+                let previous = self.clip;
+                let shaped = !self.axis_aligned();
+                let bytes = if shaped { self.charge(rect)? } else { 0 };
                 self.clip = D2D_RECT_F {
                     left: self.clip.left.max(world.left),
                     top: self.clip.top.max(world.top),
                     right: self.clip.right.min(world.right),
                     bottom: self.clip.bottom.min(world.bottom),
                 };
-                unsafe {
-                    self.context
-                        .PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                if shaped {
+                    shaped_clip(&self.context, rect)?;
+                    self.stack.push(Group::ShapedClip(previous, bytes));
+                } else {
+                    self.stack.push(Group::Clip(previous));
+                    unsafe {
+                        self.context
+                            .PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                    }
                 }
             }
-            DisplayItem::EndClip { .. } => {
-                let Some(Group::Clip(previous)) = self.stack.pop() else {
-                    return Err("unbalanced GPU clip".into());
-                };
-                self.clip = previous;
-                unsafe {
-                    self.context.PopAxisAlignedClip();
+            DisplayItem::EndClip { .. } => match self.stack.pop() {
+                Some(Group::Clip(previous)) => {
+                    self.clip = previous;
+                    unsafe {
+                        self.context.PopAxisAlignedClip();
+                    }
                 }
-            }
-            DisplayItem::BeginOpacity { bounds, opacity } => {
+                Some(Group::ShapedClip(previous, bytes)) => {
+                    self.clip = previous;
+                    self.bytes -= bytes;
+                    unsafe {
+                        self.context.PopLayer();
+                    }
+                }
+                _ => return Err("unbalanced GPU clip".into()),
+            },
+            DisplayItem::BeginOpacity {
+                bounds, opacity, ..
+            } => {
                 let rect = primitives::rect(*bounds, scroll, scale);
                 if *opacity <= 0.0 || !self.visible(rect) {
                     self.skipped = 1;
@@ -237,12 +256,36 @@ impl Drop for Groups {
             unsafe {
                 match group {
                     Group::Clip(_) => self.context.PopAxisAlignedClip(),
-                    Group::Layer(_) => self.context.PopLayer(),
+                    Group::Layer(_) | Group::ShapedClip(..) => self.context.PopLayer(),
                     Group::Transform(_) => {}
                 }
             }
         }
     }
+}
+
+/// Direct2D's axis-aligned clip grows to the bounds of a rotated rectangle; a layer keeps its shape.
+/// https://learn.microsoft.com/windows/win32/direct2d/direct2d-layers-overview
+fn shaped_clip(context: &ID2D1DeviceContext, rect: D2D_RECT_F) -> Result<(), String> {
+    unsafe {
+        let geometry = context
+            .GetFactory()
+            .and_then(|factory| factory.CreateRectangleGeometry(&rect))
+            .and_then(|geometry| geometry.cast::<ID2D1Geometry>())
+            .map_err(|error| error.to_string())?;
+        let mut parameters = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rect,
+            geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            opacity: 1.0,
+            ..Default::default()
+        };
+        parameters.maskTransform.M11 = 1.0;
+        parameters.maskTransform.M22 = 1.0;
+        context.PushLayer(&parameters, None);
+        std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
+    }
+    Ok(())
 }
 
 pub(super) fn identity(device: &Device) {

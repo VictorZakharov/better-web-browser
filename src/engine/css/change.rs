@@ -5,7 +5,7 @@ use super::{ComputedStyle, Display, Length};
 impl ComputedStyle {
     pub(crate) fn retained_opacity_equivalent(&self, other: &Self) -> bool {
         // Crossing one creates/removes a stacking context (CSS Color 4 §3.3).
-        if self.opacity >= 1.0 || other.opacity >= 1.0 {
+        if !self.has_opacity_group() || !other.has_opacity_group() {
             return false;
         }
         let mut normalized = other.clone();
@@ -106,6 +106,7 @@ impl ComputedStyle {
             && self.bottom == other.bottom
             && self.left == other.left
             && self.transform == other.transform
+            && self.composited == other.composited
             && self.translate == other.translate
             && self.rotate == other.rotate
             && self.scale == other.scale

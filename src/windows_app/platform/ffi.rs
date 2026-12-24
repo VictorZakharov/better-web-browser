@@ -343,6 +343,8 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub(in crate::windows_app) fn GetModuleHandleW(module_name: *const u16) -> Hinstance;
     pub(in crate::windows_app) fn GetCurrentProcess() -> Handle;
+    pub(in crate::windows_app) fn GetCurrentThread() -> Handle;
+    pub(in crate::windows_app) fn SetThreadPriority(thread: Handle, priority: i32) -> i32;
     pub(in crate::windows_app) fn GetProcessTimes(
         process: Handle,
         creation: *mut FileTime,

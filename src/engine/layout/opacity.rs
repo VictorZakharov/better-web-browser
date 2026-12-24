@@ -63,8 +63,22 @@ pub(super) fn range_bounds(items: &[DisplayItem]) -> Option<RectF> {
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
-    pub(super) fn wrap_opacity(&mut self, item_start: usize, opacity: f32) {
-        if !self.emit_paint || opacity >= 1.0 || item_start >= self.output.items.len() {
+    pub(super) fn running_opacity(
+        &self,
+        node: NodeId,
+    ) -> Option<std::sync::Arc<crate::engine::motion::OpacityTrack>> {
+        let node = self.styles.node(node)?;
+        self.styles.get(&node).opacity_track().cloned()
+    }
+
+    pub(super) fn wrap_opacity(
+        &mut self,
+        item_start: usize,
+        opacity: f32,
+        track: Option<&std::sync::Arc<crate::engine::motion::OpacityTrack>>,
+    ) {
+        let grouped = opacity < 1.0 || track.is_some();
+        if !self.emit_paint || !grouped || item_start >= self.output.items.len() {
             return;
         }
         let Some(bounds) = range_bounds(&self.output.items[item_start..]) else {
@@ -75,6 +89,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             DisplayItem::BeginOpacity {
                 bounds,
                 opacity: opacity.clamp(0.0, 1.0),
+                track: track.cloned(),
             },
         );
         self.output.items.push(DisplayItem::EndOpacity { bounds });

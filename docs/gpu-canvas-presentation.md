@@ -18,6 +18,8 @@ Renderer protocol version 18 carries a complete document-scoped set of GPU Canva
 
 A page can also need the compositor without publishing a GPU canvas. Painting a large page with GDI takes tens of milliseconds, so a small 2D canvas that animates behind a page of gradients, shadows and masks makes the whole page slow. After four canvas updates that each follow the previous one within 250 ms, the browser composes the page on the GPU: retained bitmaps stay in video memory and only the changed canvas is uploaded. Scrolling such a page recomposes it on the GPU as well. A page that the compositor declines returns to the GDI painter until its document changes. The policy is in `src/windows_app/gpu_composition/promotion.rs`.
 
+A page with a running transform or opacity effect that has at least 500 ms left is composed on the GPU for the same reason: the browser process then samples the effect for each display refresh and recomposes the retained items, without a new page from the renderer. See `docs/css-animations.md`.
+
 ## Bounds and fallback
 
 | Resource | Bound |

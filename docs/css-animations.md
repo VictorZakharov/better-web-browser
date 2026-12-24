@@ -46,6 +46,33 @@ remain below author `!important`; transitions sit above it. Samples never write
 author style attributes or stylesheet declarations. Overlay writes invalidate
 presentation without incrementing the authored-change discovery revision.
 
+## Motion while the page is busy
+
+The renderer still samples every effect on its own frames, for computed style,
+geometry, hit testing and events. It also describes running effects on
+`transform`, `translate`, `rotate`, `scale` and `opacity` once per change, with
+their keyframes and timing, in the paint groups it publishes. While the browser
+process composes the page on the GPU, it samples those descriptions for every
+frame it shows, so a script that blocks the renderer does not stop them
+(`src/engine/motion.rs`, `src/windows_app/gpu_composition/motion.rs`). Both
+processes read the same performance counter, so they agree on the time.
+
+The browser process samples an effect only when it can produce exactly what the
+renderer would:
+
+- the last effect in composite order covers the property on its own: no pending,
+  paused or end-delayed animation, and no gap that shows a lower effect;
+- every keyframe value is a list of 2D transform functions with the same
+  functions in the same order, or a number for `opacity`;
+- the property is not overridden by an author `!important` declaration. A
+  transition stays above those, as in the cascade;
+- the target is an HTML element with a paint group of its own. SVG content is
+  painted as an image.
+
+Everything else keeps moving on the renderer's frames. An effect that ends holds
+its last value until the renderer publishes the page without it, so an ending
+never flashes the underlying value. The GDI painter shows the renderer's samples.
+
 ## Resource contract
 
 Discovery admits at most 64 targets, 16 CSS animations per target, 256 frames
@@ -63,8 +90,8 @@ time jump does not synthesize an unbounded iteration-event burst.
 ## Remaining gaps
 
 This is not full CSS Animations conformance. Pseudo-element animations,
-scroll-driven timelines, additive/accumulative compositing, compositor
-offloading, unsupported/discrete property interpolation, and general 3D
+scroll-driven timelines, additive/accumulative compositing,
+unsupported/discrete property interpolation, and general 3D
 transform interpolation remain open. Existing interpolation limitations apply
 to complex mixed-unit calculations. CSSOM does not yet implement every
 shorthand expansion or shortest-value serialization rule for all properties.

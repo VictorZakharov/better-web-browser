@@ -1,3 +1,4 @@
+use super::transforms::UsedTransform;
 use super::*;
 
 #[cfg(test)]
@@ -13,7 +14,11 @@ pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, 
             | DisplayItem::BeginMask { bounds, .. }
             | DisplayItem::EndMask { bounds }
             | DisplayItem::EndOpacity { bounds } => bounds,
-            DisplayItem::BeginTransform { bounds, matrix } => {
+            DisplayItem::BeginTransform {
+                bounds,
+                matrix,
+                motion,
+            } => {
                 use crate::engine::affine::Affine2D;
                 // Moving an already transformed range also moves its coordinate origin.
                 *matrix = Affine2D::translate(f64::from(offset_x), f64::from(offset_y))
@@ -22,6 +27,9 @@ pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, 
                         -f64::from(offset_x),
                         -f64::from(offset_y),
                     ));
+                if let Some(motion) = motion {
+                    motion.translate(offset_x.into(), offset_y.into());
+                }
                 bounds
             }
             DisplayItem::EndTransform { bounds } => bounds,
@@ -80,17 +88,13 @@ pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, 
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
-    pub(super) fn apply_generated_matrix(
-        &mut self,
-        matrix: crate::engine::affine::Affine2D,
-        item_start: usize,
-    ) {
-        if let Some((x, y)) = matrix.translation() {
+    pub(super) fn apply_generated_matrix(&mut self, transform: UsedTransform, item_start: usize) {
+        if let Some((x, y)) = transform.fixed_translation() {
             if x != 0.0 || y != 0.0 {
                 translate_display_items(&mut self.output.items[item_start..], x, y);
             }
         } else {
-            self.wrap_transform(item_start, matrix);
+            self.wrap_transform(item_start, transform);
         }
     }
 
@@ -149,22 +153,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(super) fn apply_transform_matrix(
         &mut self,
         node_id: NodeId,
-        matrix: crate::engine::affine::Affine2D,
+        transform: UsedTransform,
         item_start: usize,
     ) {
         let Some(node) = self.styles.node(node_id) else {
             return;
         };
-        if matrix == crate::engine::affine::Affine2D::IDENTITY {
+        if transform.is_identity() {
             return;
         }
-        self.transform_geometry(&node, matrix);
-        if let Some((offset_x, offset_y)) = matrix.translation() {
+        if transform.matrix != crate::engine::affine::Affine2D::IDENTITY {
+            self.transform_geometry(&node, transform.matrix);
+        }
+        if let Some((offset_x, offset_y)) = transform.fixed_translation() {
             // Preserve the inexpensive translated display list, but do not move
             // the logical boxes used by offset/client geometry a second time.
             translate_display_items(&mut self.output.items[item_start..], offset_x, offset_y);
         } else {
-            self.wrap_transform(item_start, matrix);
+            self.wrap_transform(item_start, transform);
         }
     }
 }

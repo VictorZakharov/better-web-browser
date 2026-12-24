@@ -92,5 +92,11 @@ impl ComputedStyle {
         self.transform_origin
             .resolve_relative_units(width, height, root_font_size);
         self.translate.map_lengths(resolve);
+        if let Some(effects) = &mut self.composited {
+            Arc::make_mut(effects).map_transforms(|list| {
+                list.resolve_root_font_units(root_font_size);
+                list.resolve_viewport_units(width, height);
+            });
+        }
     }
 }

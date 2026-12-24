@@ -120,7 +120,7 @@ pub fn same_display_item(a: &DisplayItem, b: &DisplayItem) -> bool {
     }
 }
 
-fn item_bounds(item: &DisplayItem) -> RectF {
+pub fn item_bounds(item: &DisplayItem) -> RectF {
     match item {
         DisplayItem::NodeBoundary { .. } | DisplayItem::PaintBoundary { .. } => RectF::default(),
         DisplayItem::BeginClip { bounds }

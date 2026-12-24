@@ -25,7 +25,7 @@ pub(super) fn sanitize(layout: &LayoutOutput) -> PresentedLayout {
             dropped_paint = true;
             continue;
         }
-        if let DisplayItem::BeginTransform { bounds, matrix } = item
+        if let DisplayItem::BeginTransform { bounds, matrix, .. } = item
             && (!super::layout::affine::valid(*matrix) || sanitize_rect(*bounds).is_none())
         {
             invalid_transform_depth = 1;
@@ -92,16 +92,26 @@ fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
         DisplayItem::EndClip { bounds } => DisplayItem::EndClip {
             bounds: sanitize_rect(bounds)?,
         },
-        DisplayItem::BeginOpacity { bounds, opacity } => DisplayItem::BeginOpacity {
+        DisplayItem::BeginOpacity {
+            bounds,
+            opacity,
+            track,
+        } => DisplayItem::BeginOpacity {
             bounds: sanitize_rect(bounds)?,
             opacity: finite_or(opacity, 1.0).clamp(0.0, 1.0),
+            track: track.filter(|track| super::layout::motion::valid_opacity(track)),
         },
         DisplayItem::EndOpacity { bounds } => DisplayItem::EndOpacity {
             bounds: sanitize_rect(bounds)?,
         },
-        DisplayItem::BeginTransform { bounds, matrix } => DisplayItem::BeginTransform {
+        DisplayItem::BeginTransform {
+            bounds,
+            matrix,
+            motion,
+        } => DisplayItem::BeginTransform {
             bounds: sanitize_rect(bounds)?,
             matrix,
+            motion: motion.filter(|motion| super::layout::motion::valid(motion)),
         },
         DisplayItem::EndTransform { bounds } => DisplayItem::EndTransform {
             bounds: sanitize_rect(bounds)?,

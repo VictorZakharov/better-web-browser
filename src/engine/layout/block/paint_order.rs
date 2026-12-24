@@ -14,7 +14,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if !self.emit_paint {
             return;
         }
-        let effect_context = style.opacity < 1.0
+        let effect_context = style.has_opacity_group()
             || style.isolated
             || !style.filter.is_none()
             || style.has_transform()
@@ -223,24 +223,16 @@ fn parse(arena: &mut Arena, items: &mut std::vec::IntoIter<DisplayItem>) -> Vec<
                 arena.wrap(&mut content, item, DisplayItem::EndMask { bounds });
                 chunks.push(Chunk::new(Phase::Content, content));
             }
-            DisplayItem::BeginOpacity { bounds, opacity } => {
+            item @ DisplayItem::BeginOpacity { bounds, .. } => {
                 let children = parse(arena, items);
                 let mut content = order_context(arena, children);
-                arena.wrap(
-                    &mut content,
-                    DisplayItem::BeginOpacity { bounds, opacity },
-                    DisplayItem::EndOpacity { bounds },
-                );
+                arena.wrap(&mut content, item, DisplayItem::EndOpacity { bounds });
                 chunks.push(Chunk::new(Phase::Content, content));
             }
-            DisplayItem::BeginTransform { bounds, matrix } => {
+            item @ DisplayItem::BeginTransform { bounds, .. } => {
                 let children = parse(arena, items);
                 let mut content = order_context(arena, children);
-                arena.wrap(
-                    &mut content,
-                    DisplayItem::BeginTransform { bounds, matrix },
-                    DisplayItem::EndTransform { bounds },
-                );
+                arena.wrap(&mut content, item, DisplayItem::EndTransform { bounds });
                 chunks.push(Chunk::new(Phase::Content, content));
             }
             DisplayItem::NodeBoundary {

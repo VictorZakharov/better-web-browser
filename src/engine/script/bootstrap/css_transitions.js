@@ -145,6 +145,7 @@
             }
             runningTransitions.delete(target);
             transitionTargets.delete(target);
+            staleCompositedTargets.add(target);
             setTransitionStyles(target, null);
             return;
         }
@@ -163,6 +164,7 @@
             }
             if (elapsed >= transition.delay + transition.duration) {
                 transitions.delete(property);
+                staleCompositedTargets.add(target);
                 events.push(['transitionend', property, transition.duration / 1000]);
             } else {
                 const progress = transitionProgress(transition, now);
@@ -218,6 +220,7 @@
             if (prior && options && prior.to === to) continue;
             if (prior) {
                 old.delete(property);
+                staleCompositedTargets.add(target);
                 const elapsed = Math.min(prior.duration,
                     Math.max(0, now - prior.started - prior.delay)) / 1000;
                 transitionEvent(target, 'transitioncancel', property, elapsed);
@@ -237,6 +240,7 @@
                 options.duration *= shortening;
                 if (options.delay < 0) options.delay *= shortening;
             }
+            staleCompositedTargets.add(target);
             old.set(property, {from, to, ...options, reversingStart, shortening, started: now,
                 startedEvent: false, pendingRun: true});
         }
@@ -248,6 +252,7 @@
         } else {
             runningTransitions.delete(target);
             transitionTargets.delete(target);
+            staleCompositedTargets.add(target);
             setTransitionStyles(target, null);
         }
     };

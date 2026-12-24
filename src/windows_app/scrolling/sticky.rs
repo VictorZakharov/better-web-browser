@@ -3,7 +3,7 @@ use super::*;
 use crate::windows_app::paint_index::PaintIndex;
 
 impl BrowserState {
-    pub(in crate::windows_app) fn compose_viewport_sticky_layers(&mut self) -> bool {
+    pub(in crate::windows_app) unsafe fn compose_viewport_sticky_layers(&mut self) -> bool {
         let y = self.scroll_y.max(0) as f32 / self.page_scale().max(f32::EPSILON);
         if !self.page_layout.update_scroll_position(0.0, y) {
             return false;
@@ -13,6 +13,7 @@ impl BrowserState {
         let mut index = PaintIndex::default();
         index.rebuild(retained_items);
         self.paint_index = index;
+        self.page_motion_changed();
         self.sync_retained_control_rects();
         true
     }
