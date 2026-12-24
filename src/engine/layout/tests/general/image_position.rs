@@ -142,3 +142,42 @@ fn block_object_fit_cover_crops_without_expanding_page_geometry() {
     let fill_output = layout_page(&fill_page, 800.0, 600.0, &mut FixedMeasurer);
     assert_eq!(output.content_height, fill_output.content_height);
 }
+
+#[test]
+fn image_rendering_is_inherited_and_reaches_images_and_backgrounds() {
+    for (value, expected) in [
+        ("auto", false),
+        ("smooth", false),
+        ("high-quality", false),
+        ("crisp-edges", true),
+        ("pixelated", true),
+        ("nearest", false),
+    ] {
+        let mut page = Page::parse(
+            &format!(
+                "<style>body{{image-rendering:{value}}}img{{width:20px;height:20px}}\
+                 div{{height:20px;background:url(/a.png)}}</style><div></div><img src=/a.png>"
+            ),
+            "https://example.com/",
+        );
+        page.images.insert(
+            "https://example.com/a.png".into(),
+            crate::engine::page::DecodedImage {
+                width: 2,
+                height: 2,
+                bgra: vec![0; 16].into(),
+            },
+        );
+        let output = layout_page(&page, 400.0, 300.0, &mut FixedMeasurer);
+        let painted = output
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Image { pixelated, .. }
+                | DisplayItem::BackgroundImage { pixelated, .. } => Some(*pixelated),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(painted, [expected; 2], "{value}");
+    }
+}

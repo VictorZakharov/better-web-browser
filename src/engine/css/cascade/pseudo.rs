@@ -125,7 +125,8 @@ impl StyleSet {
                     let text_changed = text != node.text_content();
                     changes.layout_changed |= !style.layout_equivalent(current) || text_changed;
                     // Generated paint has no complete retained source ownership yet.
-                    changes.paint_changed |= &style != current || text_changed;
+                    changes.paint_changed |= text_changed
+                        || (&style != current && !style.differs_only_in_variables(current));
                 }
                 (None, None) => {}
                 _ => {

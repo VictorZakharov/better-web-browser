@@ -147,8 +147,17 @@ fn a_variable_moves_the_groups_that_inherit_it() {
 }
 
 #[test]
+fn generated_boxes_that_inherit_the_variable_stay_as_they_are() {
+    let mut page = page("#group::before{content:'';position:absolute;width:3px;height:5px}");
+    let mut retained = layout_page(&page, 800., 600., &mut FixedMeasurer);
+    let (moved, stats) = refresh(&mut page, &mut retained, &[("group", "--x:30px")]);
+    assert!(moved, "{stats:?}");
+    assert_same_as_layout(&page, &retained, "generated");
+}
+
+#[test]
 fn everything_else_takes_normal_layout_and_leaves_the_retained_one_alone() {
-    let cases: [(&str, &[(&str, &str)]); 10] = [
+    let cases: [(&str, &[(&str, &str)]); 11] = [
         // Not expected to change, so its items were moved instead of grouped.
         ("#group{will-change:auto}", &[("group", "--x:9px")]),
         // The document, or a scroll container, may gain a scrollbar.
@@ -168,6 +177,10 @@ fn everything_else_takes_normal_layout_and_leaves_the_retained_one_alone() {
         ),
         ("", &[("group", "--x:9px;width:90px")]),
         ("", &[("group", "transform:none")]),
+        (
+            "#group::before{content:'';display:block;width:var(--x);height:5px}",
+            &[("group", "--x:9px")],
+        ),
         ("", &[("group", "--x:9px"), ("inner", "color:red")]),
     ];
     for (extra, changes) in cases {
