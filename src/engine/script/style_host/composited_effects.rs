@@ -72,7 +72,7 @@ fn describe(
         easing: easing(&text(11)?)?,
     };
     let frames = array(values.get(12));
-    if frames.len() % 3 != 0 || frames.len() > MAX_FRAMES * 3 {
+    if !frames.len().is_multiple_of(3) || frames.len() > MAX_FRAMES * 3 {
         return None;
     }
     let frames = frames
