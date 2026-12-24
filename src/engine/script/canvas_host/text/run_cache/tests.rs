@@ -16,7 +16,7 @@ fn font() -> FontSpec {
     }
 }
 fn key(text: &str) -> RunKey {
-    RunKey::new(text, &font(), None, &ShapeOptions::default())
+    RunKey::new(text, &font(), None, &ShapeOptions::default(), None)
 }
 fn value(bytes: usize) -> JsValue {
     JsValue::Array(vec![JsValue::from(12), JsValue::Bytes(vec![128; bytes])])
@@ -49,13 +49,21 @@ fn every_shaping_and_raster_input_participates_in_the_key() {
     variants.extend(
         fonts
             .iter()
-            .map(|font| RunKey::new("ABC", font, None, &ShapeOptions::default())),
+            .map(|font| RunKey::new("ABC", font, None, &ShapeOptions::default(), None)),
     );
     variants.push(RunKey::new(
         "ABC",
         &font(),
         Some(1.0),
         &ShapeOptions::default(),
+        None,
+    ));
+    variants.push(RunKey::new(
+        "ABC",
+        &font(),
+        None,
+        &ShapeOptions::default(),
+        super::super::raster::Device::new([1.25, 0.0, 0.0, 1.25, 0.0, 0.0]),
     ));
     for options in [
         ShapeOptions {
@@ -75,7 +83,7 @@ fn every_shaping_and_raster_input_participates_in_the_key() {
             ..Default::default()
         },
     ] {
-        variants.push(RunKey::new("ABC", &font(), None, &options));
+        variants.push(RunKey::new("ABC", &font(), None, &options, None));
     }
     let mut cache = RunCache::default();
     cache.insert(original.clone(), &value(40));
