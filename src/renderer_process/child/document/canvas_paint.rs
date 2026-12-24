@@ -25,7 +25,21 @@ impl DocumentRuntime {
             && self
                 .layout
                 .try_refresh_opacity(&self.page, viewport, &outcome.invalidation, &stats);
-        let retained = (unchanged || opacity_repaint) && self.install_canvas_presentation();
+        let moved = !unchanged
+            && !opacity_repaint
+            && self.layout.try_refresh_transforms(
+                &self.page,
+                viewport,
+                &outcome.invalidation,
+                &stats,
+            );
+        let retained =
+            (unchanged || opacity_repaint || moved) && self.install_canvas_presentation();
+        if moved && retained {
+            // The next geometry read must not style the document again for what moved here.
+            self.renew_script_layout_styles();
+            self.publish_script_geometry();
+        }
         (stats, retained)
     }
 

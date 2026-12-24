@@ -56,6 +56,11 @@ pub struct StyleRefreshStats {
     /// Every changed computed style differs only in a `color` that only text runs paint (see
     /// `ComputedStyle::text_color_equivalent`); no pseudo paint changed.
     pub(crate) text_color_only: bool,
+    /// Every changed computed style differs only in where a painted transform group puts its
+    /// element, or in custom properties; no pseudo paint changed.
+    pub(crate) transform_only: bool,
+    /// How many styles changed their transform while `transform_only` held.
+    pub(crate) changed_transforms: usize,
     pub(crate) first_changed_node: Option<NodeId>,
     pub full_rebuild: bool,
     pub element_style_time: std::time::Duration,

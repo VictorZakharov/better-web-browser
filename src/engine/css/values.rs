@@ -322,6 +322,8 @@ pub struct ComputedStyle {
     pub(crate) transform_style_preserve_3d: bool,
     pub(crate) contain_layout_or_paint: bool,
     pub(crate) will_change_containing_block: bool,
+    /// The author expects `transform`, `translate`, `rotate` or `scale` to change.
+    pub(crate) will_change_transform: bool,
     pub overflow_hidden: bool,
     pub(crate) overflow: overflow::OverflowAxes,
     pub justify_content_end: bool,

@@ -1,4 +1,5 @@
-//! Exact unchanged styles and opacity-only updates need no resource rediscovery.
+//! Exact unchanged styles and opacity-only or transform-only updates need no resource
+//! rediscovery.
 //! Paint ownership is verified separately before retaining box geometry.
 use super::*;
 use crate::engine::dom::NodeData;
@@ -17,6 +18,7 @@ impl Page {
                 self.refresh_resources_after_invalidation_for_viewport(width, height, invalidation);
             // SVG and other resource-producing trees need their normal paint path.
             stats.opacity_only = false;
+            stats.transform_only = false;
             return (stats, false);
         }
         self.resource_profile.reset();
@@ -28,8 +30,8 @@ impl Page {
             && !stats.layout_changed
             && !stats.non_deferable_paint_changes
             && !stats.full_rebuild;
-        if unchanged || (stats.opacity_only && !stats.full_rebuild) {
-            // An exact opacity-only change cannot introduce resource inputs. Its
+        if unchanged || ((stats.opacity_only || stats.transform_only) && !stats.full_rebuild) {
+            // Neither exact change can introduce resource inputs. Its
             // retained group may be repainted after the caller verifies ownership.
             self.store_styles(width, height, styles);
         } else {

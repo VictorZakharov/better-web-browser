@@ -108,6 +108,7 @@ impl ComputedStyle {
             transform_style_preserve_3d: false,
             contain_layout_or_paint: false,
             will_change_containing_block: false,
+            will_change_transform: false,
             overflow_hidden: false,
             overflow: overflow::OverflowAxes::default(),
             justify_content_end: false,

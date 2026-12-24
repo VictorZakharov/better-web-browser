@@ -39,6 +39,8 @@ impl DocumentRuntime {
                 .diagnostics
                 .push(if style.opacity_only && style.changed_styles > 0 {
                     "Style checkpoint updated retained opacity groups without layout".into()
+                } else if style.changed_transforms > 0 {
+                    "Style checkpoint moved retained transform groups without layout".into()
                 } else {
                     "Style checkpoint retained exactly unchanged geometry and paint".into()
                 });

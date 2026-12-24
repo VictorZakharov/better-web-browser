@@ -3,6 +3,7 @@
 //! https://drafts.csswg.org/css-overflow-3/#scrollable
 use super::*;
 use crate::engine::css::Overflow;
+use engine::{box_children, box_tree::BoxTree};
 mod gutters;
 mod hit_testing;
 #[cfg(test)]
@@ -96,6 +97,37 @@ impl ScrollBox {
     }
 }
 
+impl LayoutOutput {
+    /// The right and bottom ends of what `node`'s scrollport can reach.
+    pub(super) fn scroll_reach(
+        &self,
+        styles: &BoxTree<'_>,
+        node: &NodeRef,
+        port: RectF,
+    ) -> (f32, f32) {
+        let mut right = port.right();
+        let mut bottom = port.bottom();
+        let mut pending = box_children(styles, node);
+        while let Some(child) = pending.pop() {
+            let child_style = styles.get(&child);
+            if child_style.display == Display::None || child_style.position == Position::Fixed {
+                continue;
+            }
+            if let Some(rect) = self.node_bounds.get(&child.id()) {
+                let margin = child_style
+                    .margin
+                    .resolve(port.width, child_style.font_size);
+                right = right.max(rect.right() + margin.right.max(0.0));
+                bottom = bottom.max(rect.bottom() + margin.bottom.max(0.0));
+            }
+            if !child_style.overflow_hidden {
+                pending.extend(box_children(styles, &child));
+            }
+        }
+        (right, bottom)
+    }
+}
+
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(super) fn finish_scroll_container(
         &mut self,
@@ -112,25 +144,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if x == Overflow::Visible && y == Overflow::Visible {
             return;
         }
-        let mut right = port.right();
-        let mut bottom = port.bottom();
-        let mut pending = self.box_children(node);
-        while let Some(child) = pending.pop() {
-            let child_style = self.styles.get(&child);
-            if child_style.display == Display::None || child_style.position == Position::Fixed {
-                continue;
-            }
-            if let Some(rect) = self.output.node_bounds.get(&child.id()) {
-                let margin = child_style
-                    .margin
-                    .resolve(port.width, child_style.font_size);
-                right = right.max(rect.right() + margin.right.max(0.0));
-                bottom = bottom.max(rect.bottom() + margin.bottom.max(0.0));
-            }
-            if !child_style.overflow_hidden {
-                pending.extend(self.box_children(&child));
-            }
-        }
+        let (right, bottom) = self.output.scroll_reach(self.styles, node, port);
         let mut scroll = ScrollBox {
             thickness: style
                 .scrollbar_width

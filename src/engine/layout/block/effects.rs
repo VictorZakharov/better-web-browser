@@ -35,7 +35,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if self.emit_paint
             && (style.position == Position::Sticky
                 || retained_fixed
-                || (style.has_opacity_group() && !node.is_generated_pseudo()))
+                || ((style.has_opacity_group() || style.keeps_transform_group())
+                    && !node.is_generated_pseudo()))
         {
             self.output.items.insert(
                 start,

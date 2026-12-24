@@ -3,6 +3,7 @@
 use super::*;
 use crate::engine::{affine::Affine2D, motion::TransformMotion};
 mod geometry;
+mod retained;
 pub(crate) use geometry::Geometry;
 
 /// The transform a box is painted with, and how it moves while an effect runs.
@@ -10,19 +11,24 @@ pub(crate) use geometry::Geometry;
 pub(crate) struct UsedTransform {
     pub(crate) matrix: Affine2D,
     pub(crate) motion: Option<Box<TransformMotion>>,
+    /// Paints as a group even as a plain translation (`ComputedStyle::keeps_transform_group`).
+    keeps_group: bool,
 }
 
 impl UsedTransform {
     /// The offset when moving the painted items replaces a paint group.
     pub(super) fn fixed_translation(&self) -> Option<(f32, f32)> {
-        self.motion
-            .is_none()
+        (!self.is_group())
             .then(|| self.matrix.translation())
             .flatten()
     }
 
+    fn is_group(&self) -> bool {
+        self.keeps_group || self.motion.is_some()
+    }
+
     pub(super) fn is_identity(&self) -> bool {
-        self.motion.is_none() && self.matrix == Affine2D::IDENTITY
+        !self.is_group() && self.matrix == Affine2D::IDENTITY
     }
 
     /// The same transform for a box whose origin moves to `(x, y)`.
@@ -42,23 +48,29 @@ impl ComputedStyle {
         let (x, y) =
             self.transform_origin
                 .resolve(reference.width, reference.height, self.font_size);
-        let origin = Affine2D::translate(f64::from(reference.x + x), f64::from(reference.y + y));
-        let matrix =
-            self.combined_transform()
-                .matrix(reference.width, reference.height, self.font_size);
+        self.transform_about(
+            [f64::from(reference.x + x), f64::from(reference.y + y)],
+            reference.width,
+            reference.height,
+        )
+    }
+
+    /// The transform of a reference box of this size around `origin`.
+    fn transform_about(&self, [x, y]: [f64; 2], width: f32, height: f32) -> UsedTransform {
+        let matrix = self
+            .combined_transform()
+            .matrix(width, height, self.font_size);
         UsedTransform {
-            matrix: origin.then_local(matrix).then_local(Affine2D::translate(
-                -f64::from(reference.x + x),
-                -f64::from(reference.y + y),
-            )),
-            motion: self
-                .transform_parts(reference.width, reference.height)
-                .map(|parts| {
-                    Box::new(TransformMotion {
-                        origin: [f64::from(reference.x + x), f64::from(reference.y + y)],
-                        parts,
-                    })
-                }),
+            matrix: Affine2D::translate(x, y)
+                .then_local(matrix)
+                .then_local(Affine2D::translate(-x, -y)),
+            motion: self.transform_parts(width, height).map(|parts| {
+                Box::new(TransformMotion {
+                    origin: [x, y],
+                    parts,
+                })
+            }),
+            keeps_group: self.keeps_transform_group(),
         }
     }
 }
@@ -71,7 +83,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let Some(bounds) = opacity::range_bounds(&self.output.items[start..]) else {
             return;
         };
-        let UsedTransform { matrix, motion } = transform;
+        let UsedTransform { matrix, motion, .. } = transform;
         let bounds = matrix.bounds(bounds);
         self.output.items.insert(
             start,
@@ -85,22 +97,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     }
 
     pub(super) fn transform_geometry(&mut self, node: &NodeRef, matrix: Affine2D) {
-        for descendant in self.styles.descendants(node) {
-            let id = descendant.id();
-            if let Some(rect) = self.output.node_bounds.get_mut(&id) {
-                std::sync::Arc::make_mut(&mut self.output.fragments).retain_layout_rect(id, *rect);
-                *rect = self.output.transformed.boxes.apply(id, *rect, matrix);
-            }
-            if let Some(clip) = self.output.clip_paths.get_mut(&id) {
-                *clip = self.output.transformed.clips.apply(id, *clip, matrix);
-            }
-            if let Some(scroll) = self.output.scroll_boxes.get_mut(&id) {
-                // Scrolling extents, clamping and client sizes remain layout-space
-                // values; only the hit-test clip gets the visual transformation.
-                self.output.transformed.ports.apply(id, scroll.port, matrix);
-            }
-            std::sync::Arc::make_mut(&mut self.output.fragments).transform(id, matrix);
-        }
+        self.output.transform_boxes(self.styles, node, matrix);
     }
 }
 

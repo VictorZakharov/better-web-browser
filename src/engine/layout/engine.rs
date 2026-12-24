@@ -374,16 +374,20 @@ pub(super) struct UsedInlineSize {
     pub(super) percentage_basis: f32,
 }
 
+pub(super) fn box_children(styles: &box_tree::BoxTree<'_>, node: &NodeRef) -> Vec<NodeRef> {
+    // Native select contents belong to its picker, not the surrounding box tree,
+    // even when CSS blockifies the control (HTML rendering: the select element).
+    if styles.get(node).display == Display::None || node.tag_name() == Some("select") {
+        return Vec::new();
+    }
+    styles.children(node)
+}
+
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     /// Returns box-tree children, flattening `display: contents` wrappers such as Shadow DOM
     /// slots while preserving the assigned nodes' own block, flex, grid, or inline display.
     pub(super) fn box_children(&self, node: &NodeRef) -> Vec<NodeRef> {
-        // Native select contents belong to its picker, not the surrounding box tree,
-        // even when CSS blockifies the control (HTML rendering: the select element).
-        if self.styles.get(node).display == Display::None || node.tag_name() == Some("select") {
-            return Vec::new();
-        }
-        self.styles.children(node)
+        box_children(self.styles, node)
     }
 
     /// Returns children participating in a block formatting context. A boxless inline wrapper
