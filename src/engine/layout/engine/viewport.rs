@@ -113,18 +113,6 @@ impl LayoutViewport {
         length.resolve(self.rect.height, font_size)
     }
 
-    /// As `resolve_against_height`, for the width.
-    pub(in crate::engine::layout) fn resolve_against_width(
-        &self,
-        length: &Length,
-        font_size: f32,
-    ) -> Option<f32> {
-        if length.has_percentage() {
-            self.width();
-        }
-        length.resolve(self.rect.width, font_size)
-    }
-
     pub(super) fn take_reads(&self) -> ViewportReads {
         self.reads.take()
     }

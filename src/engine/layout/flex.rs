@@ -58,9 +58,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 pending_space = None;
             }
             let child_style = self.styles.get(&child).clone();
-            if child_style.display == Display::None
-                || style_collapses_overflow(&child_style, &self.viewport)
-            {
+            if child_style.display == Display::None {
                 continue;
             }
             if matches!(child_style.position, Position::Absolute | Position::Fixed) {

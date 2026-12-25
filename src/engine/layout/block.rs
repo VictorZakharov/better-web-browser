@@ -211,9 +211,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 height: specified_height.is_none() && containing_height.is_none(),
             },
         );
-        let collapsed =
-            style.content_visibility_hidden || style_collapses_overflow(&style, &self.viewport);
-        let content_bottom = if collapsed {
+        let content_bottom = if style.content_visibility_hidden {
             content_y
         } else if let Some((kind, _)) = block_control.as_ref().filter(|_| !authored_button) {
             content_y + default_control_content_height(node, kind, &style)
@@ -378,7 +376,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             );
         }
         self.finish_scroll_container(node, &style, padding_rect, in_flow_paint_start);
-        self.finish_overflow_clip(overflow_clip, padding_rect);
+        self.finish_overflow_clip(node, &style, overflow_clip, padding_rect);
         if style.visibility {
             self.paint_scrollbars(node, &style);
         }
