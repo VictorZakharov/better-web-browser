@@ -89,7 +89,7 @@
         const values = coordinates.map(Number);
         if (!values.every(Number.isFinite)) return false;
         if (!canvasImageSourceUsable(source)) return false;
-        const image = imageSourceSnapshot(source, false, true);
+        const image = imageSourceSnapshot(source, false, true, false);
         let sourceX = 0, sourceY = 0, sourceWidth = image.width, sourceHeight = image.height;
         let destinationX, destinationY, destinationWidth, destinationHeight;
         if (values.length === 2) {
@@ -107,7 +107,7 @@
         if (destinationWidth < 0) { destinationX += destinationWidth; destinationWidth = -destinationWidth; }
         if (destinationHeight < 0) { destinationY += destinationHeight; destinationHeight = -destinationHeight; }
         const target = stateForCanvas(this.canvas);
-        if (!target.pixels) throw new DOMException('Canvas bitmap exceeds the budget', 'NotSupportedError');
+        if (!target.bitmap) throw new DOMException('Canvas bitmap exceeds the budget', 'NotSupportedError');
         const bounds = canvasTransformedBounds(canvasDrawingState(this).transform,
             destinationX, destinationY, destinationWidth, destinationHeight, target);
         const inverse = matrixInverse2D(canvasDrawingState(this).transform);
@@ -117,9 +117,9 @@
         // layer for whole-canvas Porter-Duff operators such as copy/source-in.
         if (!bounds) return true;
         const [left, top, right, bottom] = bounds;
-        if (canvasPixelTag(image.pixels) === 'Uint8ClampedArray' &&
-            (right - left) * (bottom - top) >= 256 && left <= right && top <= bottom) {
-            const painted = canvasImagePaintHost('canvasPaintImage', canvasImagePaintEncode({
+        if ((right - left) * (bottom - top) >= 256 && left <= right && top <= bottom) {
+            if (canvasBatchState === target) canvasFlushPaths();
+            const painted = canvasImagePaintHost('canvasDrawImage', target.bitmap, canvasImagePaintEncode({
                 width: target.width, height: target.height,
                 source_width: image.width, source_height: image.height,
                 bounds, inverse,
@@ -127,12 +127,15 @@
                 destination: [destinationX, destinationY, destinationWidth, destinationHeight],
                 opacity: canvasDrawingState(this).globalAlpha, smooth: canvasDrawingState(this).imageSmoothingEnabled,
                 operator: canvasDrawingState(this).compositeOperation
-            }), target.pixels, image.pixels, canvasDrawingState(this).clipBits || null);
-            if (painted && canvasPixelLength(painted) === canvasPrivateCount(target.pixels)) {
-                copyCanvasPixelRow(target.pixels, 0, painted, 0, canvasPrivateCount(target.pixels));
+            }), image.pixels, canvasDrawingState(this).clipBits || null);
+            if (painted) {
+                target.queued = true;
+                target.tidy = null;
                 return true;
             }
         }
+        // The loop below reads the image while it paints.
+        if (image.pixels === target.pixels) image.pixels = new canvasPrivatePixelArray(image.pixels);
         for (let row = top; row < bottom; row++) for (let column = left; column < right; column++) {
             if (!canvasClipAllows(this, column, row, target.width)) continue;
             const [paintX, paintY] = matrixPoint2D(inverse, column + 0.5, row + 0.5);

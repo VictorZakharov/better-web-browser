@@ -8,10 +8,43 @@ pub(in crate::engine::script::canvas_host) fn pixel(
     y: f64,
     smooth: bool,
 ) -> [f64; 4] {
+    let texels = Texels {
+        pixels: source,
+        size: [width, height],
+        kept: [0, 0, width, height],
+    };
+    texels.sample(x, y, smooth)
+}
+
+/// The part of an image that a draw can sample, addressed as the whole image.
+#[derive(Clone, Copy)]
+pub(super) struct Texels<'a> {
+    pub pixels: &'a [u8],
+    /// The whole image's width and height.
+    pub size: [u32; 2],
+    /// The left, top, right and bottom of the part in `pixels`.
+    pub kept: [u32; 4],
+}
+
+impl Texels<'_> {
+    /// Where the texel's bytes start. It must be in the kept part.
+    pub fn offset(&self, column: usize, row: usize) -> usize {
+        let [left, top, right, _] = self.kept.map(|edge| edge as usize);
+        ((row - top) * (right - left) + column - left) * 4
+    }
+
+    pub fn sample(&self, x: f64, y: f64, smooth: bool) -> [f64; 4] {
+        sample(self, x, y, smooth)
+    }
+}
+
+fn sample(texels: &Texels, x: f64, y: f64, smooth: bool) -> [f64; 4] {
+    let source = texels.pixels;
+    let [width, height] = texels.size;
     let offset = |column: f64, row: f64| {
         let column = column.clamp(0.0, f64::from(width - 1)) as usize;
         let row = row.clamp(0.0, f64::from(height - 1)) as usize;
-        (row * width as usize + column) * 4
+        texels.offset(column, row)
     };
     if !smooth {
         // JS Math.round chooses the larger integer at a half-way point.

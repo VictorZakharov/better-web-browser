@@ -68,25 +68,29 @@
             (load?.source === image.source && !!load.decoded ||
                 !!__hostCall('imageElementMetadata', canvasOwnerWeakGet(nodeHandles, source)));
     };
-    const imageSourceSnapshot = (source, allowImageData = false, allowTainted = false) => {
+    // Without `copy`, the pixels may be the source's own: only to be read, before anything else runs.
+    const imageSourceSnapshot = (source, allowImageData = false, allowTainted = false, copy = true) => {
         if (canvasPrivateWeakHas(videoFrameStates, source)) return videoFrameSnapshot(source);
         if (canvasPrivateWeakHas(imageBitmapStates, source)) {
             const state = imageBitmapPixels(source);
             if (!allowTainted && state.originClean === false)
                 throw new DOMException('ImageBitmap is not origin-clean', 'SecurityError');
+            if (!copy && !state.pixels16 && !state.premultiplied)
+                return { width: state.width, height: state.height, pixels: state.pixels,
+                    pixels16: null, originClean: state.originClean };
             const pixels16=copyBitmapWords(state);
             return { width: state.width, height: state.height,
                 pixels: pixels16?narrowBitmapWords(pixels16):bitmapStraightPixels(state), pixels16, originClean: state.originClean };
         }
         if (canvasSourceSetHas(offscreenCanvasBrands, source) || canvasSourceElement(source, 'canvas'))
-            return canvasBitmapSnapshot(source, allowTainted);
+            return canvasBitmapSnapshot(source, allowTainted, copy);
         if (canvasSourceElement(source, 'img')) {
             // Only decoded, same-origin/CORS-readable bytes may enter Canvas.
             // Opaque image responses remain inaccessible through this path.
             const load = canvasSourceWeakGet(detachedImageLoads, source);
             const decoded = load?.source === imageElementState(source).source ? load.decoded : null;
             if (decoded) return { width: decoded.width, height: decoded.height,
-                pixels: new canvasPrivatePixelArray(decoded.pixels), pixels16: decoded.pixels16 };
+                pixels: copy ? new canvasPrivatePixelArray(decoded.pixels) : decoded.pixels, pixels16: decoded.pixels16 };
             const owned = __hostCall('imageElementBitmap', canvasOwnerWeakGet(nodeHandles, source));
             if (owned === 'tainted')
                 throw new DOMException('Image pixels are not origin-clean', 'SecurityError');

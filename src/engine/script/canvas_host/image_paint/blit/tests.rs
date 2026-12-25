@@ -2,6 +2,15 @@
 use super::super::{render, scalar};
 use super::*;
 
+fn whole<'a>(request: &Request, pixels: &'a [u8]) -> Texels<'a> {
+    let size = [request.source_width, request.source_height];
+    Texels {
+        pixels,
+        size,
+        kept: [0, 0, size[0], size[1]],
+    }
+}
+
 fn request(width: u32, height: u32) -> Request {
     Request {
         width,
@@ -21,11 +30,17 @@ fn request(width: u32, height: u32) -> Request {
 fn check(request: &Request, destination: &[u8], source: &[u8], clip: Option<&[u8]>) {
     let mut expected = destination.to_vec();
     let mut actual = destination.to_vec();
-    scalar::paint(request, &mut expected, source, clip, Operator::SourceOver);
+    scalar::paint(
+        request,
+        &mut expected,
+        whole(request, source),
+        clip,
+        Operator::SourceOver,
+    );
     assert!(paint(
         request,
         &mut actual,
-        source,
+        whole(request, source),
         clip,
         Operator::SourceOver
     ));
@@ -217,13 +232,19 @@ fn fractional_scaled_rotated_large_and_other_operators_keep_general_sampling() {
         assert!(!paint(
             &request,
             &mut actual,
-            &source,
+            whole(&request, &source),
             None,
             Operator::SourceOver
         ));
         assert_eq!(actual, destination);
         let mut expected = destination;
-        scalar::paint(&request, &mut expected, &source, None, Operator::SourceOver);
+        scalar::paint(
+            &request,
+            &mut expected,
+            whole(&request, &source),
+            None,
+            Operator::SourceOver,
+        );
         assert_eq!(
             render(&request, &destination, &source, None).unwrap(),
             expected
@@ -235,7 +256,13 @@ fn fractional_scaled_rotated_large_and_other_operators_keep_general_sampling() {
         Operator::Multiply,
     ] {
         let mut actual = destination;
-        assert!(!paint(&original, &mut actual, &source, None, operator));
+        assert!(!paint(
+            &original,
+            &mut actual,
+            whole(&original, &source),
+            None,
+            operator
+        ));
         assert_eq!(actual, destination);
     }
 }

@@ -159,14 +159,6 @@ fn arguments(operation: &str) -> (Vec<JsValue>, usize) {
             ],
             3,
         ),
-        "canvasPaintImage" => (
-            vec![name, JsValue::from(serde_json::json!({
-            "width":4,"height":4,"source_width":4,"source_height":4,
-            "bounds":[0,0,4,4],"inverse":[1,0,0,1,0,0],"source":[0,0,4,4],
-            "destination":[0,0,4,4],"opacity":0.37,"smooth":true,"operator":"source-over"
-        }).to_string()), background, foreground, JsValue::Null],
-            2,
-        ),
         _ => panic!("unsupported test painter {operation}"),
     }
 }
@@ -177,7 +169,6 @@ fn borrowed(operation: &str, args: &[JsValue]) -> JsValue {
         "canvasPaintSourceLayer" => source_layer::paint(args),
         "canvasPaintShadowPath" => shadow_path::paint(args),
         "canvasPaintSolidPath" => solid_path::paint(args),
-        "canvasPaintImage" => image_paint::paint(args),
         "canvasPaintRectangle" => rectangle::paint(args),
         "canvasPaintSolidMask" => solid_mask::paint(args),
         "canvasPaintGradientMask" => gradient_mask::paint(args),
@@ -192,7 +183,6 @@ const OPERATIONS: &[&str] = &[
     "canvasPaintSourceLayer",
     "canvasPaintShadowPath",
     "canvasPaintSolidPath",
-    "canvasPaintImage",
     "canvasPaintRectangle",
     "canvasPaintSolidMask",
     "canvasPaintGradientMask",
@@ -276,9 +266,9 @@ fn registry_and_policy_operations_cannot_enter_stateless_owned_dispatch() {
         "canvasEncode",
         "setAttribute",
         "cryptoRandomBytes",
-        "canvasPaintImage\0",
-        "canvasPaintImageSuffix",
-        "CanvasPaintImage",
+        "canvasPaintGlyphs\0",
+        "canvasPaintGlyphsSuffix",
+        "CanvasPaintGlyphs",
     ] {
         assert!(painter(operation).is_none(), "{operation}");
     }

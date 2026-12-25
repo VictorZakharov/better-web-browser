@@ -14,7 +14,6 @@ pub(in crate::engine::script) fn painter(operation: &str) -> Option<Painter> {
         "canvasPaintShadowPath" => shadow_path::paint_owned,
         "canvasPaintSourceLayer" => source_layer::paint_owned,
         "canvasCompositeLayer" => composite_layer::paint_owned,
-        "canvasPaintImage" => image_paint::paint_owned,
         "canvasPaintRectangle" => rectangle::paint_owned,
         "canvasPaintGradientMask" => gradient_mask::paint_owned,
         "canvasPaintPatternMask" => pattern_mask::paint_owned,

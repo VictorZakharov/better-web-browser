@@ -214,7 +214,11 @@ fn host_call_callback(
     }
     if matches!(
         operation,
-        "canvasPaintPaths" | "canvasPaintLater" | "canvasSettle" | "canvasArcPointsDirect"
+        "canvasPaintPaths"
+            | "canvasPaintLater"
+            | "canvasDrawImage"
+            | "canvasSettle"
+            | "canvasArcPointsDirect"
     ) {
         canvas_direct::dispatch(scope, operation, arguments, return_value);
         return;

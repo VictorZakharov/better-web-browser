@@ -1,10 +1,10 @@
 //! General affine sampling and the byte-exact reference for admitted row blits.
-use super::{Operator, Request, sample};
+use super::{Operator, Request, sample::Texels};
 
 pub(super) fn paint(
     request: &Request,
     output: &mut [u8],
-    source: &[u8],
+    source: Texels,
     clip: Option<&[u8]>,
     operator: Operator,
 ) {
@@ -40,14 +40,7 @@ pub(super) fn paint(
                 {
                     continue;
                 }
-                let color = sample::pixel(
-                    source,
-                    request.source_width,
-                    request.source_height,
-                    sample_x,
-                    sample_y,
-                    request.smooth,
-                );
+                let color = source.sample(sample_x, sample_y, request.smooth);
                 operator.pixel(
                     &mut pixels[column as usize * 4..][..4],
                     color,
