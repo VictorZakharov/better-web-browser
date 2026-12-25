@@ -13,6 +13,7 @@ mod flex_sizing;
 mod flex_text;
 mod general;
 mod grid_intrinsic;
+mod hidden_contents;
 mod implicit_grid;
 mod masks;
 mod math_functions;

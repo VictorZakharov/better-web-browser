@@ -118,23 +118,6 @@ pub(super) fn resolve_height_value(
     }
 }
 
-pub(super) fn style_collapses_overflow(style: &ComputedStyle, viewport: &LayoutViewport) -> bool {
-    if !style.overflow_hidden {
-        return false;
-    }
-    if resolve_height_value(style.max_height.clone(), None, viewport, style.font_size)
-        .is_some_and(|height| height <= 0.0)
-    {
-        return true;
-    }
-    matches!(style.position, Position::Absolute | Position::Fixed)
-        && viewport
-            .resolve_against_width(&style.width, style.font_size)
-            .is_some_and(|width| width <= 1.0)
-        && resolve_height_value(style.height.clone(), None, viewport, style.font_size)
-            .is_some_and(|height| height <= 1.0)
-}
-
 pub(super) fn resolve_svg_replaced_size(
     node: &NodeRef,
     style: &ComputedStyle,

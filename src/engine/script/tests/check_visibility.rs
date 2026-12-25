@@ -94,3 +94,35 @@ fn revealing_skipped_content_rebuilds_its_child_boxes() {
         "[[true,false],[true,true]]"
     );
 }
+
+/// Text for screen readers only and closed accordions show nothing, but their contents have boxes.
+#[test]
+fn contents_of_boxes_that_show_nothing_have_geometry() {
+    let (_, outcome) = run(r#"<style>
+            body { margin: 0 }
+            .reader { position: absolute; width: 1px; height: 1px; overflow: hidden }
+            .closed { max-height: 0; overflow: hidden }
+            .tall { width: 70px; height: 120px }
+        </style>
+        <div class=reader id=reader><div><button id=button>Enter</button></div></div>
+        <div class=closed id=closed><div class=tall id=tall></div></div>
+        <script>
+        const size = id => {
+            const box = document.getElementById(id).getBoundingClientRect();
+            return box.width + 'x' + box.height;
+        };
+        const check = (name, value, expected) => {
+            if (value !== expected) throw Error(name + ': ' + value);
+        };
+        check('text', size('reader'), '1x1');
+        const button = document.getElementById('button'), box = button.getBoundingClientRect();
+        check('button', box.width > 10 && box.height > 10, true);
+        check('button rects', button.getClientRects().length, 1);
+        check('button visible', button.checkVisibility(), true);
+        check('accordion', document.getElementById('closed').getBoundingClientRect().height, 0);
+        check('accordion scroll', document.getElementById('closed').scrollHeight, 120);
+        check('panel', size('tall'), '70x120');
+        check('panel visible', document.getElementById('tall').checkVisibility(), true);
+        </script>"#);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}
