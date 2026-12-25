@@ -21,7 +21,7 @@ pub(in crate::engine::script) mod filter_parser;
 mod glyph_paint;
 mod gradient_mask;
 pub(in crate::engine::script) mod hidden_rgb;
-mod image_paint;
+pub(in crate::engine::script) mod image_paint;
 mod image_resize;
 pub(in crate::engine::script) mod later;
 mod mask_cache;
@@ -97,9 +97,6 @@ pub(super) fn canvas_host_call(operation: &str, args: &[JsValue]) -> JsResult<Op
     }
     if operation == "canvasPaintShadowPath" {
         return Ok(Some(shadow_path::paint(args)));
-    }
-    if operation == "canvasPaintImage" {
-        return Ok(Some(image_paint::paint(args)));
     }
     if operation == "canvasPaintGlyphs" {
         return Ok(Some(glyph_paint::paint(args)));

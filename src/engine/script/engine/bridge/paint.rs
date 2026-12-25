@@ -52,7 +52,6 @@ mod tests {
             "canvasPaintShadowPath",
             "canvasPaintSourceLayer",
             "canvasCompositeLayer",
-            "canvasPaintImage",
             "canvasPaintRectangle",
             "canvasPaintGradientMask",
             "canvasPaintPatternMask",

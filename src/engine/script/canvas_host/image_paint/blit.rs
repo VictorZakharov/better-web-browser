@@ -1,6 +1,6 @@
 //! Unscaled integer translations sample exact texel centers, with either filter.
 //! The parent validates bitmap lengths, bounds, clips and finite geometry first.
-use super::{Operator, Request};
+use super::{Operator, Request, sample::Texels};
 
 const MAX_EXACT_ARGUMENT: f64 = 1_048_576.0;
 
@@ -71,7 +71,7 @@ impl Placement {
 pub(super) fn paint(
     request: &Request,
     output: &mut [u8],
-    source: &[u8],
+    source: Texels,
     clip: Option<&[u8]>,
     operator: Operator,
 ) -> bool {
@@ -81,9 +81,9 @@ pub(super) fn paint(
     let length = (placement.right - placement.left) * 4;
     for row in placement.top..placement.bottom {
         let source_row = placement.source_y + row - placement.top;
-        let input_start = (source_row * request.source_width as usize + placement.source_x) * 4;
+        let input_start = source.offset(placement.source_x, source_row);
         let output_start = (row * request.width as usize + placement.left) * 4;
-        let input = &source[input_start..input_start + length];
+        let input = &source.pixels[input_start..input_start + length];
         let destination = &mut output[output_start..output_start + length];
         if clip.is_none() && input.chunks_exact(4).all(|pixel| pixel[3] == 255) {
             // Opaque source-over replaces every destination channel. Copy only

@@ -2,7 +2,9 @@
 //! small stroke does not copy whole bitmap regions. Paints wait on a tape: the
 //! script settles a bitmap before it looks at it, see `canvas_later.js`.
 use super::*;
-use crate::engine::script::canvas_host::{curves, later::Later, path_batch, tape::Tape};
+use crate::engine::script::canvas_host::{
+    curves, image_paint::Draw, later::Later, path_batch, tape::Tape,
+};
 use std::rc::Rc;
 
 pub(super) fn dispatch(
@@ -33,6 +35,7 @@ pub(super) fn dispatch(
     let queued = match operation {
         "canvasPaintPaths" => paint(scope, &arguments),
         "canvasPaintLater" => paint_later(scope, &arguments),
+        "canvasDrawImage" => draw_image(scope, &arguments),
         _ => settle(scope, &arguments),
     };
     bridge.profile_bridge(operation, started);
@@ -85,6 +88,40 @@ fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -
         // paint before it reads, writes or hands over the bitmap.
         let painted = later.paint(unsafe { bitmap.bytes_mut() });
         debug_assert!(painted.is_some(), "an admitted canvas paint was declined");
+    });
+    Some(())
+}
+
+/// Arguments: bitmap, the encoded draw, the source's pixels, then the clip or null.
+/// The source may be the bitmap itself: its texels are copied here, after the
+/// script settled it.
+fn draw_image(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Option<()> {
+    let clip = args.get(4);
+    if !args.get(1).is_uint8_clamped_array()
+        || !(args.get(3).is_uint8_clamped_array() || args.get(3).is_uint8_array())
+        || !(clip.is_null() || clip.is_uint8_array())
+    {
+        return None;
+    }
+    let encoded = args.get(2).to_rust_string_lossy(scope);
+    let bitmap = Span::of(scope, args.get(1))?;
+    let source = Span::of(scope, args.get(3))?;
+    let clip = match clip.is_null() {
+        true => None,
+        false => Some(Span::of(scope, clip)?),
+    };
+    if clip.as_ref().is_some_and(|clip| clip.overlaps(&bitmap)) {
+        return None;
+    }
+    let clip_length = clip.as_ref().map(|clip| clip.length);
+    // SAFETY: no script runs here, and no waiting paint writes to the source.
+    let texels = unsafe { source.bytes() };
+    let draw = Draw::new(&encoded, texels, bitmap.length, clip_length)?;
+    tape(scope).post(bitmap.key(), draw.weight(), move || {
+        // SAFETY: the spans keep their storage alive, clips never change once
+        // made, and the script settles this paint before it touches the bitmap.
+        let clip = clip.as_ref().map(|clip| unsafe { clip.bytes() });
+        draw.paint(unsafe { bitmap.bytes_mut() }, clip);
     });
     Some(())
 }
