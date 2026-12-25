@@ -23,7 +23,7 @@ fn visible_text(presentation: &RendererPresentation) -> String {
 fn fixed_text_and_svg_updates_publish_real_pixels_and_unknown_dom_work_falls_back() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         355,
         r#"<!doctype html><style>body{margin:0}section{position:fixed;left:10px;top:20px;width:180px;overflow:hidden}
@@ -43,7 +43,6 @@ fn fixed_text_and_svg_updates_publish_real_pixels_and_unknown_dom_work_falls_bac
         </script>"#,
         vec!["section".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(
         blue.runtime.diagnostics.iter().any(|s| s == FIXED),

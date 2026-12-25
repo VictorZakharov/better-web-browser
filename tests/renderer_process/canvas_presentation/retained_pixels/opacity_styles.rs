@@ -15,7 +15,7 @@ fn retained(presentation: &RendererPresentation) -> bool {
 fn canvas_opacity_updates_publish_pixels_and_mixed_changes_rebuild() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         354,
         r#"<!doctype html><style>body{margin:0}canvas{display:block;opacity:.8}</style>
@@ -30,7 +30,6 @@ fn canvas_opacity_updates_publish_pixels_and_mixed_changes_rebuild() {
         </script>"#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(retained(&blue), "{:?}", blue.runtime.diagnostics);
     assert!(blue.layout.items.iter().any(|item| matches!(

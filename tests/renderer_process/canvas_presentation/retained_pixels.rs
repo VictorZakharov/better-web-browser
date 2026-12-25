@@ -10,7 +10,45 @@ mod unchanged_styles;
 
 const RETAINED: &str = "Canvas pixel checkpoint reused retained style and layout";
 
+/// Loads a page and waits until the canvas its script draws at once is in the display list. The
+/// parser may publish the page before that script, and the script may be reported before its picture.
+fn load_painted_canvas(
+    session: &RendererSession,
+    value: u64,
+    html: &str,
+    diagnostic_selectors: Vec<String>,
+) -> RendererPresentation {
+    let mut presentation =
+        load_scripted_html_document_with_selectors(session, value, html, diagnostic_selectors);
+    let document = presentation.document;
+    if find_image_rect(&presentation).is_none() {
+        // The script was reported on its own, with the task that paints its canvas still to run.
+        pump_ready_task(session, document, Some(0));
+    }
+    let mut updates = 0;
+    while find_image_rect(&presentation).is_none() {
+        updates += 1;
+        assert!(updates < 40, "the canvas was never painted");
+        match session.wait_for_event(Duration::from_secs(3)).unwrap() {
+            RendererEvent::Presentation(next) if next.document == document => {
+                acknowledge(session, &next);
+                presentation = *next;
+            }
+            RendererEvent::RuntimeUpdate(update) if update.document == document => {
+                pump_ready_task(session, document, update.next_timer_micros);
+            }
+            RendererEvent::Diagnostic { .. } | RendererEvent::TextSelectionUpdate(_) => {}
+            event => panic!("unexpected event while awaiting the canvas: {event:?}"),
+        }
+    }
+    presentation
+}
+
 fn image_rect(presentation: &RendererPresentation) -> RectF {
+    find_image_rect(presentation).expect("Canvas image item")
+}
+
+fn find_image_rect(presentation: &RendererPresentation) -> Option<RectF> {
     presentation
         .layout
         .items
@@ -21,7 +59,6 @@ fn image_rect(presentation: &RendererPresentation) -> RectF {
             }
             _ => None,
         })
-        .expect("Canvas image item")
 }
 
 fn next_canvas_pixels(
@@ -89,7 +126,7 @@ fn retained_canvas_pixels_preserve_geometry_and_dom_work_overrides_the_shortcut(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         348,
         r#"
@@ -106,7 +143,6 @@ fn retained_canvas_pixels_preserve_geometry_and_dom_work_overrides_the_shortcut(
     "#,
         vec!["canvas".into(), "#label".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255, 255, 0, 0, 255]);
     assert!(reused(&blue), "{:?}", blue.runtime.diagnostics);
     assert_eq!(blue.style.recomputed_styles, 0);
@@ -153,7 +189,7 @@ fn first_canvas_bitmap_uses_normal_layout_even_when_only_pixels_changed() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_scripted_html_document_with_selectors(
         &session,
         349,
         r#"
@@ -163,7 +199,6 @@ fn first_canvas_bitmap_uses_normal_layout_even_when_only_pixels_changed() {
     "#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255, 255, 0, 0, 255]);
     assert!(
         !reused(&blue),
