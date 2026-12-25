@@ -24,7 +24,8 @@ pub(super) fn paint(args: &[JsValue]) -> JsValue {
     let Some(JsValue::String(encoded)) = args.get(1) else {
         return JsValue::Null;
     };
-    if encoded.len() > 1024 * 1024 {
+    // Room for the most points a path can have.
+    if encoded.len() > 4 * 1024 * 1024 {
         return JsValue::Null;
     }
     let previous = match args.get(2) {

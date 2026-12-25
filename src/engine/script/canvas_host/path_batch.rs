@@ -57,6 +57,8 @@ enum Shape {
     Full,
     /// Every pixel of the region takes the colour's bytes.
     Replace,
+    /// A rectangle with sides along the axes that may lie inside pixels.
+    Aligned,
 }
 
 /// The painted area, which stands for the work of a batch.
@@ -99,13 +101,24 @@ pub(in crate::engine::script) fn paint(
     for (item, mask) in items.iter().zip(&masks) {
         let [left, top, width, height] = item.place;
         if !matches!(item.shape, Shape::Path(_)) {
-            for (row, pixels) in bitmap
+            let rows = bitmap
                 .chunks_exact_mut(bitmap_width * 4)
                 .skip(top)
                 .take(height)
-                .enumerate()
-            {
-                item.fill(row * width, &mut pixels[left * 4..][..width * 4]);
+                .map(|pixels| &mut pixels[left * 4..][..width * 4]);
+            if item.shape == Shape::Aligned {
+                super::rectangle::paint_aligned(
+                    rows,
+                    [left, top, width],
+                    item.edges(),
+                    item.color,
+                    item.opacity,
+                    item.clip.as_ref(),
+                );
+                continue;
+            }
+            for (row, pixels) in rows.enumerate() {
+                item.fill(row * width, pixels);
             }
             continue;
         }
@@ -163,6 +176,7 @@ impl<'a> Item<'a> {
             }
             3.0 => Shape::Full,
             4.0 => Shape::Replace,
+            5.0 if numbers[12..16].iter().all(|edge| edge.is_finite()) => Shape::Aligned,
             _ => return None,
         };
         Some(Self {
@@ -174,6 +188,11 @@ impl<'a> Item<'a> {
             clip,
             shape,
         })
+    }
+
+    /// The left, top, right and bottom of an aligned rectangle.
+    fn edges(&self) -> [f64; 4] {
+        std::array::from_fn(|index| self.numbers[12 + index])
     }
 
     /// Paints one row of a rectangle, whose first pixel is `start` in its region.
@@ -212,7 +231,7 @@ impl<'a> Item<'a> {
             Shape::Path(Kind::Stroke) => {
                 super::path::rasterize_stroke(region, pen(self.numbers)?, parts)
             }
-            Shape::Full | Shape::Replace => None,
+            Shape::Full | Shape::Replace | Shape::Aligned => None,
         }
     }
 
@@ -231,7 +250,7 @@ fn coverages(items: &[Item<'_>]) -> Vec<Option<Arc<Coverage>>> {
     let paths = (0..items.len())
         .filter_map(|index| match items[index].shape {
             Shape::Path(kind) => Some((index, kind)),
-            Shape::Full | Shape::Replace => None,
+            Shape::Full | Shape::Replace | Shape::Aligned => None,
         })
         .collect::<Vec<_>>();
     let mut masks = vec![None; items.len()];

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine::script) enum JsErrorKind {
@@ -76,6 +77,23 @@ impl From<JsNativeError> for JsError {
     }
 }
 
+#[derive(Clone)]
+pub(in crate::engine::script) struct SharedBytes(
+    pub(in crate::engine::script) Arc<dyn AsRef<[u8]> + Send + Sync>,
+);
+
+impl fmt::Debug for SharedBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "SharedBytes({})", (*self.0).as_ref().len())
+    }
+}
+
+impl PartialEq for SharedBytes {
+    fn eq(&self, other: &Self) -> bool {
+        (*self.0).as_ref() == (*other.0).as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::engine::script) enum JsValue {
     Undefined,
@@ -85,6 +103,8 @@ pub(in crate::engine::script) enum JsValue {
     String(String),
     Utf16(crate::storage::StorageString),
     Bytes(Vec<u8>),
+    /// Bytes that stay where the script has them. Only for data that nobody writes any more.
+    Shared(SharedBytes),
     Array(Vec<JsValue>),
     Object(Vec<(String, JsValue)>),
 }
@@ -115,6 +135,7 @@ impl JsValue {
     pub(in crate::engine::script) fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Bytes(value) => Some(value),
+            Self::Shared(value) => Some((*value.0).as_ref()),
             _ => None,
         }
     }
@@ -126,7 +147,7 @@ impl JsValue {
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::String(value) => !value.is_empty(),
             Self::Utf16(value) => !value.units().is_empty(),
-            Self::Bytes(_) | Self::Array(_) | Self::Object(_) => true,
+            Self::Bytes(_) | Self::Shared(_) | Self::Array(_) | Self::Object(_) => true,
         }
     }
 
@@ -145,7 +166,7 @@ impl JsValue {
             Self::Number(value) => value.to_string(),
             Self::String(value) => value.clone(),
             Self::Utf16(value) => String::from_utf16_lossy(value.units()),
-            Self::Bytes(_) => "[object Uint8Array]".into(),
+            Self::Bytes(_) | Self::Shared(_) => "[object Uint8Array]".into(),
             Self::Array(values) => values
                 .iter()
                 .map(Self::string_value)

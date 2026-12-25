@@ -1,6 +1,8 @@
     // A path is a list of bounded, flattened subpaths. Curves are subdivided before rasterization;
     // the original Canvas current path is deliberately not part of the save/restore drawing state.
-    const MAX_CANVAS_PATH_POINTS = 8192;
+    // Flattened: a picture of a hundred bushes drawn as one shape has over 10,000. The native
+    // side has the same limit, `path::MAX_POINTS`.
+    const MAX_CANVAS_PATH_POINTS = 65536;
     const canvasCurveHost = __hostCall;
     const canvasCurveStringify = canvasPrivateWireStringify;
     const canvasPathData = new WeakMap();

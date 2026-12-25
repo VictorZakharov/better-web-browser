@@ -95,6 +95,12 @@
             canvasRectSolidRows(context, state, style, left, top, right, bottom)) return;
         if (aligned && [minX, maxX, minY, maxY].every(Number.isInteger) && style &&
             canvasPaintSolidMask(context, state, null, style, left, top, right, bottom)) return;
+        if (aligned && style && canvasBatchAccepts(canvasDrawingState(context), style)) {
+            canvasQueueRect(state, style.channels, canvasDrawingState(context).globalAlpha,
+                canvasDrawingState(context).clipBits || null, false, left, top, right, bottom,
+                [minX, minY, maxX, maxY]);
+            return;
+        }
         if (canvasPaintNativeRectangle(context,state,rect,style,left,top,right,bottom)) return;
         if (style && canvasPaintShadedRectangle(context,state,polygon,style,left,top,right,bottom)) return;
         for (let row = top; row < bottom; row++) for (let column = left; column < right; column++) {

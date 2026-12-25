@@ -319,7 +319,7 @@ fn canvas_empty_export_is_asynchronous_and_path_geometry_is_bounded() {
             let geometryError = '';
             try {
                 path.moveTo(0, 0);
-                for (let point = 1; point < 9000; point++) path.lineTo(point, 0);
+                for (let point = 1; point < 66000; point++) path.lineTo(point, 0);
             } catch (error) { geometryError = error.name; }
             let synchronous = true;
             canvas.toBlob(blob => {

@@ -34,4 +34,4 @@ mod worker_packets;
 
 pub(super) use bridge::HostBridge;
 pub(super) use runtime::{Context, ModuleEvaluation};
-pub(super) use value::{JsError, JsNativeError, JsResult, JsString, JsValue, Source};
+pub(super) use value::{JsError, JsNativeError, JsResult, JsString, JsValue, SharedBytes, Source};

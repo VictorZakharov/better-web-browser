@@ -171,6 +171,69 @@ fn malformed_batches_leave_the_bitmap_unchanged() {
     refuse(&|values| values[8] = 1.5, &clips, size);
     refuse(&|values| values[9] = 2.0, &clips, size);
     refuse(&|values| values[10] = 4096.0, &clips, size);
-    refuse(&|values| values[11] = 5.0, &clips, size);
+    refuse(
+        &|values| values[11..13].copy_from_slice(&[5.0, f64::INFINITY]),
+        &clips,
+        size,
+    );
+    refuse(&|values| values[11] = 6.0, &clips, size);
     refuse(&|values| values[14] = 9.0, &clips, size);
+}
+
+/// A rectangle that ends inside pixels is painted like the rectangle painter does it.
+#[test]
+fn rectangles_inside_pixels_match_the_rectangle_painter() {
+    let clip = clip_bits();
+    let edges: [[f64; 4]; 4] = [
+        [3.3, 9.7, 41.9, 30.25],
+        [-5.5, -2.25, 12.125, 7.5],
+        [20.2, 11.1, 20.7, 47.9],
+        [50.5, 40.5, 80.0, 90.0],
+    ];
+    for (index, [min_x, min_y, max_x, max_y]) in edges.into_iter().enumerate() {
+        for clipped in [false, true] {
+            let left = min_x.floor().max(0.0);
+            let top = min_y.floor().max(0.0);
+            let width = max_x.ceil().min(WIDTH as f64) - left;
+            let height = max_y.ceil().min(HEIGHT as f64) - top;
+            let mut values = numbers([left, top, width, height], 5.0, &[], f64::from(clipped));
+            values[12..16].copy_from_slice(&[min_x, min_y, max_x, max_y]);
+            let request = serde_json::json!({
+                "width": width as u32, "height": height as u32,
+                "left": left as u32, "top": top as u32,
+                "rect": [0, 0, 1, 1],
+                "matrix": [max_x - min_x, 0, 0, max_y - min_y, min_x, min_y],
+                "color": values[4..8], "opacity": values[8], "opaque": false
+            });
+            let start = |row: usize| ((row + top as usize) * WIDTH + left as usize) * 4;
+            let stride = width as usize * 4;
+            let mut expected = backdrop();
+            let region = (0..height as usize)
+                .flat_map(|row| expected[start(row)..start(row) + stride].to_vec())
+                .collect();
+            let painted = super::super::rectangle::paint(&[
+                JsValue::from("canvasPaintRectangle".to_owned()),
+                JsValue::from(request.to_string()),
+                JsValue::Bytes(region),
+                if clipped {
+                    JsValue::Bytes(clip.clone())
+                } else {
+                    JsValue::Null
+                },
+                JsValue::from(WIDTH as f64),
+                JsValue::from(HEIGHT as f64),
+                JsValue::from(left),
+                JsValue::from(top),
+            ]);
+            let painted = painted.as_bytes().expect("rectangle painter");
+            for (row, pixels) in painted.chunks_exact(stride).enumerate() {
+                expected[start(row)..start(row) + stride].copy_from_slice(pixels);
+            }
+            assert_ne!(expected, backdrop());
+            let mut actual = backdrop();
+            let clips: &[&[u8]] = &[&clip];
+            paint(&mut actual, &values, &[], clips, [WIDTH, HEIGHT]).expect("valid batch");
+            assert!(actual == expected, "rectangle {index}, clipped: {clipped}");
+        }
+    }
 }

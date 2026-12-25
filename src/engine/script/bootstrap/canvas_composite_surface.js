@@ -35,6 +35,8 @@
         if (!state.bitmap) return canvasPrivateApply(draw,context,args);
         if (hasShadow && !hasFilter && state.width*state.height >= 256 &&
             canvasPaintShadowPath(context,draw,args,state)) return;
+        if (hasFilter && !hasShadow && !canvasNeedsSourceLayer.has(operator) &&
+            canvasPaintColorFiltered(context, draw, args, state)) return;
         const destination = state.pixels;
         const settings = canvasDrawingState(context);
         const width = state.width, height = state.height;

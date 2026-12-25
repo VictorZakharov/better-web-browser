@@ -7,7 +7,8 @@ use resvg::tiny_skia::FillRule;
 use serde::Deserialize;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-pub(super) const MAX_POINTS: usize = 8192;
+/// Of a whole flattened path. `MAX_CANVAS_PATH_POINTS` in `canvas_path.js` is the same.
+pub(super) const MAX_POINTS: usize = 65536;
 pub(super) const MAX_COORDINATE: f32 = 16384.0;
 
 #[derive(Deserialize)]
