@@ -23,6 +23,17 @@ pub(in crate::engine::script) struct Later {
     region: [usize; 4],
 }
 
+/// Where a painter's arguments, its name first, have the clip.
+pub(in crate::engine::script) fn clip_slot(name: &str) -> Option<usize> {
+    Some(match name {
+        "canvasPaintRectangle" => 3,
+        "canvasPaintShadowPath" | "canvasPaintGlyphs" | "canvasPaintGlyphShadow" => 4,
+        "canvasPaintSolidMask" | "canvasPaintGradientPath" => 5,
+        "canvasPaintSolidPath" => 6,
+        _ => return None,
+    })
+}
+
 impl Later {
     /// `args` starts with the painter's name and has `Null` for the pixels.
     pub(in crate::engine::script) fn new(

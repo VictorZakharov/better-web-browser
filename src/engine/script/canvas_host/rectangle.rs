@@ -70,6 +70,37 @@ pub(super) fn is_certain(args: &[JsValue]) -> bool {
             .is_ok_and(|request| prepare(&request).is_some_and(|shape| shape.aligned))
 }
 
+/// Paints a rectangle whose sides follow the axes on the `rows` of its region, which starts at
+/// `left`, `top`. A pixel is covered by the product of the parts of its width and height inside.
+pub(super) fn paint_aligned<'a>(
+    rows: impl Iterator<Item = &'a mut [u8]>,
+    [left, top, width]: [usize; 3],
+    [min_x, min_y, max_x, max_y]: [f64; 4],
+    color: [f64; 4],
+    opacity: f64,
+    clip: Option<&super::raster_clip::Clip<'_>>,
+) {
+    let overlap = |first: usize, low: f64, high: f64| {
+        move |index: usize| {
+            let start = (first + index) as f64;
+            ((start + 1.0).min(high) - start.max(low)).max(0.0)
+        }
+    };
+    let across = (0..width)
+        .map(overlap(left, min_x, max_x))
+        .collect::<Vec<_>>();
+    let down = overlap(top, min_y, max_y);
+    for (row, pixels) in rows.enumerate() {
+        let down = down(row);
+        for (column, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let coverage = across[column] * down;
+            if coverage > 0.0 && clip.is_none_or(|clip| clip.allows(row * width + column)) {
+                super::solid_mask::source_over(pixel, color, opacity * coverage);
+            }
+        }
+    }
+}
+
 struct Shape {
     inverse: [f64; 6],
     polygon: [[f64; 2]; 4],
@@ -160,25 +191,16 @@ fn render(
     // bounded geometry declines later, no partial bitmap is returned to V8.
     let mut output = destination.into_owned();
     if let (Some(color), true) = (request.color, aligned) {
-        let overlap = |first: i32, low: f64, high: f64| {
-            move |index: usize| {
-                let start = index as f64 + f64::from(first);
-                ((start + 1.0).min(high) - start.max(low)).max(0.0)
-            }
-        };
         let width = request.width as usize;
-        let across = overlap(request.left as i32, min_x, max_x);
-        let across = (0..width).map(across).collect::<Vec<_>>();
-        let down = overlap(request.top as i32, min_y, max_y);
-        for (row, pixels) in output.chunks_exact_mut(width * 4).enumerate() {
-            let down = down(row);
-            for (column, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-                let coverage = across[column] * down;
-                if coverage > 0.0 && clip.is_none_or(|clip| clip.allows(row * width + column)) {
-                    super::solid_mask::source_over(pixel, color, request.opacity * coverage);
-                }
-            }
-        }
+        let place = [request.left as usize, request.top as usize, width];
+        paint_aligned(
+            output.chunks_exact_mut(width * 4),
+            place,
+            [min_x, min_y, max_x, max_y],
+            color,
+            request.opacity,
+            clip,
+        );
         return Some(output);
     }
     let sides = geometry::Sides::new(&polygon);

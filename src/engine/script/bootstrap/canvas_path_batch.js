@@ -97,13 +97,16 @@
         canvasBatchAdd(state, left, top, width, height, style.channels, drawing.globalAlpha, clip);
         return true;
     };
-    // A rectangle of whole pixels: painted source-over, or its bytes replaced.
-    const canvasQueueRect = (state, channels, opacity, clip, replace, left, top, right, bottom) => {
+    // A rectangle of whole pixels: painted source-over, or its bytes replaced. One whose
+    // `edges` (left, top, right, bottom) lie inside pixels is painted source-over.
+    const canvasQueueRect = (state, channels, opacity, clip, replace, left, top, right, bottom,
+        edges = null) => {
         const width = right - left, height = bottom - top;
         if (!(width > 0 && height > 0)) return;
         canvasBatchMakeRoom(state, width * height, clip);
         const base = canvasBatchCount * CANVAS_BATCH_NUMBERS;
         canvasBatchNumbers[base + 10] = 0;
-        canvasBatchNumbers[base + 11] = replace ? 4 : 3;
+        canvasBatchNumbers[base + 11] = edges ? 5 : replace ? 4 : 3;
+        if (edges) for (let index = 0; index < 4; index++) canvasBatchNumbers[base + 12 + index] = edges[index];
         canvasBatchAdd(state, left, top, width, height, channels, opacity, clip);
     };

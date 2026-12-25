@@ -8,7 +8,8 @@
     const canvasPrivateWireStringify = value => {
         let nodes = 0;
         const snapshot = (source, depth) => {
-            if (++nodes > 65536 || depth > 12)
+            // A point is three nodes, and a path of the most points has to fit.
+            if (++nodes > 262144 || depth > 12)
                 throw new DOMException('Canvas request exceeds the serialization budget', 'NotSupportedError');
             if (source === null || typeof source !== 'object') return source;
             const copy = canvasWireArray(source) ? [] : canvasWireCreate(null);

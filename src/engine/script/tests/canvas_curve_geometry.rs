@@ -71,7 +71,7 @@ fn curve_geometry_budget_is_bounded_and_invalid_values_do_not_change_path() {
         ()=>c.ellipse(20,20,2,2,0,NaN,1)])call();
     if(!c.isPointInStroke(20,10)||c.isPointInStroke(1,1))throw Error('invalid curve changed path');
     let bounded=false;const p=new Path2D();p.moveTo(0,0);
-    try{for(let i=0;i<10000;i++)p.quadraticCurveTo(20,40,40,0);}catch(e){bounded=e.name==='NotSupportedError';}
+    try{for(let i=0;i<70000;i++)p.quadraticCurveTo(20,40,40,0);}catch(e){bounded=e.name==='NotSupportedError';}
     if(!bounded)throw Error('unbounded curve points');
     "#);
 }

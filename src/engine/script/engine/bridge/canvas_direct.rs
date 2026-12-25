@@ -3,9 +3,15 @@
 //! script settles a bitmap before it looks at it, see `canvas_later.js`.
 use super::*;
 use crate::engine::script::canvas_host::{
-    curves, image_paint::Draw, later::Later, path_batch, tape::Tape,
+    curves,
+    image_paint::Draw,
+    later::{self, Later},
+    path_batch,
+    tape::Tape,
 };
+use crate::engine::script::engine::SharedBytes;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub(super) fn dispatch(
     scope: &mut v8::PinScope,
@@ -73,13 +79,24 @@ fn paint_later(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -
     let [width, height, left, top, right, bottom] = numbers;
     let operator = args.get(8).to_rust_string_lossy(scope);
     let opaque = args.get(9).is_true();
+    let bitmap = Span::of(scope, args.get(1))?;
+    let name = args.get(10).to_rust_string_lossy(scope);
+    let clip = later::clip_slot(&name).map(|slot| 10 + slot as i32);
     let mut values = Vec::with_capacity(16);
     for index in 10..args.length() {
-        values.push(values::value_from_v8(scope, args.get(index)).ok()?);
+        let value = args.get(index);
+        // A clip has a bit for every pixel of the bitmap, too much to copy for every rectangle.
+        let shared = match clip == Some(index) && value.is_uint8_array() {
+            true => Span::of(scope, value).filter(|clip| !clip.overlaps(&bitmap)),
+            false => None,
+        };
+        values.push(match shared {
+            Some(clip) => JsValue::Shared(SharedBytes(Arc::new(ClipBits(clip)))),
+            None => values::value_from_v8(scope, value).ok()?,
+        });
     }
     let region = [left, top, right, bottom];
     let later = Later::new(values, &operator, opaque, [width, height], region)?;
-    let bitmap = Span::of(scope, args.get(1))?;
     if bitmap.length != width.checked_mul(height)?.checked_mul(4)? {
         return None;
     }
@@ -205,6 +222,17 @@ fn paint(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> Opti
         path_batch::paint(bitmap, &numbers, &geometry, &clips, [width, height]);
     });
     Some(())
+}
+
+/// A canvas clip, which nothing writes to once it is made.
+struct ClipBits(Span);
+
+impl AsRef<[u8]> for ClipBits {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: the span keeps the storage alive, and `canvas_clip.js` makes a new array for
+        // every clip and never hands one to the page.
+        unsafe { self.0.bytes() }
+    }
 }
 
 /// A typed array's bytes in storage that script cannot resize or share. Detaching

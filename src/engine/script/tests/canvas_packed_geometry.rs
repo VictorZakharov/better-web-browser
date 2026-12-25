@@ -4,7 +4,7 @@ use super::*;
 
 fn check(source: &str) {
     let encoder = include_str!("../bootstrap/canvas_packed_geometry.js");
-    let script = format!("(()=>{{{encoder}\n{source}}})();");
+    let script = format!("(()=>{{const MAX_CANVAS_PATH_POINTS=65536;{encoder}\n{source}}})();");
     let (_, outcome) = execute_html(&format!("<script>{script}</script>"));
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     let (runtime, outcome) = WorkerRuntime::start(
@@ -63,13 +63,13 @@ fn private_encoder_uses_captured_buffer_accessors_and_numeric_writers() {
 fn private_encoder_applies_aggregate_points_and_subpath_budgets_before_allocation() {
     check(
         r#"
-        const points=Array.from({length:4096},()=>[0,0]);
+        const points=Array.from({length:32768},()=>[0,0]);
         const path={subpaths:[{closed:false,points},{closed:true,points}]};
-        if(canvasPackGeometry(path).byteLength!==8+16+8192*16) throw Error('exact point budget rejected');
+        if(canvasPackGeometry(path).byteLength!==8+16+65536*16) throw Error('exact point budget rejected');
         path.subpaths.push({closed:false,points:[[0,0]]});
         if(canvasPackGeometry(path)!==null) throw Error('aggregate point budget ignored');
-        const empty=Array.from({length:8192},()=>({closed:false,points:[]}));
-        if(canvasPackGeometry({subpaths:empty}).byteLength!==8+8192*8) throw Error('exact part budget');
+        const empty=Array.from({length:65536},()=>({closed:false,points:[]}));
+        if(canvasPackGeometry({subpaths:empty}).byteLength!==8+65536*8) throw Error('exact part budget');
         empty.push({closed:false,points:[]});
         if(canvasPackGeometry({subpaths:empty})!==null) throw Error('part budget ignored');
     "#,

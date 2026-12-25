@@ -73,6 +73,10 @@ pub(in crate::engine::script::engine) fn value_to_v8<'s>(
                 .into()
         }
         JsValue::Bytes(value) => bytes(scope, value.clone())?,
+        JsValue::Shared(_) => {
+            let value = value.as_bytes().unwrap_or_default();
+            bytes(scope, value.to_vec())?
+        }
         JsValue::Array(values) => {
             // Built whole: storing items one by one looks each index up again.
             let mut items = Vec::with_capacity(values.len());

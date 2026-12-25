@@ -68,6 +68,7 @@ mod canvas_image_draw_bindings;
 mod canvas_image_paint;
 mod canvas_image_rectangles;
 mod canvas_image_usability;
+mod canvas_large_paths;
 mod canvas_later;
 mod canvas_line_state;
 mod canvas_mask_reuse;

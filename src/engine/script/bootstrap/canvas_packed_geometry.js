@@ -8,11 +8,11 @@
         const buffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get;
         return path => {
             const parts = path.subpaths, count = parts.length;
-            if (count > 8192) return null;
+            if (count > MAX_CANVAS_PATH_POINTS) return null;
             let points = 0;
             for (let i = 0; i < count; i++) {
                 points += parts[i].points.length;
-                if (points > 8192) return null;
+                if (points > MAX_CANVAS_PATH_POINTS) return null;
             }
             const bytes = new Bytes(8 + count * 8 + points * 16);
             const view = new View(apply(buffer, bytes, []));
