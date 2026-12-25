@@ -17,7 +17,7 @@ fn equal_inline_css_recomputes_styles_but_retains_boxes_and_publishes_new_pixels
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         350,
         r#"<!doctype html><style>body{margin:0}canvas{display:block}</style>
@@ -32,7 +32,6 @@ fn equal_inline_css_recomputes_styles_but_retains_boxes_and_publishes_new_pixels
         </script>"#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(unchanged(&blue), "{:?}", blue.runtime.diagnostics);
     assert!(
@@ -77,7 +76,7 @@ fn style_attribute_relational_selector_refreshes_geometry_outside_the_dirty_subt
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         351,
         r#"<!doctype html><style>body{margin:0}canvas{display:block}html:has([style^='padding']) body{padding-left:17px}</style>
@@ -88,7 +87,6 @@ fn style_attribute_relational_selector_refreshes_geometry_outside_the_dirty_subt
         </script>"#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(!unchanged(&blue));
     assert_eq!(image_rect(&initial).x, 0.0);
@@ -102,7 +100,7 @@ fn equal_css_with_a_first_canvas_export_cannot_skip_natural_geometry() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_html_document_with_selectors(
+    let initial = load_scripted_html_document_with_selectors(
         &session,
         352,
         r#"<!doctype html><canvas width=2 height=1 style='color:red;padding:0'></canvas><script>
@@ -110,7 +108,6 @@ fn equal_css_with_a_first_canvas_export_cannot_skip_natural_geometry() {
         </script>"#,
         vec!["canvas".into()],
     );
-    acknowledge(&session, &initial);
     let blue = next_canvas_pixels(&session, &initial, &[255, 0, 0, 255].repeat(2));
     assert!(
         !unchanged(&blue),
@@ -126,7 +123,7 @@ fn animation_overlays_cannot_force_layout_when_the_real_cascade_stays_equal() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
-    let initial = load_scripted_html_document_with_selectors(
+    let initial = load_painted_canvas(
         &session,
         353,
         r#"<!doctype html><style>canvas{display:block;opacity:1!important}</style>
