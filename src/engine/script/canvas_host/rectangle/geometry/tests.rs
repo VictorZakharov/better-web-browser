@@ -53,3 +53,35 @@ fn clipping_uses_bounded_convex_storage_even_at_coincident_edges() {
         assert_eq!(area(&points, 0.0, 0.0), Some(extent.min(1.0).powi(2)));
     }
 }
+
+#[test]
+fn pixels_away_from_every_edge_have_exactly_the_area_that_clipping_gives() {
+    let mut whole = [0; 2];
+    for step in 0..90 {
+        let angle = f64::from(step) * 0.0713;
+        let size = [3.0, 17.25, 41.0][step as usize % 3];
+        let (sin, cos) = angle.sin_cos();
+        let mirror = if step % 2 == 0 { 1.0 } else { -1.0 };
+        for origin in [30.0, 16300.5] {
+            let matrix = [cos, sin, -sin * mirror, cos * mirror + 0.2, origin, 29.75];
+            let points = polygon([-size / 2.0, -size / 3.0, size, size * 0.8], matrix);
+            let sides = Sides::new(&points).unwrap();
+            for y in 0..60 {
+                for x in 0..60 {
+                    let [x, y] = [f64::from(x) + origin.floor() - 30.0, f64::from(y)];
+                    if let Some(coverage) = sides.whole(x, y) {
+                        assert_eq!(coverage, area(&points, x, y).unwrap(), "{step} {x} {y}");
+                        whole[coverage as usize] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(whole.iter().all(|count| *count > 10_000), "{whole:?}");
+}
+
+#[test]
+fn a_flat_rectangle_has_no_inside() {
+    assert!(Sides::new(&[[1.0, 1.0], [5.0, 1.0], [5.0, 1.0], [1.0, 1.0]]).is_none());
+    assert!(Sides::new(&[[2.0; 2]; 4]).is_none());
+}

@@ -181,6 +181,7 @@ fn render(
         }
         return Some(output);
     }
+    let sides = geometry::Sides::new(&polygon);
     for (index, pixel) in output.chunks_exact_mut(4).enumerate() {
         if clip.is_some_and(|clip| !clip.allows(index)) {
             continue;
@@ -188,7 +189,11 @@ fn render(
         let x = (index % request.width as usize) as f64 + f64::from(request.left);
         let y = (index / request.width as usize) as f64 + f64::from(request.top);
         if let Some(color) = request.color {
-            let coverage = geometry::area(&polygon, x, y)?;
+            let whole = sides.as_ref().and_then(|sides| sides.whole(x, y));
+            let coverage = match whole {
+                Some(coverage) => coverage,
+                None => geometry::area(&polygon, x, y)?,
+            };
             if coverage > 0.0 {
                 super::solid_mask::source_over(pixel, color, request.opacity * coverage);
             }

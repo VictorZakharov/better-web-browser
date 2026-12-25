@@ -136,6 +136,36 @@ fn solid_geometry_transaction_matches_the_separate_mask_shadow_and_source_pipeli
     }
 }
 
+fn gradient(opacity: f64) -> String {
+    format!(
+        r#"{{"width":20,"height":18,"left":2,"top":1,"transform":[1,0,0,1,0,0],"kind":"linear","geometry":[3,2,17,15],"stops":[{{"offset":0,"channels":[255,0,0,255]}},{{"offset":1,"channels":[0,0,255,128]}}],"opacity":{opacity}}}"#
+    )
+}
+
+/// A deferred paint has no script left to paint the shape another way.
+#[test]
+fn a_gradient_is_deferred_only_if_its_paint_cannot_decline() {
+    let mut args = arguments("fill", "source-over", 0.5, 255, None);
+    args[13] = JsValue::from(gradient(0.5));
+    assert!(is_certain(&args));
+    assert!(render(&args).is_some());
+    for (from, to) in [
+        ("\"left\":2", "\"left\":3"),
+        ("\"top\":1", "\"top\":-1"),
+        ("\"width\":20", "\"width\":21"),
+        ("[3,2,17,15]", "[3,2,3,2]"),
+        ("[1,0,0,1,0,0]", "[0,0,0,0,0,0]"),
+        ("\"linear\"", "\"other\""),
+        ("\"opacity\":0.5", "\"opacity\":2"),
+    ] {
+        let source = gradient(0.5);
+        assert!(source.contains(from), "{from}");
+        args[13] = JsValue::from(source.replace(from, to));
+        assert!(!is_certain(&args), "{to}");
+        assert!(render(&args).is_none(), "{to}");
+    }
+}
+
 #[test]
 fn bad_geometry_or_paint_never_returns_a_partially_painted_destination() {
     let valid = arguments("fill", "source-over", 1.0, 255, None);

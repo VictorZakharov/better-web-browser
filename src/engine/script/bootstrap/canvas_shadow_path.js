@@ -1,13 +1,14 @@
     // Reuse the same clipped bitmap bounds and tiny-skia request as ordinary
-    // solid path painting. Filters/patterns keep the existing source-layer path.
+    // path painting. Filters and patterns keep the existing source-layer path.
     const canvasPaintShadowPath = (context, draw, args, state) => {
         if (draw !== canvasOriginalFill && draw !== canvasOriginalStroke) return false;
         const drawing = canvasDrawingState(context), fill = draw === canvasOriginalFill;
         const style = fill ? drawing.fill : drawing.stroke;
-        if (canvasIsGradient(style) || canvasIsPattern(style) || !style.channels) return false;
+        const gradient = canvasIsGradient(style) ? canvasGradientGet(canvasGradientStates, style) : null;
+        if (gradient ? !gradient.stops.length || gradient.stops.length > 256 : !style.channels) return false;
         const path = canvasPathArgument(context, args[0]);
         const inverse = matrixInverse2D(drawing.transform);
-        if (!fill && !inverse) return false;
+        if (!inverse && (!fill || gradient)) return false;
         const [a,b,c,d] = drawing.transform;
         const scale = canvasPrivateMath.max(canvasPrivateMath.hypot(a,c),canvasPrivateMath.hypot(b,d));
         const inset = fill ? 0 : drawing.lineWidth/2*scale*
@@ -22,7 +23,8 @@
         const rest = [drawing.clipBits || null,state.width,state.height,
             drawing.shadowBlur,drawing.shadowOffsetX,drawing.shadowOffsetY,
             canvasPrivateColorBytes(drawing.shadowColor.channels),canvasBitmapIsOpaque(state.bitmap),
-            fill ? 'fill' : 'stroke',style.channels,drawing.globalAlpha];
+            fill ? 'fill' : 'stroke',gradient ? canvasGradientRequest(context,gradient,left,top,right-left,bottom-top) :
+                style.channels,drawing.globalAlpha];
         // The painter applies the operator itself, to the whole bitmap.
         if (canvasPathIsCertain(drawing,source,fill) &&
             canvasPaintLater(state,0,0,state.width,state.height,'source-over',
