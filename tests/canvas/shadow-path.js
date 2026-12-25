@@ -1,4 +1,4 @@
-function testShadowPathPainting(mode) {
+function testShadowPathPainting(mode, paint = () => 'rgba(197,43,239,.5)') {
     const contexts = [new OffscreenCanvas(32,24).getContext('2d'),
         new OffscreenCanvas(32,24).getContext('2d')];
     let cases = 0;
@@ -15,7 +15,7 @@ function testShadowPathPainting(mode) {
             const path = external ? new Path2D() : c;
             if (!external) c.beginPath();
             path.moveTo(2.25,2);path.lineTo(25,3.5);path.lineTo(10,20);path.closePath();
-            c.fillStyle=c.strokeStyle='rgba(197,43,239,.5)';c.globalAlpha=.75;
+            c.fillStyle=c.strokeStyle=paint(c);c.globalAlpha=.75;
             c.lineWidth=2.25;c.lineJoin='bevel';c.lineCap='round';c.setLineDash([3,2]);
             c.lineDashOffset=.5;c.shadowColor='rgba(10,70,220,.625)';
             c.shadowBlur=2.5;c.shadowOffsetX=.5;c.shadowOffsetY=-.25;
@@ -33,4 +33,15 @@ function testShadowPathPainting(mode) {
         cases++;
     }
     return cases;
+}
+
+function shadowPathGradient(kind) {
+    return c => {
+        const gradient = kind === 'linear' ? c.createLinearGradient(3,2,24,19) :
+            kind === 'radial' ? c.createRadialGradient(12,8,1,13,10,14) : c.createConicGradient(.7,13,10);
+        gradient.addColorStop(0,'rgba(197,43,239,.5)');
+        gradient.addColorStop(.4,'rgba(250,210,20,.9)');
+        gradient.addColorStop(1,'rgb(10,120,60)');
+        return gradient;
+    };
 }

@@ -1,4 +1,4 @@
-//! Rasterize a solid path and its shadow in one owned transaction. Geometry
+//! Rasterize a solid or gradient path and its shadow in one owned transaction. Geometry
 //! remains tiny-skia's existing validated coverage; no full source bitmap
 //! crosses the JS/native bridge merely to paint a small shadowed stroke.
 
@@ -43,10 +43,59 @@ pub(super) fn is_certain(args: &[JsValue]) -> bool {
     let Some(JsValue::String(request)) = args.get(2) else {
         return false;
     };
+    let (Some(blur), Some(x), Some(y)) = (number(7), number(8), number(9)) else {
+        return false;
+    };
     request.len() <= 1024 * 1024
-        && matches!((number(7), number(8), number(9)), (Some(blur), Some(x), Some(y))
-            if serde_json::from_str::<Region>(request)
-                .is_ok_and(|region| super::shadow::fits([region.width, region.height], blur, [x, y])))
+        && serde_json::from_str::<Region>(request).is_ok_and(|region| {
+            super::shadow::fits([region.width, region.height], blur, [x, y])
+                && match args.get(13) {
+                    Some(JsValue::String(gradient)) => {
+                        super::gradient_mask::admits_source(gradient, region.bounds())
+                    }
+                    _ => true,
+                }
+        })
+}
+
+impl Region {
+    fn bounds(&self) -> [u32; 4] {
+        [self.left, self.top, self.width, self.height]
+    }
+}
+
+/// The shape in one colour on transparent pixels.
+fn solid_source(
+    channels: &[JsValue],
+    opacity: f64,
+    mask: &super::coverage_storage::Coverage,
+) -> Option<Vec<u8>> {
+    if channels.len() != 4 {
+        return None;
+    }
+    let mut color = [0.0; 4];
+    for (output, input) in color.iter_mut().zip(channels) {
+        *output = input.as_number()?;
+        if !output.is_finite() || !(0.0..=255.0).contains(output) {
+            return None;
+        }
+    }
+    let mut source = vec![0; mask.len() * 4];
+    mask.runs(|start, coverage| {
+        for (pixel, coverage) in source[start * 4..(start + coverage.len()) * 4]
+            .chunks_exact_mut(4)
+            .zip(coverage)
+        {
+            if *coverage != 0 {
+                super::solid_mask::source_over(
+                    pixel,
+                    color,
+                    opacity * (f64::from(*coverage) / 255.0),
+                );
+            }
+        }
+    });
+    Some(source)
 }
 
 fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Option<()> {
@@ -72,19 +121,6 @@ fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Opti
     let JsValue::String(kind) = args.get(12)? else {
         return None;
     };
-    let JsValue::Array(channels) = args.get(13)? else {
-        return None;
-    };
-    if channels.len() != 4 {
-        return None;
-    }
-    let mut color = [0.0; 4];
-    for (output, input) in color.iter_mut().zip(channels) {
-        *output = input.as_number()?;
-        if !output.is_finite() || !(0.0..=255.0).contains(output) {
-            return None;
-        }
-    }
     let opacity = args.get(14)?.as_number()?;
     if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
         return None;
@@ -97,21 +133,14 @@ fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Opti
     if mask.len() != region.width as usize * region.height as usize {
         return None;
     }
-    let mut source = vec![0; region.width as usize * region.height as usize * 4];
-    mask.runs(|start, coverage| {
-        for (pixel, coverage) in source[start * 4..(start + coverage.len()) * 4]
-            .chunks_exact_mut(4)
-            .zip(coverage)
-        {
-            if *coverage != 0 {
-                super::solid_mask::source_over(
-                    pixel,
-                    color,
-                    opacity * (f64::from(*coverage) / 255.0),
-                );
-            }
+    let source = match args.get(13)? {
+        JsValue::Array(channels) => solid_source(channels, opacity, &mask)?,
+        // A gradient's request carries its own opacity.
+        JsValue::String(gradient) => {
+            super::gradient_mask::paint_source(gradient, region.bounds(), mask)?
         }
-    });
+        _ => return None,
+    };
     // The final drawing clip is intentionally applied only after generating
     // coverage and shadow, exactly as the ordinary source-layer path does.
     super::source_layer::render_region_in(

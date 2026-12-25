@@ -17,6 +17,10 @@ fn waiting_paints_of_every_kind_give_the_pixels_of_painting_at_once() {
             c => { c.save(); c.shadowColor = '#000'; c.shadowBlur = 6; c.shadowOffsetX = 3;
                 c.strokeStyle = '#fff'; c.lineWidth = 5; c.beginPath(); c.moveTo(10, 70);
                 c.lineTo(80, 12); c.stroke(); c.restore(); },
+            c => { c.save(); c.shadowColor = 'rgba(0, 0, 0, .7)'; c.shadowBlur = 2.5;
+                c.shadowOffsetY = 2; const g = c.createRadialGradient(40, 30, 2, 44, 34, 28);
+                g.addColorStop(0, '#fe8'); g.addColorStop(1, 'rgba(90, 40, 10, .8)');
+                c.fillStyle = g; c.beginPath(); c.arc(44, 34, 24, 0, 7); c.fill(); c.restore(); },
             c => { c.save(); c.globalCompositeOperation = 'multiply'; c.globalAlpha = .6;
                 c.fillStyle = '#c84'; c.fillRect(30, 10, 40, 50);
                 c.beginPath(); c.arc(60, 50, 22, 0, 7); c.fill(); c.restore(); },

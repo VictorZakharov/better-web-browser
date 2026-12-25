@@ -70,6 +70,55 @@ impl Polygon {
     }
 }
 
+/// Tells the pixels well inside or outside a convex quadrilateral from those on its edges, the
+/// only ones that need `area`.
+pub(super) struct Sides([Side; 4]);
+
+struct Side {
+    point: Point,
+    /// Unit length, towards the inside.
+    normal: Point,
+}
+
+impl Sides {
+    /// Far more than any rounding of coordinates up to 16384.
+    const MARGIN: f64 = 1.0 / 1024.0;
+
+    /// `None` for a shape too thin to have an inside.
+    pub(super) fn new(points: &[Point; 4]) -> Option<Self> {
+        let edge = |index: usize| {
+            let [a, b] = [points[index], points[(index + 1) % 4]];
+            [b[0] - a[0], b[1] - a[1]]
+        };
+        let turn = edge(0)[0] * edge(1)[1] - edge(0)[1] * edge(1)[0];
+        let sides = std::array::from_fn(|index| {
+            let [x, y] = edge(index);
+            let length = x.hypot(y).copysign(turn);
+            Side {
+                point: points[index],
+                normal: [-y / length, x / length],
+            }
+        });
+        let finite = sides
+            .iter()
+            .all(|side| side.normal.iter().all(|value| value.is_finite()));
+        (finite && turn != 0.0).then_some(Self(sides))
+    }
+
+    /// The covered area of the pixel at `x`, `y`, if no edge comes near it.
+    pub(super) fn whole(&self, x: f64, y: f64) -> Option<f64> {
+        let mut inside = true;
+        for Side { point, normal } in &self.0 {
+            let corner = normal[0] * (x - point[0]) + normal[1] * (y - point[1]);
+            if corner + normal[0].max(0.0) + normal[1].max(0.0) < -Self::MARGIN {
+                return Some(0.0);
+            }
+            inside &= corner + normal[0].min(0.0) + normal[1].min(0.0) > Self::MARGIN;
+        }
+        inside.then_some(1.0)
+    }
+}
+
 pub(super) fn area(points: &[Point; 4], x: f64, y: f64) -> Option<f64> {
     let polygon = Polygon::from_rectangle(points)
         .clipped(0, x, true)?

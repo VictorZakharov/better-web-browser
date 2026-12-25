@@ -9,6 +9,7 @@ use resvg::tiny_skia::{
 };
 use serde::Deserialize;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_STOPS: usize = 256;
@@ -121,6 +122,34 @@ pub(super) fn is_certain(args: &[JsValue]) -> bool {
     source.len() <= MAX_REQUEST_BYTES
         && serde_json::from_str::<Request>(source)
             .is_ok_and(|request| admitted_shader(&request).is_some())
+}
+
+/// The request of a gradient that paints exactly the region `[left, top, width, height]`.
+fn source_request(source: &str, [left, top, width, height]: [u32; 4]) -> Option<Request> {
+    let request = (source.len() <= MAX_REQUEST_BYTES)
+        .then(|| serde_json::from_str::<Request>(source).ok())??;
+    let same = request.width == width
+        && request.height == height
+        && i64::from(request.left) == i64::from(left)
+        && i64::from(request.top) == i64::from(top);
+    same.then_some(request)
+}
+
+/// Whether `paint_source` can only fail for the mask.
+pub(super) fn admits_source(source: &str, region: [u32; 4]) -> bool {
+    source_request(source, region).is_some_and(|request| admitted_shader(&request).is_some())
+}
+
+/// The gradient through `mask` on transparent pixels, for a layer that is composed afterwards.
+pub(super) fn paint_source(
+    source: &str,
+    region: [u32; 4],
+    mask: Arc<super::coverage_storage::Coverage>,
+) -> Option<Vec<u8>> {
+    let request = source_request(source, region)?;
+    let empty = vec![0; mask.len().checked_mul(4)?];
+    let mask = super::shader_mask::Samples::Compact(mask);
+    render_clipped(&request, Cow::Owned(empty), mask, None)
 }
 
 fn admitted_shader(request: &Request) -> Option<Shader<'static>> {
