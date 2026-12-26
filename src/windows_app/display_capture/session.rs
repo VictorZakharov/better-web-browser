@@ -12,7 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCapturePicker,
+    GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -195,39 +196,19 @@ impl Drop for Running {
     }
 }
 
+/// A running capture and what turns its pictures into frames. The capture closes before the
+/// device that serves it.
+struct Pictures {
+    running: Running,
+    device: IDirect3DDevice,
+    reader: Reader,
+    size: windows::Graphics::SizeInt32,
+}
+
+const PICTURE_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
 fn run(item: &GraphicsCaptureItem, shared: &Arc<Shared>, started: &mut bool) -> Result<()> {
-    let mut reader = Reader::new()?;
-    let device: IDirect3DDevice =
-        unsafe { CreateDirect3D11DeviceFromDXGIDevice(&reader.device.cast::<IDXGIDevice>()?)? }
-            .cast()?;
-    let mut size = item.Size()?;
-    let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 2, size)?;
-    let running = Running {
-        session: pool.CreateCaptureSession(item)?,
-        pool,
-    };
-    let arrived = Arc::clone(shared);
-    running.pool.FrameArrived(
-        &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
-            arrived.arrived();
-            Ok(())
-        }),
-    )?;
-    let closed = Arc::clone(shared);
-    item.Closed(
-        &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-            closed.report(Status::Ended);
-            Ok(())
-        }),
-    )?;
-    // Newer versions of Windows can pace the pictures themselves.
-    let _ = running
-        .session
-        .SetMinUpdateInterval(windows::Foundation::TimeSpan {
-            Duration: FRAME_INTERVAL.as_nanos() as i64 / 100,
-        });
-    running.session.StartCapture()?;
+    let mut pictures = Pictures::start(item, shared)?;
     *started = true;
     shared.report(Status::Started);
 
@@ -236,28 +217,11 @@ fn run(item: &GraphicsCaptureItem, shared: &Arc<Shared>, started: &mut bool) -> 
     while let Some(arrived) = shared.wait() {
         let begun = std::time::Instant::now();
         if arrived {
-            // Only the newest picture matters.
-            let mut newest = None;
-            while let Ok(frame) = running.pool.TryGetNextFrame() {
-                newest = Some(frame);
-            }
-            let Some(frame) = newest else { continue };
-            let content = frame.ContentSize()?;
-            let picture = reader.read(&frame.Surface()?.cast()?, content.Width, content.Height)?;
-            let timestamp = frame.SystemRelativeTime()?.Duration.max(1) as u64;
-            drop(frame);
-            if content != size && content.Width > 0 && content.Height > 0 {
-                size = content;
-                running.pool.Recreate(&device, format, 2, size)?;
-            }
-            if let Some(picture) = picture {
-                last = Some(Frame {
-                    sequence: 0,
-                    timestamp_100ns: timestamp,
-                    width: picture.width,
-                    height: picture.height,
-                    nv12: picture.nv12,
-                });
+            let Some(frame) = pictures.newest() else {
+                continue;
+            };
+            if let Some(frame) = pictures.read(frame)? {
+                last = Some(frame);
             }
         } else if let Some(last) = &mut last {
             last.timestamp_100ns += REPEAT.as_nanos() as u64 / 100;
@@ -274,6 +238,80 @@ fn run(item: &GraphicsCaptureItem, shared: &Arc<Shared>, started: &mut bool) -> 
         }
     }
     Ok(())
+}
+
+impl Pictures {
+    fn start(item: &GraphicsCaptureItem, shared: &Arc<Shared>) -> Result<Self> {
+        let reader = Reader::new()?;
+        let device: IDirect3DDevice =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&reader.device.cast::<IDXGIDevice>()?)? }
+                .cast()?;
+        let size = item.Size()?;
+        let pool =
+            Direct3D11CaptureFramePool::CreateFreeThreaded(&device, PICTURE_FORMAT, 2, size)?;
+        let running = Running {
+            session: pool.CreateCaptureSession(item)?,
+            pool,
+        };
+        let arrived = Arc::clone(shared);
+        running.pool.FrameArrived(
+            &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+                arrived.arrived();
+                Ok(())
+            }),
+        )?;
+        let closed = Arc::clone(shared);
+        item.Closed(
+            &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                closed.report(Status::Ended);
+                Ok(())
+            }),
+        )?;
+        // Newer versions of Windows can pace the pictures themselves.
+        let _ = running
+            .session
+            .SetMinUpdateInterval(windows::Foundation::TimeSpan {
+                Duration: FRAME_INTERVAL.as_nanos() as i64 / 100,
+            });
+        running.session.StartCapture()?;
+        Ok(Self {
+            running,
+            device,
+            reader,
+            size,
+        })
+    }
+
+    /// Only the newest picture matters.
+    fn newest(&self) -> Option<Direct3D11CaptureFrame> {
+        let mut newest = None;
+        while let Ok(frame) = self.running.pool.TryGetNextFrame() {
+            newest = Some(frame);
+        }
+        newest
+    }
+
+    fn read(&mut self, frame: Direct3D11CaptureFrame) -> Result<Option<Frame>> {
+        let content = frame.ContentSize()?;
+        let picture = self
+            .reader
+            .read(&frame.Surface()?.cast()?, content.Width, content.Height)?;
+        let timestamp = frame.SystemRelativeTime()?.Duration.max(1) as u64;
+        drop(frame);
+        if content != self.size && content.Width > 0 && content.Height > 0 {
+            self.size = content;
+            self.running
+                .pool
+                .Recreate(&self.device, PICTURE_FORMAT, 2, self.size)?;
+        }
+        Ok(picture.map(|picture| Frame {
+            sequence: 0,
+            timestamp_100ns: timestamp,
+            width: picture.width,
+            height: picture.height,
+            nv12: picture.nv12,
+        }))
+    }
 }
 
 /// Copies pictures from the GPU.

@@ -80,55 +80,10 @@ fn start(
     if request.head.initiator == FetchInitiator::NetworkHint {
         return hints::resolve_network_hint(request, signal, client, sink, document, registry);
     }
-    let (source, target) = (request.head.client, request.head.resulting_client);
+    let target = request.head.resulting_client;
     let child_navigation = request.head.initiator == FetchInitiator::ChildNavigation;
-    let result = (|| {
-        request
-            .validate()
-            .map_err(|error| FetchError::new(FetchErrorKind::InvalidRequest, error.to_string()))?;
-        validate_document_identity(document, request.head.document)?;
-        let (owner, policy) = {
-            let mut clients = registry
-                .clients
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let owner = clients.resolve(document, document_url, request.head.client)?;
-            let policy = if request.head.initiator == FetchInitiator::ChildNavigation {
-                clients
-                    .resolve(document, document_url, request.head.embedding_client)?
-                    .policy
-            } else {
-                owner.policy.clone()
-            };
-            clients.reserve(document, &request.head)?;
-            (owner, policy)
-        };
-        let mut request = reconstruct(&owner.url, request)?;
-        let creator_origin = owner.origin.clone();
-        let worker_entry = request.destination == RequestDestination::Worker;
-        request.origin = Some(owner.origin);
-        request.policy = policy;
-        let answer = registry.interceptor.as_ref().and_then(|interceptor| {
-            interceptor.answer(document, source, target, &request, &signal)
-        });
-        let response = match answer {
-            Some(answer) => answer?,
-            None => client.fetch_stream(request.with_signal(signal))?,
-        };
-        if worker_entry
-            && !response
-                .url_list
-                .last()
-                .is_some_and(|url| url.origin().is_same_origin(&creator_origin))
-        {
-            return Err(FetchError::new(
-                FetchErrorKind::InvalidRequest,
-                "Worker entry redirect changed origin",
-            ));
-        }
-        Ok(response)
-    })();
-    let response = match result {
+    let response = match request_response(request, signal, client, document, document_url, registry)
+    {
         Ok(response) => response,
         Err(error) => {
             let _ = send_failure(sink, id, &error);
@@ -157,6 +112,82 @@ fn start(
         }
     }
     begin_body(id, response, sink, None)
+}
+
+/// Sends one document's request on behalf of its client, or lets its service worker answer.
+fn request_response(
+    request: RendererFetchRequest,
+    signal: FetchSignal,
+    client: &winhttp::HttpClient,
+    document: DocumentId,
+    document_url: &str,
+    registry: &RendererFetchRegistry,
+) -> Result<winhttp::StreamingFetchResponse, FetchError> {
+    request
+        .validate()
+        .map_err(|error| FetchError::new(FetchErrorKind::InvalidRequest, error.to_string()))?;
+    validate_document_identity(document, request.head.document)?;
+    let (source, target) = (request.head.client, request.head.resulting_client);
+    let (owner, policy) = admit_client(&request.head, document, document_url, registry)?;
+    let mut request = reconstruct(&owner.url, request)?;
+    let creator_origin = owner.origin.clone();
+    let worker_entry = request.destination == RequestDestination::Worker;
+    request.origin = Some(owner.origin);
+    request.policy = policy;
+    let answer = registry
+        .interceptor
+        .as_ref()
+        .and_then(|interceptor| interceptor.answer(document, source, target, &request, &signal));
+    let response = match answer {
+        Some(answer) => answer?,
+        None => client.fetch_stream(request.with_signal(signal))?,
+    };
+    if worker_entry && !answered_by_origin(&response, &creator_origin) {
+        return Err(FetchError::new(
+            FetchErrorKind::InvalidRequest,
+            "Worker entry redirect changed origin",
+        ));
+    }
+    Ok(response)
+}
+
+fn answered_by_origin(
+    response: &winhttp::StreamingFetchResponse,
+    origin: &better_web_browser::fetch::Origin,
+) -> bool {
+    response
+        .url_list
+        .last()
+        .is_some_and(|url| url.origin().is_same_origin(origin))
+}
+
+/// Returns the requesting client and the policy that its request has to follow.
+fn admit_client(
+    head: &better_web_browser::renderer_protocol::FetchRequestHead,
+    document: DocumentId,
+    document_url: &str,
+    registry: &RendererFetchRegistry,
+) -> Result<
+    (
+        RendererFetchClient,
+        Arc<better_web_browser::fetch::csp::PolicyContainer>,
+    ),
+    FetchError,
+> {
+    let mut clients = registry
+        .clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let owner = clients.resolve(document, document_url, head.client)?;
+    let policy = if head.initiator == FetchInitiator::ChildNavigation {
+        clients
+            .resolve(document, document_url, head.embedding_client)?
+            .policy
+    } else {
+        owner.policy.clone()
+    };
+    clients.reserve(document, head)?;
+    Ok((owner, policy))
 }
 
 fn start_keepalive(

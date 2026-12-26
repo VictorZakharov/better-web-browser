@@ -78,35 +78,48 @@ impl GlyphBitmaps {
         {
             return Some(run.bitmap);
         }
-        // Run IDs are renderer-provided optimization hints, not browser authority. If a
-        // compromised renderer reuses one for different placements, discard the stale surface.
-        if let Some(stale) = self.runs.remove(&key) {
-            self.run_order.retain(|candidate| *candidate != key);
+        self.discard_stale_run(&key);
+        let bounds = pixel_bounds(glyphs, resources, scale)?;
+        let size = RunSize::measure(bounds, glyphs.len())?;
+        self.make_room(size.byte_count)?;
+        let image = DecodedImage {
+            width: size.width,
+            height: size.height,
+            bgra: compose_run(glyphs, resources, tint, scale, bounds, size)?.into(),
+        };
+        let bitmap = create_bitmap(dc, &image, &image.bgra)?;
+        let run = GlyphRunBitmap {
+            bitmap,
+            offset_x: bounds.left,
+            offset_y: bounds.top,
+            source_width: size.width,
+            source_height: size.height,
+        };
+        self.run_bytes += size.byte_count;
+        self.run_order.push_back(key);
+        self.runs.insert(
+            key,
+            CachedGlyphRun {
+                bitmap: run,
+                bytes: size.byte_count,
+                glyphs: glyphs.to_vec(),
+            },
+        );
+        Some(run)
+    }
+
+    /// Run IDs are renderer-provided optimization hints, not browser authority. If a
+    /// compromised renderer reuses one for different placements, discard the stale surface.
+    unsafe fn discard_stale_run(&mut self, key: &(u64, [u8; 4], u32)) {
+        if let Some(stale) = self.runs.remove(key) {
+            self.run_order.retain(|candidate| candidate != key);
             self.run_bytes = self.run_bytes.saturating_sub(stale.bytes);
             DeleteObject(stale.bitmap.bitmap);
         }
+    }
 
-        let bounds = pixel_bounds(glyphs, resources, scale)?;
-        let width = u32::try_from(bounds.right.checked_sub(bounds.left)?).ok()?;
-        let height = u32::try_from(bounds.bottom.checked_sub(bounds.top)?).ok()?;
-        let pixels = u64::from(width).checked_mul(u64::from(height))?;
-        if width == 0
-            || height == 0
-            || width > MAX_RUN_DIMENSION
-            || height > MAX_RUN_DIMENSION
-            || pixels > MAX_RUN_PIXELS
-        {
-            return None;
-        }
-        let bitmap_bytes = usize::try_from(pixels.checked_mul(4)?).ok()?;
-        let byte_count = bitmap_bytes.checked_add(
-            glyphs
-                .len()
-                .checked_mul(std::mem::size_of::<PositionedGlyph>())?,
-        )?;
-        if byte_count > MAX_CACHED_RUN_BYTES {
-            return None;
-        }
+    /// Drops the oldest runs until another one fits the cache.
+    unsafe fn make_room(&mut self, byte_count: usize) -> Option<()> {
         while self.run_bytes.saturating_add(byte_count) > MAX_CACHED_RUN_BYTES
             || self.runs.len() >= MAX_CACHED_RUNS
         {
@@ -116,51 +129,7 @@ impl GlyphBitmaps {
                 DeleteObject(expired.bitmap.bitmap);
             }
         }
-        let mut bgra = vec![0_u8; bitmap_bytes];
-        let tint_table = mask_tint_table(tint);
-        for glyph in glyphs {
-            let resource = resources.get(&glyph.raster_id)?;
-            if resource.color != glyph.color {
-                return None;
-            }
-            let left = scaled_coordinate(glyph.x, scale)?.checked_sub(bounds.left)?;
-            let top = scaled_coordinate(glyph.y, scale)?.checked_sub(bounds.top)?;
-            composite_glyph(&mut bgra, width, height, left, top, resource, &tint_table)?;
-        }
-
-        let image = DecodedImage {
-            width,
-            height,
-            bgra: bgra.into(),
-        };
-        let info = bitmap_info(&image);
-        let mut destination = null_mut();
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut destination, null_mut(), 0);
-        if bitmap.is_null() || destination.is_null() {
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
-            return None;
-        }
-        std::ptr::copy_nonoverlapping(image.bgra.as_ptr(), destination.cast(), image.bgra.len());
-        let run = GlyphRunBitmap {
-            bitmap,
-            offset_x: bounds.left,
-            offset_y: bounds.top,
-            source_width: width,
-            source_height: height,
-        };
-        self.run_bytes += byte_count;
-        self.run_order.push_back(key);
-        self.runs.insert(
-            key,
-            CachedGlyphRun {
-                bitmap: run,
-                bytes: byte_count,
-                glyphs: glyphs.to_vec(),
-            },
-        );
-        Some(run)
+        Some(())
     }
 
     pub(in crate::windows_app) unsafe fn get_or_create(
@@ -181,16 +150,9 @@ impl GlyphBitmaps {
         } else {
             image.bgra.as_ref()
         };
-        let info = bitmap_info(image);
-        let mut destination = null_mut();
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut destination, null_mut(), 0);
-        if bitmap.is_null() || destination.is_null() {
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
+        let Some(bitmap) = create_bitmap(dc, image, pixels) else {
             return null_mut();
-        }
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast(), pixels.len());
+        };
         self.glyphs.insert(key, bitmap);
         bitmap
     }
@@ -225,33 +187,112 @@ struct PixelBounds {
     bottom: i32,
 }
 
+/// Copies BGRA pixels into a new bitmap of the image's size.
+unsafe fn create_bitmap(dc: Hdc, image: &DecodedImage, pixels: &[u8]) -> Option<Hbitmap> {
+    let info = bitmap_info(image);
+    let mut destination = null_mut();
+    let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut destination, null_mut(), 0);
+    if bitmap.is_null() || destination.is_null() {
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        return None;
+    }
+    std::ptr::copy_nonoverlapping(pixels.as_ptr(), destination.cast(), pixels.len());
+    Some(bitmap)
+}
+
+#[derive(Clone, Copy)]
+struct RunSize {
+    width: u32,
+    height: u32,
+    bitmap_bytes: usize,
+    /// What the run costs in the cache.
+    byte_count: usize,
+}
+
+impl RunSize {
+    /// Returns nothing for a run that is empty or beyond the surface limits.
+    fn measure(bounds: PixelBounds, glyphs: usize) -> Option<Self> {
+        let (width, height) = bounds.size()?;
+        let pixels = u64::from(width).checked_mul(u64::from(height))?;
+        if width == 0
+            || height == 0
+            || width > MAX_RUN_DIMENSION
+            || height > MAX_RUN_DIMENSION
+            || pixels > MAX_RUN_PIXELS
+        {
+            return None;
+        }
+        let bitmap_bytes = usize::try_from(pixels.checked_mul(4)?).ok()?;
+        let byte_count = bitmap_bytes
+            .checked_add(glyphs.checked_mul(std::mem::size_of::<PositionedGlyph>())?)?;
+        (byte_count <= MAX_CACHED_RUN_BYTES).then_some(Self {
+            width,
+            height,
+            bitmap_bytes,
+            byte_count,
+        })
+    }
+}
+
+fn compose_run(
+    glyphs: &[PositionedGlyph],
+    resources: &HashMap<u32, PresentedGlyphRaster>,
+    tint: [u8; 4],
+    scale: f32,
+    bounds: PixelBounds,
+    size: RunSize,
+) -> Option<Vec<u8>> {
+    let mut bgra = vec![0_u8; size.bitmap_bytes];
+    let tint_table = mask_tint_table(tint);
+    for glyph in glyphs {
+        let resource = glyph_resource(glyph, resources)?;
+        let left = scaled_coordinate(glyph.x, scale)?.checked_sub(bounds.left)?;
+        let top = scaled_coordinate(glyph.y, scale)?.checked_sub(bounds.top)?;
+        let placement =
+            GlyphPlacement::new((left, top), &resource.image, (size.width, size.height))?;
+        composite_glyph(&mut bgra, placement, resource, &tint_table)?;
+    }
+    Some(bgra)
+}
+
+impl PixelBounds {
+    fn size(self) -> Option<(u32, u32)> {
+        let width = u32::try_from(self.right.checked_sub(self.left)?).ok()?;
+        let height = u32::try_from(self.bottom.checked_sub(self.top)?).ok()?;
+        Some((width, height))
+    }
+
+    fn of_glyph(
+        glyph: &PositionedGlyph,
+        resources: &HashMap<u32, PresentedGlyphRaster>,
+        scale: f32,
+    ) -> Option<Self> {
+        let resource = glyph_resource(glyph, resources)?;
+        let left = scaled_coordinate(glyph.x, scale)?;
+        let top = scaled_coordinate(glyph.y, scale)?;
+        Some(Self {
+            left,
+            top,
+            right: left.checked_add(i32::try_from(resource.image.width).ok()?)?,
+            bottom: top.checked_add(i32::try_from(resource.image.height).ok()?)?,
+        })
+    }
+}
+
 fn pixel_bounds(
     glyphs: &[PositionedGlyph],
     resources: &HashMap<u32, PresentedGlyphRaster>,
     scale: f32,
 ) -> Option<PixelBounds> {
-    let first = glyphs.first()?;
-    let first_resource = glyph_resource(first, resources)?;
-    let left = scaled_coordinate(first.x, scale)?;
-    let top = scaled_coordinate(first.y, scale)?;
-    let mut bounds = PixelBounds {
-        left,
-        top,
-        right: left.checked_add(i32::try_from(first_resource.image.width).ok()?)?,
-        bottom: top.checked_add(i32::try_from(first_resource.image.height).ok()?)?,
-    };
+    let mut bounds = PixelBounds::of_glyph(glyphs.first()?, resources, scale)?;
     for glyph in &glyphs[1..] {
-        let resource = glyph_resource(glyph, resources)?;
-        let left = scaled_coordinate(glyph.x, scale)?;
-        let top = scaled_coordinate(glyph.y, scale)?;
-        bounds.left = bounds.left.min(left);
-        bounds.top = bounds.top.min(top);
-        bounds.right = bounds
-            .right
-            .max(left.checked_add(i32::try_from(resource.image.width).ok()?)?);
-        bounds.bottom = bounds
-            .bottom
-            .max(top.checked_add(i32::try_from(resource.image.height).ok()?)?);
+        let next = PixelBounds::of_glyph(glyph, resources, scale)?;
+        bounds.left = bounds.left.min(next.left);
+        bounds.top = bounds.top.min(next.top);
+        bounds.right = bounds.right.max(next.right);
+        bounds.bottom = bounds.bottom.max(next.bottom);
     }
     Some(bounds)
 }
@@ -270,38 +311,63 @@ fn scaled_coordinate(value: f32, scale: f32) -> Option<i32> {
         .then_some(value.round() as i32)
 }
 
+/// Where one raster lies in its run's pixels.
+#[derive(Clone, Copy)]
+struct GlyphPlacement {
+    left: usize,
+    top: usize,
+    source_width: usize,
+    source_height: usize,
+    destination_width: usize,
+}
+
+impl GlyphPlacement {
+    fn new(
+        (left, top): (i32, i32),
+        source: &DecodedImage,
+        (destination_width, destination_height): (u32, u32),
+    ) -> Option<Self> {
+        let placement = Self {
+            left: usize::try_from(left).ok()?,
+            top: usize::try_from(top).ok()?,
+            source_width: usize::try_from(source.width).ok()?,
+            source_height: usize::try_from(source.height).ok()?,
+            destination_width: usize::try_from(destination_width).ok()?,
+        };
+        let right = placement.left.checked_add(placement.source_width)?;
+        let bottom = placement.top.checked_add(placement.source_height)?;
+        (right <= placement.destination_width
+            && bottom <= usize::try_from(destination_height).ok()?)
+        .then_some(placement)
+    }
+
+    /// The byte ranges of one raster row in the raster and in the run.
+    fn row(self, source_y: usize) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        let row_bytes = self.source_width.checked_mul(4)?;
+        let source_start = source_y.checked_mul(row_bytes)?;
+        let destination_start = self
+            .top
+            .checked_add(source_y)?
+            .checked_mul(self.destination_width)?
+            .checked_add(self.left)?
+            .checked_mul(4)?;
+        Some((
+            source_start..source_start.checked_add(row_bytes)?,
+            destination_start..destination_start.checked_add(row_bytes)?,
+        ))
+    }
+}
+
 fn composite_glyph(
     destination: &mut [u8],
-    destination_width: u32,
-    destination_height: u32,
-    left: i32,
-    top: i32,
+    placement: GlyphPlacement,
     resource: &PresentedGlyphRaster,
     tint_table: &[[u8; 4]; 256],
 ) -> Option<()> {
-    let source_width = usize::try_from(resource.image.width).ok()?;
-    let source_height = usize::try_from(resource.image.height).ok()?;
-    let destination_width = usize::try_from(destination_width).ok()?;
-    let destination_height = usize::try_from(destination_height).ok()?;
-    let left = usize::try_from(left).ok()?;
-    let top = usize::try_from(top).ok()?;
-    if left.checked_add(source_width)? > destination_width
-        || top.checked_add(source_height)? > destination_height
-    {
-        return None;
-    }
-    for source_y in 0..source_height {
-        let row_bytes = source_width.checked_mul(4)?;
-        let source_start = source_y.checked_mul(row_bytes)?;
-        let source_end = source_start.checked_add(row_bytes)?;
-        let destination_start = top
-            .checked_add(source_y)?
-            .checked_mul(destination_width)?
-            .checked_add(left)?
-            .checked_mul(4)?;
-        let destination_end = destination_start.checked_add(row_bytes)?;
-        let source_row = resource.image.bgra.get(source_start..source_end)?;
-        let destination_row = destination.get_mut(destination_start..destination_end)?;
+    for source_y in 0..placement.source_height {
+        let (source, target) = placement.row(source_y)?;
+        let source_row = resource.image.bgra.get(source)?;
+        let destination_row = destination.get_mut(target)?;
         for (source, destination) in source_row
             .chunks_exact(4)
             .zip(destination_row.chunks_exact_mut(4))

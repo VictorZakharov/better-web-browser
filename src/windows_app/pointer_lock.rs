@@ -18,6 +18,13 @@ pub(super) struct PointerLockOwner {
     anchor_screen: Point,
 }
 
+struct PointerCapture {
+    cursor_before: Point,
+    anchor_client: Point,
+    anchor_screen: Point,
+    clip: Rect,
+}
+
 #[derive(Default)]
 pub(super) struct PointerLockState {
     pub(super) owner: Option<PointerLockOwner>,
@@ -131,6 +138,32 @@ impl BrowserState {
             self.pointer_lock.owner = Some(PointerLockOwner { target, ..owner });
             return true;
         }
+        if !self.may_acquire_pointer_lock(tab_id, document) {
+            return false;
+        }
+        let Some(capture) = self.measure_pointer_capture() else {
+            return false;
+        };
+        if ClipCursor(&capture.clip) == 0 {
+            return false;
+        }
+        if SetCursorPos(capture.anchor_screen.x, capture.anchor_screen.y) == 0 {
+            ClipCursor(null());
+            return false;
+        }
+        self.pointer_lock.owner = Some(PointerLockOwner {
+            tab: tab_id,
+            document,
+            target,
+            cursor_before: capture.cursor_before,
+            anchor_client: capture.anchor_client,
+            anchor_screen: capture.anchor_screen,
+        });
+        SetCursor(null_mut());
+        true
+    }
+
+    unsafe fn may_acquire_pointer_lock(&mut self, tab_id: TabId, document: DocumentId) -> bool {
         let activated = self.tabs.get_mut(tab_id).is_some_and(|tab| {
             tab.transient_activation
                 .is_some_and(|(id, when)| id == document && when.elapsed() <= ACTIVATION_LIFETIME)
@@ -138,22 +171,24 @@ impl BrowserState {
         if !activated && self.pointer_lock.released_document != Some(document) {
             return false;
         }
-        if self.surface != Surface::Page
-            || self.window.is_null()
-            || IsWindowVisible(self.window) == 0
-            || GetForegroundWindow() != self.window
-        {
-            return false;
-        }
-        let mut before = Point { x: 0, y: 0 };
+        self.surface == Surface::Page
+            && !self.window.is_null()
+            && IsWindowVisible(self.window) != 0
+            && GetForegroundWindow() == self.window
+    }
+
+    /// Clip to content, not the whole screen. Recentring each real move
+    /// yields unbounded relative motion without stealing clicks in chrome.
+    unsafe fn measure_pointer_capture(&self) -> Option<PointerCapture> {
+        let mut cursor_before = Point { x: 0, y: 0 };
         let mut client: Rect = std::mem::zeroed();
-        if GetCursorPos(&mut before) == 0 || GetClientRect(self.window, &mut client) == 0 {
-            return false;
+        if GetCursorPos(&mut cursor_before) == 0 || GetClientRect(self.window, &mut client) == 0 {
+            return None;
         }
         let toolbar = self.toolbar_height();
         let bottom = (toolbar + self.viewport_height()).min(client.bottom);
         if bottom <= toolbar || client.right <= 0 {
-            return false;
+            return None;
         }
         let anchor_client = Point {
             x: client.right / 2,
@@ -169,33 +204,19 @@ impl BrowserState {
             || ClientToScreen(self.window, &mut lower) == 0
             || ClientToScreen(self.window, &mut anchor_screen) == 0
         {
-            return false;
+            return None;
         }
-        // Clip to content, not the whole screen. Recentring each real move
-        // yields unbounded relative motion without stealing clicks in chrome.
-        let clip = Rect {
-            left: upper.x,
-            top: upper.y,
-            right: lower.x + 1,
-            bottom: lower.y + 1,
-        };
-        if ClipCursor(&clip) == 0 {
-            return false;
-        }
-        if SetCursorPos(anchor_screen.x, anchor_screen.y) == 0 {
-            ClipCursor(null());
-            return false;
-        }
-        self.pointer_lock.owner = Some(PointerLockOwner {
-            tab: tab_id,
-            document,
-            target,
-            cursor_before: before,
+        Some(PointerCapture {
+            cursor_before,
             anchor_client,
             anchor_screen,
-        });
-        SetCursor(null_mut());
-        true
+            clip: Rect {
+                left: upper.x,
+                top: upper.y,
+                right: lower.x + 1,
+                bottom: lower.y + 1,
+            },
+        })
     }
 
     pub(super) unsafe fn exit_pointer_lock(&mut self) -> bool {

@@ -14,17 +14,7 @@ impl BrowserState {
         if request.validate().is_err() || request.client.id != 0 || request.client.opaque {
             return;
         }
-        let Some((session_id, owner)) = self.tabs.get_mut(tab_id).and_then(|tab| {
-            if !tab.navigation.owns_document(request.document) {
-                return None;
-            }
-            let session_id = tab.renderer_session.as_ref()?.snapshot().session_id;
-            let owner = tab
-                .renderer_fetches
-                .resolve_client(request.document, &tab.reader_url, request.client)
-                .ok()?;
-            Some((session_id, owner))
-        }) else {
+        let Some((session_id, owner)) = self.protocol_handler_owner(tab_id, &request) else {
             return;
         };
         if !owner.origin.is_potentially_trustworthy() {
@@ -45,22 +35,11 @@ impl BrowserState {
             }
             return;
         }
-        {
+        let known = {
             let registry = self.app.protocol_handlers.borrow();
-            if registry.is_approved(&handler) || registry.was_denied(&handler) {
-                return;
-            }
-        }
-        // Registration never silently becomes a default. Only a visible, active,
-        // directly activated top-level document can open this native prompt.
-        if self.benchmark.is_some()
-            || self.tabs.active_id() != tab_id
-            || !self.has_transient_activation(tab_id, request.document)
-            || unsafe { IsWindowVisible(self.window) } == 0
-            || unsafe { IsIconic(self.window) } != 0
-            || unsafe { GetForegroundWindow() } != self.window
-            || !self.consume_transient_activation(tab_id, request.document)
-        {
+            registry.is_approved(&handler) || registry.was_denied(&handler)
+        };
+        if known || !self.may_prompt_for_protocol(tab_id, request.document) {
             return;
         }
         let prompt = wide(&format!(
@@ -87,6 +66,47 @@ impl BrowserState {
         ) {
             return;
         }
+        self.record_protocol_choice(handler, approved);
+    }
+
+    fn protocol_handler_owner(
+        &mut self,
+        tab_id: tabs::TabId,
+        request: &ProtocolHandlerRequest,
+    ) -> Option<(u64, renderer_fetch::RendererFetchClient)> {
+        let tab = self.tabs.get_mut(tab_id)?;
+        if !tab.navigation.owns_document(request.document) {
+            return None;
+        }
+        let session_id = tab.renderer_session.as_ref()?.snapshot().session_id;
+        let owner = tab
+            .renderer_fetches
+            .resolve_client(request.document, &tab.reader_url, request.client)
+            .ok()?;
+        Some((session_id, owner))
+    }
+
+    /// Registration never silently becomes a default. Only a visible, active,
+    /// directly activated top-level document can open the native prompt.
+    fn may_prompt_for_protocol(
+        &mut self,
+        tab_id: tabs::TabId,
+        document: better_web_browser::renderer_protocol::DocumentId,
+    ) -> bool {
+        self.benchmark.is_none()
+            && self.has_transient_activation(tab_id, document)
+            && self.shows_tab_in_front(tab_id)
+            && self.consume_transient_activation(tab_id, document)
+    }
+
+    fn shows_tab_in_front(&self, tab_id: tabs::TabId) -> bool {
+        self.tabs.active_id() == tab_id
+            && unsafe { IsWindowVisible(self.window) } != 0
+            && unsafe { IsIconic(self.window) } == 0
+            && unsafe { GetForegroundWindow() } == self.window
+    }
+
+    fn record_protocol_choice(&mut self, handler: Handler, approved: bool) {
         let mut next = self.app.protocol_handlers.borrow().clone();
         if approved {
             if !next.approve(handler) {
@@ -109,11 +129,7 @@ impl BrowserState {
         origin: &better_web_browser::fetch::Origin,
         handler: &Handler,
     ) -> bool {
-        if self.tabs.active_id() != tab_id
-            || unsafe { IsWindowVisible(self.window) } == 0
-            || unsafe { IsIconic(self.window) } != 0
-            || unsafe { GetForegroundWindow() } != self.window
-        {
+        if !self.shows_tab_in_front(tab_id) {
             return false;
         }
         self.tabs.get_mut(tab_id).is_some_and(|tab| {

@@ -79,41 +79,10 @@ pub(in crate::windows_app) unsafe fn dispatch_browser_input(
     if message.hwnd != browser_window && parent != browser_window && !in_tab_search {
         return false;
     }
-    if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-        if message.wparam == VK_F11 {
-            state.toggle_browser_fullscreen();
-            return true;
-        }
-        if message.wparam == VK_ESCAPE && state.exit_pointer_lock() {
-            return true;
-        }
-        if message.wparam == VK_ESCAPE && state.exit_page_fullscreen() {
-            return true;
-        }
-        if is_diagnostics_shortcut(message.message, message.wparam) {
-            state.toggle_performance_panel();
-            return true;
-        }
-        let modifiers = KeyModifiers {
-            control: GetKeyState(VK_CONTROL) < 0,
-            shift: GetKeyState(VK_SHIFT) < 0,
-            alt: GetKeyState(VK_MENU) < 0,
-        };
-        if let Some(shortcut) = tabs::shortcut_for_key(message.wparam, modifiers) {
-            state.handle_shortcut(shortcut);
-            return true;
-        }
-        if message.message == WM_KEYDOWN
-            && GetDlgCtrlID(message.hwnd) == ID_ADDRESS as i32
-            && is_select_all_shortcut(message.wparam, modifiers)
-        {
-            // EM_SETSEL documents (0, -1) as selecting all text in a Win32 edit control.
-            SendMessageW(message.hwnd, EM_SETSEL, 0, -1);
-            return true;
-        }
-        if in_tab_search && state.handle_tab_search_key(message.wparam) {
-            return true;
-        }
+    if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && handle_browser_key(message, state, in_tab_search)
+    {
+        return true;
     }
     if matches!(
         message.message,
@@ -136,6 +105,38 @@ pub(in crate::windows_app) unsafe fn dispatch_browser_input(
         return true;
     }
     false
+}
+
+unsafe fn handle_browser_key(message: &Msg, state: &mut BrowserState, in_tab_search: bool) -> bool {
+    if message.wparam == VK_F11 {
+        state.toggle_browser_fullscreen();
+        return true;
+    }
+    if message.wparam == VK_ESCAPE && (state.exit_pointer_lock() || state.exit_page_fullscreen()) {
+        return true;
+    }
+    if is_diagnostics_shortcut(message.message, message.wparam) {
+        state.toggle_performance_panel();
+        return true;
+    }
+    let modifiers = KeyModifiers {
+        control: GetKeyState(VK_CONTROL) < 0,
+        shift: GetKeyState(VK_SHIFT) < 0,
+        alt: GetKeyState(VK_MENU) < 0,
+    };
+    if let Some(shortcut) = tabs::shortcut_for_key(message.wparam, modifiers) {
+        state.handle_shortcut(shortcut);
+        return true;
+    }
+    if message.message == WM_KEYDOWN
+        && GetDlgCtrlID(message.hwnd) == ID_ADDRESS as i32
+        && is_select_all_shortcut(message.wparam, modifiers)
+    {
+        // EM_SETSEL documents (0, -1) as selecting all text in a Win32 edit control.
+        SendMessageW(message.hwnd, EM_SETSEL, 0, -1);
+        return true;
+    }
+    in_tab_search && state.handle_tab_search_key(message.wparam)
 }
 
 pub(in crate::windows_app) unsafe extern "system" fn chrome_control_proc(

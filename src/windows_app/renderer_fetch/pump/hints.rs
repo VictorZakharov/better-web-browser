@@ -1,5 +1,6 @@
 //! DNS hints and link prefetches are browser-owned, bounded background work.
 use super::*;
+use better_web_browser::renderer_protocol::FetchRequestHead;
 
 pub(super) fn resolve_network_hint(
     request: RendererFetchRequest,
@@ -10,58 +11,7 @@ pub(super) fn resolve_network_hint(
     registry: &RendererFetchRegistry,
 ) -> Step<Job> {
     let id = request.head.request_id;
-    let result = (|| {
-        request
-            .validate()
-            .map_err(|error| FetchError::new(FetchErrorKind::InvalidRequest, error.to_string()))?;
-        validate_document_identity(document, request.head.document)?;
-        if request.head.method != "GET"
-            || !request.head.headers.is_empty()
-            || !request.body.is_empty()
-            || request.head.resulting_client.id != 0
-            || request.head.script_source.is_some()
-            || request.head.cache != FetchCache::Default
-            || request.head.redirect != FetchRedirect::Follow
-            || request.head.referrer != FetchReferrer::Client
-            || request.head.keepalive
-        {
-            return Err(invalid("invalid network hint intent"));
-        }
-        match request.head.destination {
-            ResourceDestination::Fetch => {
-                if request.head.mode != FetchMode::NoCors
-                    || request.head.credentials != FetchCredentials::Omit
-                    || request.head.referrer_policy
-                        != FetchReferrerPolicy::StrictOriginWhenCrossOrigin
-                {
-                    return Err(invalid("invalid DNS hint settings"));
-                }
-                let should_resolve = registry
-                    .clients
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .admit_network_hint(document, request.head.client, &request.head.url)?;
-                if should_resolve {
-                    client.warm_origin_dns(&request.head.url, &signal)?;
-                }
-            }
-            // Document is a wire-level hint kind, not its actual Fetch destination.
-            ResourceDestination::Document => {
-                let owner = registry
-                    .clients
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .admit_prefetch(document, &request.head)?;
-                if let Some(owner) = owner {
-                    let fetch = prefetch_request(&request.head, &owner, signal)?;
-                    // Nothing, not even response headers, crosses into the renderer.
-                    client.fetch_stream(fetch)?.into_buffered()?;
-                }
-            }
-            _ => return Err(invalid("unsupported network hint destination")),
-        }
-        Ok(())
-    })();
+    let result = follow_hint(&request, signal, client, document, registry);
     let response = FetchResponseHead {
         request_id: id,
         result: match result {
@@ -79,8 +29,86 @@ pub(super) fn resolve_network_hint(
     Step::Done(0)
 }
 
+fn follow_hint(
+    request: &RendererFetchRequest,
+    signal: FetchSignal,
+    client: &winhttp::HttpClient,
+    document: DocumentId,
+    registry: &RendererFetchRegistry,
+) -> Result<(), FetchError> {
+    request
+        .validate()
+        .map_err(|error| FetchError::new(FetchErrorKind::InvalidRequest, error.to_string()))?;
+    validate_document_identity(document, request.head.document)?;
+    let head = &request.head;
+    if head.method != "GET" || !request.body.is_empty() || !has_hint_settings(head) {
+        return Err(invalid("invalid network hint intent"));
+    }
+    match head.destination {
+        ResourceDestination::Fetch => warm_dns(head, &signal, client, document, registry),
+        // Document is a wire-level hint kind, not its actual Fetch destination.
+        ResourceDestination::Document => prefetch(head, signal, client, document, registry),
+        _ => Err(invalid("unsupported network hint destination")),
+    }
+}
+
+/// A hint has nothing that a page could use to shape the request.
+fn has_hint_settings(head: &FetchRequestHead) -> bool {
+    head.headers.is_empty()
+        && head.resulting_client.id == 0
+        && head.script_source.is_none()
+        && head.cache == FetchCache::Default
+        && head.redirect == FetchRedirect::Follow
+        && head.referrer == FetchReferrer::Client
+        && !head.keepalive
+}
+
+fn warm_dns(
+    head: &FetchRequestHead,
+    signal: &FetchSignal,
+    client: &winhttp::HttpClient,
+    document: DocumentId,
+    registry: &RendererFetchRegistry,
+) -> Result<(), FetchError> {
+    if head.mode != FetchMode::NoCors
+        || head.credentials != FetchCredentials::Omit
+        || head.referrer_policy != FetchReferrerPolicy::StrictOriginWhenCrossOrigin
+    {
+        return Err(invalid("invalid DNS hint settings"));
+    }
+    let should_resolve = registry
+        .clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .admit_network_hint(document, head.client, &head.url)?;
+    if should_resolve {
+        client.warm_origin_dns(&head.url, signal)?;
+    }
+    Ok(())
+}
+
+fn prefetch(
+    head: &FetchRequestHead,
+    signal: FetchSignal,
+    client: &winhttp::HttpClient,
+    document: DocumentId,
+    registry: &RendererFetchRegistry,
+) -> Result<(), FetchError> {
+    let owner = registry
+        .clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .admit_prefetch(document, head)?;
+    if let Some(owner) = owner {
+        let fetch = prefetch_request(head, &owner, signal)?;
+        // Nothing, not even response headers, crosses into the renderer.
+        client.fetch_stream(fetch)?.into_buffered()?;
+    }
+    Ok(())
+}
+
 fn prefetch_request(
-    head: &better_web_browser::renderer_protocol::FetchRequestHead,
+    head: &FetchRequestHead,
     owner: &RendererFetchClient,
     signal: FetchSignal,
 ) -> Result<FetchRequest, FetchError> {

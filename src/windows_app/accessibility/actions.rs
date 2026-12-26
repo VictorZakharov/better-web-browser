@@ -168,17 +168,7 @@ impl BrowserState {
             }
             return true;
         }
-        let control = match request.target_node {
-            BACK_ID => Some((self.controls.back, ID_BACK)),
-            FORWARD_ID => Some((self.controls.forward, ID_FORWARD)),
-            RELOAD_ID => Some((self.controls.reload, ID_RELOAD)),
-            GO_ID => Some((self.controls.go, ID_GO)),
-            READER_ID => Some((self.controls.reader, ID_READER)),
-            TASK_MANAGER_ID => Some((self.controls.task_manager, ID_TASK_MANAGER)),
-            OPTIONS_ID => Some((self.controls.options, ID_OPTIONS)),
-            _ => None,
-        };
-        if let Some((window, command)) = control {
+        if let Some((window, command)) = self.chrome_button(request.target_node) {
             match request.action {
                 Action::Focus => {
                     SetFocus(window);
@@ -192,20 +182,7 @@ impl BrowserState {
         }
         match request.target_node {
             ADDRESS_ID => {
-                match request.action {
-                    Action::Focus => {
-                        SetFocus(self.controls.address);
-                    }
-                    Action::SetValue => {
-                        if let Some(ActionData::Value(value)) = request.data.as_ref()
-                            && value.len() <= MAX_URL_BYTES
-                        {
-                            self.omnibox_text = value.to_string();
-                            set_window_text(self.controls.address, value);
-                        }
-                    }
-                    _ => {}
-                }
+                self.act_on_address(request);
                 true
             }
             NEW_TAB_ID => {
@@ -222,6 +199,36 @@ impl BrowserState {
             }
             WINDOW_ID | TAB_LIST_ID | TOOLBAR_ID | STATUS_ID => true,
             NodeId(_) => false,
+        }
+    }
+
+    fn chrome_button(&self, node: NodeId) -> Option<(Hwnd, usize)> {
+        match node {
+            BACK_ID => Some((self.controls.back, ID_BACK)),
+            FORWARD_ID => Some((self.controls.forward, ID_FORWARD)),
+            RELOAD_ID => Some((self.controls.reload, ID_RELOAD)),
+            GO_ID => Some((self.controls.go, ID_GO)),
+            READER_ID => Some((self.controls.reader, ID_READER)),
+            TASK_MANAGER_ID => Some((self.controls.task_manager, ID_TASK_MANAGER)),
+            OPTIONS_ID => Some((self.controls.options, ID_OPTIONS)),
+            _ => None,
+        }
+    }
+
+    unsafe fn act_on_address(&mut self, request: &ActionRequest) {
+        match request.action {
+            Action::Focus => {
+                SetFocus(self.controls.address);
+            }
+            Action::SetValue => {
+                if let Some(ActionData::Value(value)) = request.data.as_ref()
+                    && value.len() <= MAX_URL_BYTES
+                {
+                    self.omnibox_text = value.to_string();
+                    set_window_text(self.controls.address, value);
+                }
+            }
+            _ => {}
         }
     }
 }
