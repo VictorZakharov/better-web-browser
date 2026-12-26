@@ -265,7 +265,8 @@ impl FetchRequest {
         self
     }
 
-    pub(crate) fn validate(&mut self) -> Result<(), FetchError> {
+    /// Checks and normalizes the method, and returns its upper-case form.
+    fn validate_method(&mut self) -> Result<String, FetchError> {
         if self.method.is_empty() || !self.method.bytes().all(is_method_byte) {
             return Err(FetchError::new(
                 FetchErrorKind::InvalidRequest,
@@ -285,6 +286,34 @@ impl FetchRequest {
                 format!("forbidden HTTP method: {}", self.method),
             ));
         }
+        Ok(normalized_method)
+    }
+
+    fn validate_script_mode(&self, method: &str) -> Result<(), FetchError> {
+        if self.mode == RequestMode::Navigate {
+            return Err(FetchError::new(
+                FetchErrorKind::InvalidRequest,
+                "script-initiated requests cannot use navigate mode",
+            ));
+        }
+        self.headers.validate_script_request()?;
+        if self.mode == RequestMode::NoCors && !matches!(method, "GET" | "HEAD" | "POST") {
+            return Err(FetchError::new(
+                FetchErrorKind::InvalidRequest,
+                "no-cors requests require a CORS-safelisted method",
+            ));
+        }
+        if self.cache == RequestCache::OnlyIfCached && self.mode != RequestMode::SameOrigin {
+            return Err(FetchError::new(
+                FetchErrorKind::InvalidRequest,
+                "only-if-cached requires same-origin mode",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate(&mut self) -> Result<(), FetchError> {
+        let normalized_method = self.validate_method()?;
         if matches!(normalized_method.as_str(), "GET" | "HEAD") && self.body.is_some() {
             return Err(FetchError::new(
                 FetchErrorKind::InvalidRequest,
@@ -308,27 +337,7 @@ impl FetchRequest {
             self.context,
             RequestContext::Script | RequestContext::WorkerScript
         ) {
-            if self.mode == RequestMode::Navigate {
-                return Err(FetchError::new(
-                    FetchErrorKind::InvalidRequest,
-                    "script-initiated requests cannot use navigate mode",
-                ));
-            }
-            self.headers.validate_script_request()?;
-            if self.mode == RequestMode::NoCors
-                && !matches!(normalized_method.as_str(), "GET" | "HEAD" | "POST")
-            {
-                return Err(FetchError::new(
-                    FetchErrorKind::InvalidRequest,
-                    "no-cors requests require a CORS-safelisted method",
-                ));
-            }
-            if self.cache == RequestCache::OnlyIfCached && self.mode != RequestMode::SameOrigin {
-                return Err(FetchError::new(
-                    FetchErrorKind::InvalidRequest,
-                    "only-if-cached requires same-origin mode",
-                ));
-            }
+            self.validate_script_mode(&normalized_method)?;
         }
         Ok(())
     }

@@ -16,6 +16,17 @@ struct IndexEntry {
     value: String,
 }
 
+/// The index that a request names, and its key range.
+fn request_target(operation: &DbOperation) -> (&str, Option<&KeyRange>) {
+    match operation {
+        DbOperation::IndexGet { index, range, .. } => (index, Some(range)),
+        DbOperation::IndexGetAll { index, range, .. }
+        | DbOperation::IndexCount { index, range, .. }
+        | DbOperation::IndexScan { index, range, .. } => (index, range.as_ref()),
+        _ => unreachable!(),
+    }
+}
+
 impl IndexDefinition {
     pub(super) fn validate(&self) -> Result<(), DbError> {
         if self.name.len() > MAX_NAME_BYTES {
@@ -140,13 +151,7 @@ impl ObjectStore {
     }
 
     pub(super) fn apply_index(&self, operation: &DbOperation) -> Result<DbResult, DbError> {
-        let (name, range) = match operation {
-            DbOperation::IndexGet { index, range, .. } => (index, Some(range)),
-            DbOperation::IndexGetAll { index, range, .. }
-            | DbOperation::IndexCount { index, range, .. }
-            | DbOperation::IndexScan { index, range, .. } => (index, range.as_ref()),
-            _ => unreachable!(),
-        };
+        let (name, range) = request_target(operation);
         if let Some(range) = range {
             range.validate()?;
         }
@@ -158,30 +163,13 @@ impl ObjectStore {
         };
         match operation {
             DbOperation::IndexGet { keys_only, .. } => {
-                let first = matches().next();
-                if *keys_only {
-                    Ok(DbResult::Keys(
-                        first
-                            .map(|entry| vec![entry.primary.clone()])
-                            .unwrap_or_default(),
-                    ))
-                } else {
-                    Ok(DbResult::Value(first.map(|entry| entry.value.clone())))
-                }
+                Ok(first_result(matches().next(), *keys_only))
             }
             DbOperation::IndexGetAll {
                 limit, keys_only, ..
             } => {
                 let values = matches().take(limit.map_or(usize::MAX, |count| count as usize));
-                if *keys_only {
-                    Ok(DbResult::Keys(
-                        values.map(|entry| entry.primary.clone()).collect(),
-                    ))
-                } else {
-                    Ok(DbResult::Values(
-                        values.map(|entry| entry.value.clone()).collect(),
-                    ))
-                }
+                Ok(page_result(values, *keys_only))
             }
             DbOperation::IndexCount { .. } => Ok(DbResult::Count(matches().count() as u64)),
             DbOperation::IndexScan {
@@ -205,6 +193,26 @@ impl ObjectStore {
             .read(&entries, range),
             _ => unreachable!(),
         }
+    }
+}
+
+fn first_result(first: Option<&IndexEntry>, keys_only: bool) -> DbResult {
+    if keys_only {
+        DbResult::Keys(
+            first
+                .map(|entry| vec![entry.primary.clone()])
+                .unwrap_or_default(),
+        )
+    } else {
+        DbResult::Value(first.map(|entry| entry.value.clone()))
+    }
+}
+
+fn page_result<'a>(entries: impl Iterator<Item = &'a IndexEntry>, keys_only: bool) -> DbResult {
+    if keys_only {
+        DbResult::Keys(entries.map(|entry| entry.primary.clone()).collect())
+    } else {
+        DbResult::Values(entries.map(|entry| entry.value.clone()).collect())
     }
 }
 
