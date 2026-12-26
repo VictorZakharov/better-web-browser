@@ -117,29 +117,8 @@ impl FontCatalog {
         if let Some(cached) = self.selections.get(&key) {
             return Some(cached.clone());
         }
-        let mut families = Vec::with_capacity(4);
-        if super::presentation::prefers_emoji(cluster) {
-            families.push(QueryFamily::Generic(GenericFamily::Emoji));
-        }
-        use crate::engine::css::font_family::{self, Family};
-        let requested = font_family::parse(family).unwrap_or_default();
-        for family in &requested {
-            match family {
-                Family::Generic(name) => {
-                    if let Some(generic) = GenericFamily::parse(name) {
-                        families.push(QueryFamily::Generic(generic));
-                    }
-                }
-                Family::Named(name) => families.push(QueryFamily::Named(name)),
-            }
-        }
-        families.push(QueryFamily::Generic(GenericFamily::SansSerif));
-        // Common-script characters do not have a representative script fallback
-        // in Fontique. Try the platform symbol face only after authored families.
-        families.push(QueryFamily::Named("Segoe UI Symbol"));
-        families.push(QueryFamily::Generic(GenericFamily::Math));
-        families.push(QueryFamily::Generic(GenericFamily::Emoji));
-
+        let requested = crate::engine::css::font_family::parse(family).unwrap_or_default();
+        let families = query_families(&requested, cluster);
         let attributes = Attributes::new(
             FontWidth::NORMAL,
             if spec.italic {
@@ -226,6 +205,35 @@ fn coverage_ignorable(ch: char) -> bool {
             | '\u{202a}'..='\u{202e}'
             | '\u{2066}'..='\u{2069}'
     )
+}
+
+/// The families to search for `cluster`, in order: those the author asked for, then fallbacks.
+fn query_families<'a>(
+    requested: &'a [crate::engine::css::font_family::Family],
+    cluster: &str,
+) -> Vec<QueryFamily<'a>> {
+    use crate::engine::css::font_family::Family;
+    let mut families = Vec::with_capacity(4);
+    if super::presentation::prefers_emoji(cluster) {
+        families.push(QueryFamily::Generic(GenericFamily::Emoji));
+    }
+    for family in requested {
+        match family {
+            Family::Generic(name) => {
+                if let Some(generic) = GenericFamily::parse(name) {
+                    families.push(QueryFamily::Generic(generic));
+                }
+            }
+            Family::Named(name) => families.push(QueryFamily::Named(name)),
+        }
+    }
+    families.push(QueryFamily::Generic(GenericFamily::SansSerif));
+    // Common-script characters do not have a representative script fallback
+    // in Fontique. Try the platform symbol face only after authored families.
+    families.push(QueryFamily::Named("Segoe UI Symbol"));
+    families.push(QueryFamily::Generic(GenericFamily::Math));
+    families.push(QueryFamily::Generic(GenericFamily::Emoji));
+    families
 }
 
 #[cfg(test)]

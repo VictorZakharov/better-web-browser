@@ -21,6 +21,16 @@ struct Descriptors {
     embedded: bool,
 }
 
+impl Descriptors {
+    fn sources(&self, value: &str) -> Option<Vec<sources::FontSource>> {
+        if self.embedded {
+            sources::parse_with_limit(value, crate::limits::MAX_CSS_SOURCE_BYTES)
+        } else {
+            sources::parse(value)
+        }
+    }
+}
+
 impl<'i> DeclarationParser<'i> for Descriptors {
     type Declaration = Descriptor;
     type Error = ();
@@ -40,21 +50,8 @@ impl<'i> DeclarationParser<'i> for Descriptors {
         }
         let value = input.slice_from(start);
         let parsed = match name.to_ascii_lowercase().as_str() {
-            "font-family" => font_family::parse(value).and_then(|mut list| {
-                if list.len() != 1 {
-                    return None;
-                }
-                match list.remove(0) {
-                    Family::Named(name) => Some(Descriptor::Family(name)),
-                    _ => None,
-                }
-            }),
-            "src" => if self.embedded {
-                sources::parse_with_limit(value, crate::limits::MAX_CSS_SOURCE_BYTES)
-            } else {
-                sources::parse(value)
-            }
-            .map(Descriptor::Sources),
+            "font-family" => family(value).map(Descriptor::Family),
+            "src" => self.sources(value).map(Descriptor::Sources),
             "font-weight" => weight(value).map(|(a, b)| Descriptor::Weight(a, b)),
             "font-style" => style(value).map(Descriptor::Italic),
             "unicode-range" => UnicodeRanges::parse(value).map(Descriptor::Ranges),
@@ -120,17 +117,8 @@ fn parse_mode(body: &str, base: &str, embedded: bool) -> Option<WebFontFace> {
     let mut urls = sources?
         .into_iter()
         .filter_map(|source| match source {
-            sources::FontSource::Url(url) => {
-                if embedded {
-                    // Data URL processing and the bounded native font decoder perform
-                    // validation later; this stage only resolves source ownership.
-                    url.get(..5)
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-                        .then_some(url)
-                } else {
-                    resolve_url(base, &url)
-                }
-            }
+            sources::FontSource::Url(url) if embedded => is_data_url(&url).then_some(url),
+            sources::FontSource::Url(url) => resolve_url(base, &url),
             // Local aliases are not loaded until installed-font alias ownership exists.
             sources::FontSource::Local(_) => None,
         })
@@ -152,6 +140,24 @@ fn parse_mode(body: &str, base: &str, embedded: bool) -> Option<WebFontFace> {
     })
 }
 
+/// Data URL processing and the bounded native font decoder perform
+/// validation later; this stage only resolves source ownership.
+fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+}
+
+fn family(value: &str) -> Option<String> {
+    let mut list = font_family::parse(value)?;
+    if list.len() != 1 {
+        return None;
+    }
+    match list.remove(0) {
+        Family::Named(name) => Some(name),
+        _ => None,
+    }
+}
+
 pub(super) fn weight(value: &str) -> Option<(f32, f32)> {
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
@@ -170,10 +176,10 @@ pub(super) fn weight(value: &str) -> Option<(f32, f32)> {
         parser.expect_number().ok()?
     };
     parser.expect_exhausted().ok()?;
-    if !first.is_finite()
-        || !second.is_finite()
-        || !(1.0..=1000.0).contains(&first)
-        || !(1.0..=1000.0).contains(&second)
+    // The range excludes NaN and the infinities.
+    if ![first, second]
+        .iter()
+        .all(|value| (1.0..=1000.0).contains(value))
     {
         return None;
     }

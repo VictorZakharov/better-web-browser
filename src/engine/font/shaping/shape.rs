@@ -193,6 +193,7 @@ impl TextShaper {
             .instance(Some(&instance))
             .point_size(Some(spec.size))
             .build();
+        let features = shaping_features(&run, spec);
         let mut buffer = self.buffer.take().unwrap_or_default();
         buffer.push_str(run_text);
         buffer.set_direction(if run.rtl {
@@ -209,33 +210,6 @@ impl TextShaper {
         if let Some(language) = run.options.language {
             buffer.set_language(language);
         }
-        // CSS Text 3 disables optional ligatures for non-zero letter spacing;
-        // required shaping ligatures (rlig) must remain enabled for joined scripts.
-        let mut features = Vec::with_capacity(3);
-        for (tag, value) in run.font.features.settings() {
-            features.push(harfrust::Feature::new(harfrust::Tag::new(tag), *value, ..));
-        }
-        for (tag, value) in spec.variants.settings() {
-            features.push(harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..));
-        }
-        if spec.letter_spacing != 0.0 {
-            features.push(harfrust::Feature::new(harfrust::Tag::new(b"liga"), 0, ..));
-            features.push(harfrust::Feature::new(harfrust::Tag::new(b"clig"), 0, ..));
-            features.push(harfrust::Feature::new(harfrust::Tag::new(b"dlig"), 0, ..));
-            features.push(harfrust::Feature::new(harfrust::Tag::new(b"hlig"), 0, ..));
-        }
-        // The property's resolved policy overrides face defaults in both
-        // directions, not only when disabling kerning. Low-level CSS is last.
-        features.push(harfrust::Feature::new(
-            harfrust::Tag::new(b"kern"),
-            u32::from(run.options.kerning),
-            ..,
-        ));
-        // Low-level settings win even over letter-spacing's default disables.
-        // https://drafts.csswg.org/css-fonts-4/#feature-precedence
-        for (tag, value) in spec.features.settings() {
-            features.push(harfrust::Feature::new(harfrust::Tag::new(tag), *value, ..));
-        }
         let plan = self.plans.get(face, &shaper, &instance, &buffer, &features);
         let glyph_buffer = shaper.shape_with_plan(plan, buffer, &features);
         let scale = spec.size.clamp(1.0, 768.0) / shaper.units_per_em().max(1) as f32;
@@ -244,10 +218,7 @@ impl TextShaper {
         let positions = glyph_buffer.glyph_positions();
         let mut cursor = output.width;
         let mut cluster_left = cursor;
-        let mut boundaries: Vec<_> = infos.iter().map(|info| info.cluster as usize).collect();
-        boundaries.push(run_text.len());
-        boundaries.sort_unstable();
-        boundaries.dedup();
+        let boundaries = cluster_boundaries(infos, run_text.len());
         let band = super::geometry::font_band(&run.font, spec.size, line_height);
         // Accumulate advance boxes, never glyph ink/raster bounds. HarfRust cluster
         // offsets are UTF-8 bytes; the DOM exposes UTF-16 boundary points.
@@ -266,15 +237,12 @@ impl TextShaper {
                 .get(index + 1)
                 .is_none_or(|next| next.cluster != info.cluster)
             {
+                let cluster = info.cluster as usize;
                 cursor += spec.letter_spacing;
-                if run_text
-                    .get(info.cluster as usize..)
-                    .and_then(|tail| tail.chars().next())
-                    .is_some_and(char::is_whitespace)
-                {
+                if starts_with_space(run_text, cluster) {
                     cursor += spec.word_spacing;
                 }
-                let index = boundaries.binary_search(&(info.cluster as usize)).unwrap();
+                let index = boundaries.binary_search(&cluster).unwrap();
                 output.pending_clusters.push(TextCluster {
                     start: utf16_offsets[run.range.start + boundaries[index]],
                     end: utf16_offsets[run.range.start + boundaries[index + 1]],
@@ -299,6 +267,47 @@ impl TextShaper {
         );
         self.buffer = Some(glyph_buffer.clear());
     }
+}
+
+fn shaping_features(run: &FontRun, spec: &FontSpec) -> Vec<harfrust::Feature> {
+    let feature =
+        |tag: &[u8; 4], value: u32| harfrust::Feature::new(harfrust::Tag::new(tag), value, ..);
+    let mut features = Vec::with_capacity(3);
+    for (tag, value) in run.font.features.settings() {
+        features.push(feature(tag, *value));
+    }
+    for (tag, value) in spec.variants.settings() {
+        features.push(feature(&tag, value));
+    }
+    // CSS Text 3 disables optional ligatures for non-zero letter spacing;
+    // required shaping ligatures (rlig) must remain enabled for joined scripts.
+    if spec.letter_spacing != 0.0 {
+        features.extend([b"liga", b"clig", b"dlig", b"hlig"].map(|tag| feature(tag, 0)));
+    }
+    // The property's resolved policy overrides face defaults in both
+    // directions, not only when disabling kerning. Low-level CSS is last.
+    features.push(feature(b"kern", u32::from(run.options.kerning)));
+    // Low-level settings win even over letter-spacing's default disables.
+    // https://drafts.csswg.org/css-fonts-4/#feature-precedence
+    for (tag, value) in spec.features.settings() {
+        features.push(feature(tag, *value));
+    }
+    features
+}
+
+/// The byte offsets where the clusters of a run start, and the end of the run.
+fn cluster_boundaries(infos: &[harfrust::GlyphInfo], end: usize) -> Vec<usize> {
+    let mut boundaries: Vec<_> = infos.iter().map(|info| info.cluster as usize).collect();
+    boundaries.push(end);
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    boundaries
+}
+
+fn starts_with_space(text: &str, offset: usize) -> bool {
+    text.get(offset..)
+        .and_then(|tail| tail.chars().next())
+        .is_some_and(char::is_whitespace)
 }
 
 struct FontRun {
