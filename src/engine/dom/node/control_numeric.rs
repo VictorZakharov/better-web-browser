@@ -7,6 +7,7 @@
 //! https://html.spec.whatwg.org/multipage/input.html#attr-input-step
 
 use super::control_values::parse_float_value;
+use std::cmp::Ordering;
 
 use super::control_decimal::{Decimal, decimal_to_f64};
 pub(crate) use super::control_decimal::{decimal_to_string, parse_decimal};
@@ -98,17 +99,7 @@ pub(crate) fn step_by(
     let minimum = min_attr.as_deref().and_then(parse_decimal);
     let maximum = max_attr.as_deref().and_then(parse_decimal);
     if let (Some(minimum), Some(maximum)) = (minimum, maximum)
-        && compare(minimum, maximum) == std::cmp::Ordering::Greater
-    {
-        return StepOutcome::NoChange;
-    }
-    // No aligned value inside a closed [min, max] window: silent no-op.
-    if let (Some(minimum), Some(maximum)) = (minimum, maximum)
-        && let (Some(first), Some(last)) = (
-            ceil_multiple(minimum, base, step),
-            floor_multiple(maximum, base, step),
-        )
-        && compare(first, last) == std::cmp::Ordering::Greater
+        && !has_aligned_value(minimum, maximum, base, step)
     {
         return StepOutcome::NoChange;
     }
@@ -116,39 +107,61 @@ pub(crate) fn step_by(
         mantissa: 0,
         exp: 0,
     });
-    let mut stepped = if is_aligned(before, base, step).unwrap_or(false) {
-        let delta = Decimal {
-            mantissa: step.mantissa.checked_mul(n as i128).unwrap_or(0),
-            exp: step.exp,
-        };
-        let delta = if up { delta } else { -delta };
-        before
-            .add_scaled(delta.mantissa, delta.exp)
-            .unwrap_or(before)
-    } else if up {
-        ceil_multiple_decimal(before, base, step).unwrap_or(before)
-    } else {
-        floor_multiple_decimal(before, base, step).unwrap_or(before)
-    };
+    let mut stepped = step_once(before, base, step, n, up);
     if let Some(minimum) = minimum
-        && compare(stepped, minimum) == std::cmp::Ordering::Less
+        && compare(stepped, minimum) == Ordering::Less
     {
         stepped = ceil_multiple_decimal(minimum, base, step).unwrap_or(minimum);
     }
     if let Some(maximum) = maximum
-        && compare(stepped, maximum) == std::cmp::Ordering::Greater
+        && compare(stepped, maximum) == Ordering::Greater
     {
         stepped = floor_multiple_decimal(maximum, base, step).unwrap_or(maximum);
     }
-    if (!up && compare(stepped, before) == std::cmp::Ordering::Greater)
-        || (up && compare(stepped, before) == std::cmp::Ordering::Less)
-    {
+    let wrong_way = if up {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    };
+    if compare(stepped, before) == wrong_way {
         return StepOutcome::NoChange;
     }
     StepOutcome::Stepped(decimal_to_string(stepped))
 }
 
-fn compare(left: Decimal, right: Decimal) -> std::cmp::Ordering {
+/// False when the closed [min, max] window is reversed or holds no aligned value, where
+/// stepping is a silent no-op.
+fn has_aligned_value(minimum: Decimal, maximum: Decimal, base: Decimal, step: Decimal) -> bool {
+    if compare(minimum, maximum) == Ordering::Greater {
+        return false;
+    }
+    match (
+        ceil_multiple(minimum, base, step),
+        floor_multiple(maximum, base, step),
+    ) {
+        (Some(first), Some(last)) => compare(first, last) != Ordering::Greater,
+        _ => true,
+    }
+}
+
+/// `n` steps from an aligned value, or to the nearest aligned value in the step's direction.
+fn step_once(before: Decimal, base: Decimal, step: Decimal, n: i64, up: bool) -> Decimal {
+    let stepped = if is_aligned(before, base, step).unwrap_or(false) {
+        let delta = Decimal {
+            mantissa: step.mantissa.checked_mul(n as i128).unwrap_or(0),
+            exp: step.exp,
+        };
+        let delta = if up { delta } else { -delta };
+        before.add_scaled(delta.mantissa, delta.exp)
+    } else if up {
+        ceil_multiple_decimal(before, base, step)
+    } else {
+        floor_multiple_decimal(before, base, step)
+    };
+    stepped.unwrap_or(before)
+}
+
+fn compare(left: Decimal, right: Decimal) -> Ordering {
     match left.align(right) {
         Some((left, right)) => left.cmp(&right),
         None => {
