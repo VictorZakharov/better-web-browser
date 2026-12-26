@@ -165,28 +165,54 @@ impl TransformVideoDecoder {
         Ok(())
     }
 
-    fn pull(&self) -> Result<Pull, String> {
+    /// The sample that receives a frame, or `None` when the transform brings its own.
+    fn output_sample(&self) -> Result<Option<IMFSample>, String> {
         let info = unsafe { self.transform.GetOutputStreamInfo(0) }
             .map_err(|error| format!("read H.264 output stream info: {error}"))?;
         let provided = info.dwFlags
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
                 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32)
             != 0;
-        let sample = if provided {
-            None
-        } else {
-            let size = info.cbSize.max(
-                self.width
-                    .checked_mul(self.height)
-                    .and_then(|pixels| pixels.checked_mul(3))
-                    .map(|bytes| bytes / 2)
-                    .ok_or_else(|| "H.264 output dimensions overflowed".to_string())?,
-            );
-            if u64::from(size) > self.maximum_frame_bytes {
-                return Err("H.264 output frame exceeds worker limit".into());
-            }
-            Some(empty_sample(size)?)
-        };
+        if provided {
+            return Ok(None);
+        }
+        let size = info.cbSize.max(
+            self.width
+                .checked_mul(self.height)
+                .and_then(|pixels| pixels.checked_mul(3))
+                .map(|bytes| bytes / 2)
+                .ok_or_else(|| "H.264 output dimensions overflowed".to_string())?,
+        );
+        if u64::from(size) > self.maximum_frame_bytes {
+            return Err("H.264 output frame exceeds worker limit".into());
+        }
+        empty_sample(size).map(Some)
+    }
+
+    fn frame(&self, sample: &IMFSample) -> Result<DecodedVideoSample, String> {
+        let timestamp = unsafe { sample.GetSampleTime() }.unwrap_or(0);
+        let duration = unsafe { sample.GetSampleDuration() }.unwrap_or(0).max(0) as u64;
+        if timestamp.unsigned_abs() > MAX_MEDIA_DURATION_100NS
+            || duration > MAX_MEDIA_DURATION_100NS
+        {
+            return Err("H.264 output timestamp exceeds worker limits".into());
+        }
+        let format = unsafe { self.transform.GetOutputCurrentType(0) }
+            .map_err(|error| format!("read H.264 output layout: {error}"))?;
+        let stride = super::video_buffer::default_stride(&format, self.stride);
+        let (bytes, stride) = super::video_buffer::copy(sample, stride, self.maximum_frame_bytes)?;
+        Ok(DecodedVideoSample {
+            bytes,
+            stride,
+            width: self.width,
+            height: self.height,
+            timestamp_100ns: timestamp,
+            duration_100ns: duration,
+        })
+    }
+
+    fn pull(&self) -> Result<Pull, String> {
+        let sample = self.output_sample()?;
         let mut output = MFT_OUTPUT_DATA_BUFFER {
             dwStreamID: 0,
             pSample: ManuallyDrop::new(sample),
@@ -204,26 +230,7 @@ impl TransformVideoDecoder {
         match result {
             Ok(()) => {
                 let sample = sample.ok_or("H.264 transform returned no output sample")?;
-                let timestamp = unsafe { sample.GetSampleTime() }.unwrap_or(0);
-                let duration = unsafe { sample.GetSampleDuration() }.unwrap_or(0).max(0) as u64;
-                if timestamp.unsigned_abs() > MAX_MEDIA_DURATION_100NS
-                    || duration > MAX_MEDIA_DURATION_100NS
-                {
-                    return Err("H.264 output timestamp exceeds worker limits".into());
-                }
-                let format = unsafe { self.transform.GetOutputCurrentType(0) }
-                    .map_err(|error| format!("read H.264 output layout: {error}"))?;
-                let stride = super::video_buffer::default_stride(&format, self.stride);
-                let (bytes, stride) =
-                    super::video_buffer::copy(&sample, stride, self.maximum_frame_bytes)?;
-                Ok(Pull::Frame(DecodedVideoSample {
-                    bytes,
-                    stride,
-                    width: self.width,
-                    height: self.height,
-                    timestamp_100ns: timestamp,
-                    duration_100ns: duration,
-                }))
+                self.frame(&sample).map(Pull::Frame)
             }
             Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Pull::NeedInput),
             Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {

@@ -23,15 +23,8 @@ impl From<MediaDecodeReport> for AudioTrackReport {
     }
 }
 
-pub(super) fn inspect(
-    audio_bytes: &[u8],
-    limits: MediaLimits,
-) -> Result<(AudioTrackReport, stream::StreamSummary), String> {
-    let _apartment = ComApartment::initialize().map_err(|status| {
-        format!("initialize adaptive audio COM apartment: HRESULT {status:#x}")
-    })?;
-    let _foundation = MediaFoundation::start()
-        .map_err(|status| format!("start adaptive audio Media Foundation: HRESULT {status:#x}"))?;
+/// An AAC stream that decodes to PCM, with its sample rate and channel count.
+fn open_pcm_reader(audio_bytes: &[u8]) -> Result<(IMFSourceReader, u32, u32), String> {
     let audio_reader = source_reader(audio_bytes)?;
     select_stream(
         &audio_reader,
@@ -70,6 +63,19 @@ pub(super) fn inspect(
             .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
             .map_err(|error| format!("read adaptive audio channels: {error}"))?
     };
+    Ok((audio_reader, audio_sample_rate, audio_channels))
+}
+
+pub(super) fn inspect(
+    audio_bytes: &[u8],
+    limits: MediaLimits,
+) -> Result<(AudioTrackReport, stream::StreamSummary), String> {
+    let _apartment = ComApartment::initialize().map_err(|status| {
+        format!("initialize adaptive audio COM apartment: HRESULT {status:#x}")
+    })?;
+    let _foundation = MediaFoundation::start()
+        .map_err(|status| format!("start adaptive audio Media Foundation: HRESULT {status:#x}"))?;
+    let (audio_reader, audio_sample_rate, audio_channels) = open_pcm_reader(audio_bytes)?;
     let audio = read_stream(
         &audio_reader,
         MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,

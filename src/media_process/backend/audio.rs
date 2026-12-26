@@ -120,6 +120,66 @@ pub(in crate::media_process) struct MfAudioDecoder {
     _apartment: ComApartment,
 }
 
+/// Opens the audio stream of a source and checks that its container agrees with `codec`.
+fn native_reader(bytes: &[u8], codec: MediaCodecFamily) -> Result<IMFSourceReader, String> {
+    let reader = source_reader(bytes)?;
+    select_stream(
+        &reader,
+        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+        "playback audio",
+    )?;
+    let native_subtype = match codec {
+        MediaCodecFamily::AacLc | MediaCodecFamily::Aac => MFAudioFormat_AAC,
+        MediaCodecFamily::Mp3 => MFAudioFormat_MP3,
+        MediaCodecFamily::Flac => MFAudioFormat_FLAC,
+        MediaCodecFamily::Pcm => MFAudioFormat_PCM,
+        _ => return Err("playback audio codec is unsupported".into()),
+    };
+    verify_native_type(
+        &reader,
+        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+        MFMediaType_Audio,
+        native_subtype,
+        "playback audio",
+    )?;
+    Ok(reader)
+}
+
+/// Selects PCM output and returns its sample rate, channel count and sample size.
+fn configure_pcm(reader: &IMFSourceReader) -> Result<(u32, u32, u32), String> {
+    let audio_type = output_type(MFMediaType_Audio, MFAudioFormat_PCM)?;
+    unsafe {
+        reader
+            .SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                None,
+                &audio_type,
+            )
+            .map_err(|error| format!("configure playback PCM output: {error}"))?;
+    }
+    let current = unsafe {
+        reader
+            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
+            .map_err(|error| format!("read playback audio format: {error}"))?
+    };
+    let sample_rate = unsafe {
+        current
+            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+            .map_err(|error| format!("read playback audio sample rate: {error}"))?
+    };
+    let channels = unsafe {
+        current
+            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
+            .map_err(|error| format!("read playback audio channels: {error}"))?
+    };
+    let bits = unsafe {
+        current
+            .GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE)
+            .unwrap_or(PCM_BITS_PER_SAMPLE)
+    };
+    Ok((sample_rate, channels, bits))
+}
+
 impl MfAudioDecoder {
     fn open(
         bytes: &[u8],
@@ -135,56 +195,8 @@ impl MfAudioDecoder {
             .map_err(|status| format!("initialize audio COM apartment: HRESULT {status:#x}"))?;
         let foundation = MediaFoundation::start()
             .map_err(|status| format!("start audio Media Foundation: HRESULT {status:#x}"))?;
-        let reader = source_reader(bytes)?;
-        select_stream(
-            &reader,
-            MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-            "playback audio",
-        )?;
-        let native_subtype = match codec {
-            MediaCodecFamily::AacLc | MediaCodecFamily::Aac => MFAudioFormat_AAC,
-            MediaCodecFamily::Mp3 => MFAudioFormat_MP3,
-            MediaCodecFamily::Flac => MFAudioFormat_FLAC,
-            MediaCodecFamily::Pcm => MFAudioFormat_PCM,
-            _ => return Err("playback audio codec is unsupported".into()),
-        };
-        verify_native_type(
-            &reader,
-            MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-            MFMediaType_Audio,
-            native_subtype,
-            "playback audio",
-        )?;
-        let audio_type = output_type(MFMediaType_Audio, MFAudioFormat_PCM)?;
-        unsafe {
-            reader
-                .SetCurrentMediaType(
-                    MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-                    None,
-                    &audio_type,
-                )
-                .map_err(|error| format!("configure playback PCM output: {error}"))?;
-        }
-        let current = unsafe {
-            reader
-                .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
-                .map_err(|error| format!("read playback audio format: {error}"))?
-        };
-        let sample_rate = unsafe {
-            current
-                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                .map_err(|error| format!("read playback audio sample rate: {error}"))?
-        };
-        let channels = unsafe {
-            current
-                .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-                .map_err(|error| format!("read playback audio channels: {error}"))?
-        };
-        let bits = unsafe {
-            current
-                .GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE)
-                .unwrap_or(PCM_BITS_PER_SAMPLE)
-        };
+        let reader = native_reader(bytes, codec)?;
+        let (sample_rate, channels, bits) = configure_pcm(&reader)?;
         if sample_rate != expected_sample_rate
             || channels != u32::from(expected_channels)
             || bits != PCM_BITS_PER_SAMPLE

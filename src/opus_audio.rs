@@ -68,6 +68,20 @@ pub(super) struct OggStream {
     failed: bool,
 }
 
+fn native_decoder(admitted: &admission::Admitted) -> Result<opus::Decoder, String> {
+    let channels = match admitted.channels {
+        1 => opus::Channels::Mono,
+        2 => opus::Channels::Stereo,
+        _ => return Err("Ogg Opus channel mapping is unsupported".into()),
+    };
+    let mut decoder = opus::Decoder::new(SAMPLE_RATE, channels)
+        .map_err(|error| format!("create Ogg Opus decoder: {error}"))?;
+    decoder
+        .set_gain(i32::from(admitted.gain))
+        .map_err(|error| format!("apply Ogg Opus output gain: {error}"))?;
+    Ok(decoder)
+}
+
 impl OggStream {
     pub(crate) fn open(
         source: Arc<[u8]>,
@@ -85,16 +99,7 @@ impl OggStream {
         }
         let admitted = admission::validate(&source, limits, &mut budget)?;
         budget.step()?;
-        let channels = match admitted.channels {
-            1 => opus::Channels::Mono,
-            2 => opus::Channels::Stereo,
-            _ => return Err("Ogg Opus channel mapping is unsupported".into()),
-        };
-        let mut decoder = opus::Decoder::new(SAMPLE_RATE, channels)
-            .map_err(|error| format!("create Ogg Opus decoder: {error}"))?;
-        decoder
-            .set_gain(i32::from(admitted.gain))
-            .map_err(|error| format!("apply Ogg Opus output gain: {error}"))?;
+        let decoder = native_decoder(&admitted)?;
         let mut reader = PacketReader::new(Cursor::new(source));
         for _ in 0..2 {
             reader
@@ -143,6 +148,72 @@ impl OggStream {
         result
     }
 
+    /// The end of the packets, which must have produced exactly the admitted samples.
+    fn finish(&mut self) -> Result<(), String> {
+        if self.packet_index != self.durations.len()
+            || self.raw_position != self.raw_frames
+            || self.presented != self.frames
+        {
+            return Err("Ogg Opus decoded sample count is incomplete".into());
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    /// Decodes one packet into the scratch buffer and returns the position of its first frame.
+    fn decode_packet(&mut self, packet: &[u8], budget: &mut Budget<'_>) -> Result<u64, String> {
+        let expected = usize::from(
+            *self
+                .durations
+                .get(self.packet_index)
+                .ok_or("Ogg Opus contains unexpected audio packets")?,
+        );
+        // Admission forbids an empty packet: empty native input requests PLC.
+        budget.step()?;
+        let decoded = self
+            .decoder
+            .decode_float(packet, &mut self.scratch, false)
+            .map_err(|error| format!("decode Ogg Opus packet: {error}"))?;
+        budget.step()?;
+        if decoded != expected || decoded > MAX_PACKET_FRAMES {
+            return Err("Ogg Opus decoder returned an inconsistent packet duration".into());
+        }
+        let packet_start = self.raw_position;
+        self.raw_position = self
+            .raw_position
+            .checked_add(decoded as u64)
+            .filter(|position| *position <= self.raw_frames)
+            .ok_or("Ogg Opus decoded position exceeds admission")?;
+        self.packet_index += 1;
+        Ok(packet_start)
+    }
+
+    /// The frames of the decoded packet that remain after trimming, if any.
+    fn presented_frames(&mut self, packet_start: u64) -> Result<Option<Vec<f32>>, String> {
+        let left = packet_start.max(self.start);
+        let right = self.raw_position.min(self.end);
+        if left >= right {
+            return Ok(None);
+        }
+        let channels = usize::from(self.channels);
+        let first = usize::try_from(left - packet_start)
+            .map_err(|_| "Ogg Opus trim position overflows")?
+            * channels;
+        let last = usize::try_from(right - packet_start)
+            .map_err(|_| "Ogg Opus trim position overflows")?
+            * channels;
+        let output = &self.scratch[first..last];
+        if output.iter().any(|sample| !sample.is_finite()) {
+            return Err("Ogg Opus decoder produced non-finite PCM".into());
+        }
+        self.presented = self
+            .presented
+            .checked_add(right - left)
+            .filter(|frames| *frames <= self.frames)
+            .ok_or("Ogg Opus presentation exceeds admission")?;
+        Ok(Some(output.to_vec()))
+    }
+
     fn decode_next(&mut self, budget: &mut Budget<'_>) -> Result<Option<Vec<f32>>, String> {
         loop {
             budget.step()?;
@@ -154,60 +225,13 @@ impl OggStream {
                 .read_packet()
                 .map_err(|error| format!("read validated Ogg Opus audio: {error}"))?
             else {
-                if self.packet_index != self.durations.len()
-                    || self.raw_position != self.raw_frames
-                    || self.presented != self.frames
-                {
-                    return Err("Ogg Opus decoded sample count is incomplete".into());
-                }
-                self.finished = true;
+                self.finish()?;
                 return Ok(None);
             };
-            let expected = usize::from(
-                *self
-                    .durations
-                    .get(self.packet_index)
-                    .ok_or("Ogg Opus contains unexpected audio packets")?,
-            );
-            // Admission forbids an empty packet: empty native input requests PLC.
-            budget.step()?;
-            let decoded = self
-                .decoder
-                .decode_float(&packet.data, &mut self.scratch, false)
-                .map_err(|error| format!("decode Ogg Opus packet: {error}"))?;
-            budget.step()?;
-            if decoded != expected || decoded > MAX_PACKET_FRAMES {
-                return Err("Ogg Opus decoder returned an inconsistent packet duration".into());
+            let packet_start = self.decode_packet(&packet.data, budget)?;
+            if let Some(frames) = self.presented_frames(packet_start)? {
+                return Ok(Some(frames));
             }
-            let packet_start = self.raw_position;
-            self.raw_position = self
-                .raw_position
-                .checked_add(decoded as u64)
-                .filter(|position| *position <= self.raw_frames)
-                .ok_or("Ogg Opus decoded position exceeds admission")?;
-            self.packet_index += 1;
-            let left = packet_start.max(self.start);
-            let right = self.raw_position.min(self.end);
-            if left >= right {
-                continue;
-            }
-            let channels = usize::from(self.channels);
-            let first = usize::try_from(left - packet_start)
-                .map_err(|_| "Ogg Opus trim position overflows")?
-                * channels;
-            let last = usize::try_from(right - packet_start)
-                .map_err(|_| "Ogg Opus trim position overflows")?
-                * channels;
-            let output = &self.scratch[first..last];
-            if output.iter().any(|sample| !sample.is_finite()) {
-                return Err("Ogg Opus decoder produced non-finite PCM".into());
-            }
-            self.presented = self
-                .presented
-                .checked_add(right - left)
-                .filter(|frames| *frames <= self.frames)
-                .ok_or("Ogg Opus presentation exceeds admission")?;
-            return Ok(Some(output.to_vec()));
         }
     }
 }
