@@ -114,51 +114,17 @@ impl RendererSession {
             ..RendererLimits::default()
         };
         let context = options.browsing_context;
-        if let Err(error) = writer.send_browser(&BrowserMessage::Hello {
-            nonce,
-            context,
-            limits,
-        }) {
-            terminate_startup(&launched.process, &launched.job, reader_thread);
-            return Err(format!("send renderer hello: {error}"));
-        }
-        let ready = match incoming.recv_timeout(options.startup_timeout) {
-            Ok(ready) => ready,
-            Err(error) => {
-                terminate_startup(&launched.process, &launched.job, reader_thread);
-                return Err(format!(
-                    "renderer startup handshake timed out or disconnected: {error}"
-                ));
-            }
-        };
-        let ready = match ready {
-            Ok(ready) => ready,
-            Err(error) => {
-                terminate_startup(&launched.process, &launched.job, reader_thread);
-                return Err(format!("renderer startup protocol failed: {error}"));
-            }
-        };
-        let RendererMessage::Ready {
-            nonce: echoed_nonce,
-            context: echoed_context,
-            containment,
-        } = ready
-        else {
-            terminate_startup(&launched.process, &launched.job, reader_thread);
-            return Err("renderer did not send Ready during startup".into());
-        };
-        if let Err(error) =
-            validate_ready(nonce, echoed_nonce, context, echoed_context, containment)
-        {
-            terminate_startup(&launched.process, &launched.job, reader_thread);
-            return Err(error);
-        }
-
-        let termination_job = match launched.job.try_clone() {
+        let started = shake_hands(&mut writer, &incoming, nonce, limits, &options).and_then(|()| {
+            launched
+                .job
+                .try_clone()
+                .map_err(|error| format!("duplicate renderer Job handle: {error}"))
+        });
+        let termination_job = match started {
             Ok(job) => job,
             Err(error) => {
                 terminate_startup(&launched.process, &launched.job, reader_thread);
-                return Err(format!("duplicate renderer Job handle: {error}"));
+                return Err(error);
             }
         };
         let sample = process_sample(&launched.process);
@@ -360,6 +326,37 @@ impl RendererSession {
 }
 
 type RendererIncoming = mpsc::Receiver<Result<RendererMessage, ProtocolError>>;
+
+/// Greets the new process and checks that it answers for this launch, contained as required.
+fn shake_hands(
+    writer: &mut FrameWriter<std::fs::File>,
+    incoming: &RendererIncoming,
+    nonce: crate::renderer_protocol::Nonce,
+    limits: RendererLimits,
+    options: &RendererLaunchOptions,
+) -> Result<(), String> {
+    let context = options.browsing_context;
+    writer
+        .send_browser(&BrowserMessage::Hello {
+            nonce,
+            context,
+            limits,
+        })
+        .map_err(|error| format!("send renderer hello: {error}"))?;
+    let ready = incoming
+        .recv_timeout(options.startup_timeout)
+        .map_err(|error| format!("renderer startup handshake timed out or disconnected: {error}"))?
+        .map_err(|error| format!("renderer startup protocol failed: {error}"))?;
+    let RendererMessage::Ready {
+        nonce: echoed_nonce,
+        context: echoed_context,
+        containment,
+    } = ready
+    else {
+        return Err("renderer did not send Ready during startup".into());
+    };
+    validate_ready(nonce, echoed_nonce, context, echoed_context, containment)
+}
 
 fn spawn_reader(
     input: std::fs::File,

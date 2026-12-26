@@ -100,85 +100,69 @@ impl Broker {
                     break;
                 }
             };
-            match command {
-                BrokerCommand::Ping(reply) => self.send_ping(Some(reply)),
-                BrokerCommand::GpuCanvasPolicy { document, enabled } => {
-                    if self.active_document == Some(document)
-                        && let Err(error) = self
-                            .writer()
-                            .send_browser(&BrowserMessage::GpuCanvasPolicy { document, enabled })
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::AccessibilityPolicy(enabled) => {
-                    if let Err(error) = self
-                        .writer()
-                        .send_browser(&BrowserMessage::AccessibilityPolicy { enabled })
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::ProbeRestrictions {
-                    loopback_port,
-                    reply,
-                } => self.probe_restrictions(loopback_port, reply),
-                BrokerCommand::Test(command) => {
-                    if let Err(error) = self.writer().send_browser(&BrowserMessage::Test(command)) {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::Input(input) => {
-                    if self.active_document == Some(input.document())
-                        && let Err(error) =
-                            self.writer().send_browser(&BrowserMessage::Input(input))
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::BroadcastDelivery(delivery) => {
-                    if self.active_document == Some(delivery.document)
-                        && let Err(error) = self
-                            .writer()
-                            .send_browser(&BrowserMessage::BroadcastDelivery(delivery))
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::FullscreenResponse(response) => {
-                    if self.active_document == Some(response.document)
-                        && let Err(error) = self
-                            .writer()
-                            .send_browser(&BrowserMessage::FullscreenResponse(response))
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::PointerLockResponse(response) => {
-                    if self.active_document == Some(response.document)
-                        && let Err(error) = self
-                            .writer()
-                            .send_browser(&BrowserMessage::PointerLockResponse(response))
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::WakeLockUpdate(update) => {
-                    if self.active_document == Some(update.document)
-                        && let Err(error) = self
-                            .writer()
-                            .send_browser(&BrowserMessage::WakeLockUpdate(update))
-                    {
-                        self.protocol_failure(error.to_string());
-                    }
-                }
-                BrokerCommand::Shutdown(reply) => self.begin_shutdown(Some(reply)),
-                BrokerCommand::Terminate => {
-                    self.exit_reason = Some(RendererExitReason::Terminated);
-                    self.terminate_job(74);
-                }
-                BrokerCommand::CloseJobForTest(reply) => self.close_job_for_test(reply),
+            self.process_command(command);
+        }
+    }
+
+    fn process_command(&mut self, command: BrokerCommand) {
+        match command {
+            BrokerCommand::Ping(reply) => self.send_ping(Some(reply)),
+            BrokerCommand::AccessibilityPolicy(enabled) => {
+                self.send_or_fail(&BrowserMessage::AccessibilityPolicy { enabled });
             }
+            BrokerCommand::ProbeRestrictions {
+                loopback_port,
+                reply,
+            } => self.probe_restrictions(loopback_port, reply),
+            BrokerCommand::Test(command) => self.send_or_fail(&BrowserMessage::Test(command)),
+            BrokerCommand::Shutdown(reply) => self.begin_shutdown(Some(reply)),
+            BrokerCommand::Terminate => {
+                self.exit_reason = Some(RendererExitReason::Terminated);
+                self.terminate_job(74);
+            }
+            BrokerCommand::CloseJobForTest(reply) => self.close_job_for_test(reply),
+            command @ (BrokerCommand::GpuCanvasPolicy { .. }
+            | BrokerCommand::Input(_)
+            | BrokerCommand::BroadcastDelivery(_)
+            | BrokerCommand::FullscreenResponse(_)
+            | BrokerCommand::PointerLockResponse(_)
+            | BrokerCommand::WakeLockUpdate(_)) => self.process_document_command(command),
+        }
+    }
+
+    /// Commands for one document, dropped when it is no longer the active one.
+    fn process_document_command(&mut self, command: BrokerCommand) {
+        let (document, message) = match command {
+            BrokerCommand::GpuCanvasPolicy { document, enabled } => (
+                document,
+                BrowserMessage::GpuCanvasPolicy { document, enabled },
+            ),
+            BrokerCommand::Input(input) => (input.document(), BrowserMessage::Input(input)),
+            BrokerCommand::BroadcastDelivery(delivery) => (
+                delivery.document,
+                BrowserMessage::BroadcastDelivery(delivery),
+            ),
+            BrokerCommand::FullscreenResponse(response) => (
+                response.document,
+                BrowserMessage::FullscreenResponse(response),
+            ),
+            BrokerCommand::PointerLockResponse(response) => (
+                response.document,
+                BrowserMessage::PointerLockResponse(response),
+            ),
+            BrokerCommand::WakeLockUpdate(update) => {
+                (update.document, BrowserMessage::WakeLockUpdate(update))
+            }
+            _ => return,
+        };
+        if self.active_document == Some(document) {
+            self.send_or_fail(&message);
+        }
+    }
+
+    fn send_or_fail(&mut self, message: &BrowserMessage) {
+        if let Err(error) = self.writer().send_browser(message) {
+            self.protocol_failure(error.to_string());
         }
     }
 

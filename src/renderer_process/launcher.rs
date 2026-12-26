@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
     PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -106,6 +106,46 @@ pub(super) fn launch(options: &RendererLaunchOptions) -> Result<LaunchedRenderer
         .map_err(|error| format!("allocate renderer session: {error}"))?;
     let pipes = PipeSet::create()?;
     let diagnostics = InheritedOutputPipe::create("renderer native diagnostics")?;
+    let (media, media_handles) = launch_renderer_media(options)?;
+    let job = create_renderer_job(options.memory_budget)?;
+    let command_line = command_line(options, nonce, session, media.as_ref());
+    let process = start_contained(
+        options,
+        &command_line,
+        (&pipes, &diagnostics),
+        media_handles,
+        &job,
+    )?;
+    unsafe {
+        CloseHandle(process.hThread);
+    }
+    // SAFETY: CreateProcessW returned an owned process handle.
+    let process_handle = unsafe {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        OwnedHandle::from_raw_handle(process.hProcess as RawHandle)
+    };
+    drop(pipes.child_input);
+    drop(pipes.child_output);
+    drop(diagnostics.child_output);
+    // On failure, closing `job` kills the contained child, whose diagnostics cannot be drained.
+    let diagnostics_thread =
+        super::native_diagnostics::spawn(File::from(diagnostics.browser_input))?;
+    Ok(LaunchedRenderer {
+        process: process_handle,
+        job,
+        browser_input: File::from(pipes.browser_input),
+        browser_output: File::from(pipes.browser_output),
+        process_id: process.dwProcessId,
+        session,
+        nonce,
+        media: media.map(LaunchedMediaWorker::into_owner),
+        diagnostics_thread,
+    })
+}
+
+fn launch_renderer_media(
+    options: &RendererLaunchOptions,
+) -> Result<(Option<LaunchedMediaWorker>, Vec<HANDLE>), String> {
     let media = options
         .enable_media
         .then(|| {
@@ -116,28 +156,37 @@ pub(super) fn launch(options: &RendererLaunchOptions) -> Result<LaunchedRenderer
             launch_media(&media_options)
         })
         .transpose()?;
-    let media_handles = media
+    let handles = media
         .as_ref()
         .map(|worker| worker.renderer_handles().to_vec())
         .unwrap_or_default();
-    for handle in &media_handles {
+    for handle in &handles {
         set_handle_inheritance(*handle, true)?;
     }
-    let job = create_renderer_job(options.memory_budget)?;
+    Ok((media, handles))
+}
+
+/// Starts the renderer in its AppContainer and Job, with only the given handles inherited.
+fn start_contained(
+    options: &RendererLaunchOptions,
+    command_line: &str,
+    (pipes, diagnostics): (&PipeSet, &InheritedOutputPipe),
+    mut inherited_handles: Vec<HANDLE>,
+    job: &OwnedHandle,
+) -> Result<PROCESS_INFORMATION, String> {
     let sid = AppContainerSid::create_renderer()?;
     grant_shader_compiler_access(&options.executable, &sid);
-    let mut inherited_handles = media_handles.clone();
     inherited_handles.push(raw(&diagnostics.child_output));
     let attributes = LaunchAttributes::with_inherited(
         &pipes.child_input,
         &pipes.child_output,
         &inherited_handles,
-        &job,
+        job,
         &sid,
     )?;
 
     let application = wide_path(&options.executable);
-    let mut command_line = wide(&command_line(options, nonce, session, media.as_ref()));
+    let mut command_line = wide(command_line);
     let environment = contained_environment(&options.executable)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -170,36 +219,7 @@ pub(super) fn launch(options: &RendererLaunchOptions) -> Result<LaunchedRenderer
     if created == 0 {
         return Err(last_error("launch contained renderer"));
     }
-    unsafe {
-        CloseHandle(process.hThread);
-    }
-    // SAFETY: CreateProcessW returned an owned process handle.
-    let process_handle = unsafe {
-        use std::os::windows::io::{FromRawHandle, RawHandle};
-        OwnedHandle::from_raw_handle(process.hProcess as RawHandle)
-    };
-    drop(pipes.child_input);
-    drop(pipes.child_output);
-    drop(diagnostics.child_output);
-    let diagnostics_thread =
-        match super::native_diagnostics::spawn(File::from(diagnostics.browser_input)) {
-            Ok(thread) => thread,
-            Err(error) => {
-                drop(job); // Kill the contained child if its diagnostics cannot be drained.
-                return Err(error);
-            }
-        };
-    Ok(LaunchedRenderer {
-        process: process_handle,
-        job,
-        browser_input: File::from(pipes.browser_input),
-        browser_output: File::from(pipes.browser_output),
-        process_id: process.dwProcessId,
-        session,
-        nonce,
-        media: media.map(LaunchedMediaWorker::into_owner),
-        diagnostics_thread,
-    })
+    Ok(process)
 }
 
 fn validate_executable(path: &Path) -> Result<(), String> {

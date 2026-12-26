@@ -113,7 +113,8 @@ impl SensorUpdateSink {
                 "sensor update document mismatch".into(),
             ));
         }
-        let reading_gate = if matches!(update.event, SensorEvent::Reading(_)) {
+        let is_reading = matches!(update.event, SensorEvent::Reading(_));
+        let reading_gate = if is_reading {
             self.delivery
                 .as_ref()
                 .map(|(gate, tab)| {
@@ -129,22 +130,15 @@ impl SensorUpdateSink {
             update,
             reading_gate,
         };
-        let result = if matches!(queued.update.event, SensorEvent::Reading(_)) {
-            match self.updates.try_send(queued) {
-                Ok(()) => Ok(()),
-                Err(mpsc::TrySendError::Full(_)) => Err(SensorSinkError::Full),
-                Err(mpsc::TrySendError::Disconnected(_)) => Err(SensorSinkError::Disconnected),
-            }
-        } else {
-            match self.updates.try_send(queued) {
-                Ok(()) => Ok(()),
-                Err(mpsc::TrySendError::Full(_)) => {
+        let result = self.updates.try_send(queued).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => {
+                if !is_reading {
                     self.overflow.store(true, Ordering::Release);
-                    Err(SensorSinkError::Full)
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => Err(SensorSinkError::Disconnected),
+                SensorSinkError::Full
             }
-        };
+            mpsc::TrySendError::Disconnected(_) => SensorSinkError::Disconnected,
+        });
         self.wake.notify();
         result
     }

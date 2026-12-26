@@ -5,9 +5,9 @@ mod presentations;
 
 use super::RendererEvent;
 use crate::limits::{MAX_QUEUED_RENDERER_EVENTS, MAX_QUEUED_RENDERER_FETCH_BATCHES};
-use crate::renderer_protocol::ProtocolError;
+use crate::renderer_protocol::{PointerCursorResult, ProtocolError, TextSelectionUpdate};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 pub(super) fn bounded() -> (EventSender, EventReceiver) {
@@ -89,7 +89,7 @@ impl EventSender {
         self.send_coalesced(event, false)
     }
 
-    fn send_coalesced(&self, mut event: RendererEvent, wait: bool) -> Result<(), ProtocolError> {
+    fn send_coalesced(&self, event: RendererEvent, wait: bool) -> Result<(), ProtocolError> {
         let mut state = self
             .queue
             .state
@@ -101,51 +101,8 @@ impl EventSender {
             ));
         }
 
-        event = match event {
-            RendererEvent::VideoFrame(next) => {
-                // One retained video frame per session, not an unbounded playback backlog.
-                state
-                    .events
-                    .retain(|queued| !matches!(queued, RendererEvent::VideoFrame(_)));
-                RendererEvent::VideoFrame(next)
-            }
-            RendererEvent::Presentation(next) => {
-                RendererEvent::Presentation(presentations::coalesce(&mut state.events, next)?)
-            }
-            RendererEvent::RuntimeUpdate(next) => RendererEvent::RuntimeUpdate(
-                presentations::coalesce_runtime(&mut state.events, next)?,
-            ),
-            RendererEvent::PointerCursor(next) => {
-                if state.events.iter().any(|queued| {
-                    matches!(
-                        queued,
-                        RendererEvent::PointerCursor(previous)
-                            if previous.document == next.document
-                                && previous.sequence >= next.sequence
-                    )
-                }) {
-                    return Ok(());
-                }
-                state.events.retain(|queued| {
-                    !matches!(queued, RendererEvent::PointerCursor(previous) if previous.document == next.document)
-                });
-                RendererEvent::PointerCursor(next)
-            }
-            RendererEvent::TextSelectionUpdate(next) => {
-                if state.events.iter().any(|queued| {
-                    matches!(queued, RendererEvent::TextSelectionUpdate(previous)
-                        if previous.document == next.document && previous.target == next.target
-                            && previous.observed_input_sequence > next.observed_input_sequence)
-                }) {
-                    return Ok(());
-                }
-                state.events.retain(|queued| {
-                    !matches!(queued, RendererEvent::TextSelectionUpdate(previous)
-                        if previous.document == next.document && previous.target == next.target)
-                });
-                RendererEvent::TextSelectionUpdate(next)
-            }
-            event => event,
+        let Some(event) = coalesce(&mut state.events, event)? else {
+            return Ok(());
         };
         while state.receiver_open
             && (state.events.len() >= MAX_QUEUED_RENDERER_EVENTS
@@ -165,14 +122,7 @@ impl EventSender {
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-        if !state.receiver_open {
-            return Ok(());
-        }
-        state.events.push_back(event);
-        let notify = state.notification.request();
-        drop(state);
-        self.queue.changed.notify_one();
-        notification::deliver(notify);
+        self.enqueue(state, event);
         Ok(())
     }
 
@@ -197,15 +147,20 @@ impl EventSender {
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+        self.enqueue(state, event);
+        Ok(())
+    }
+
+    /// Queues an event and wakes the receiver, unless it closed while the sender waited.
+    fn enqueue(&self, mut state: MutexGuard<'_, QueueState>, event: RendererEvent) {
         if !state.receiver_open {
-            return Ok(());
+            return;
         }
         state.events.push_back(event);
         let notify = state.notification.request();
         drop(state);
         self.queue.changed.notify_one();
         notification::deliver(notify);
-        Ok(())
     }
 
     pub(super) fn discard_document(&self, document: crate::renderer_protocol::DocumentId) {
@@ -220,6 +175,68 @@ impl EventSender {
         drop(state);
         self.queue.changed.notify_all();
     }
+}
+
+/// Merges an event with older queued ones of its kind. `None` means a queued one is newer.
+fn coalesce(
+    events: &mut VecDeque<RendererEvent>,
+    event: RendererEvent,
+) -> Result<Option<RendererEvent>, ProtocolError> {
+    Ok(Some(match event {
+        RendererEvent::VideoFrame(next) => {
+            // One retained video frame per session, not an unbounded playback backlog.
+            events.retain(|queued| !matches!(queued, RendererEvent::VideoFrame(_)));
+            RendererEvent::VideoFrame(next)
+        }
+        RendererEvent::Presentation(next) => {
+            RendererEvent::Presentation(presentations::coalesce(events, next)?)
+        }
+        RendererEvent::RuntimeUpdate(next) => {
+            RendererEvent::RuntimeUpdate(presentations::coalesce_runtime(events, next)?)
+        }
+        RendererEvent::PointerCursor(next) => {
+            return Ok(replace_cursor(events, &next).then_some(RendererEvent::PointerCursor(next)));
+        }
+        RendererEvent::TextSelectionUpdate(next) => {
+            return Ok(replace_selection(events, &next)
+                .then_some(RendererEvent::TextSelectionUpdate(next)));
+        }
+        event => event,
+    }))
+}
+
+/// Drops the document's queued cursor, unless it is as new as this one.
+fn replace_cursor(events: &mut VecDeque<RendererEvent>, next: &PointerCursorResult) -> bool {
+    if events.iter().any(|queued| {
+        matches!(
+            queued,
+            RendererEvent::PointerCursor(previous)
+                if previous.document == next.document
+                    && previous.sequence >= next.sequence
+        )
+    }) {
+        return false;
+    }
+    events.retain(|queued| {
+        !matches!(queued, RendererEvent::PointerCursor(previous) if previous.document == next.document)
+    });
+    true
+}
+
+/// Drops the control's queued selection, unless it observed later input than this one.
+fn replace_selection(events: &mut VecDeque<RendererEvent>, next: &TextSelectionUpdate) -> bool {
+    if events.iter().any(|queued| {
+        matches!(queued, RendererEvent::TextSelectionUpdate(previous)
+            if previous.document == next.document && previous.target == next.target
+                && previous.observed_input_sequence > next.observed_input_sequence)
+    }) {
+        return false;
+    }
+    events.retain(|queued| {
+        !matches!(queued, RendererEvent::TextSelectionUpdate(previous)
+            if previous.document == next.document && previous.target == next.target)
+    });
+    true
 }
 
 fn queued_fetch_batches(events: &VecDeque<RendererEvent>) -> usize {
@@ -250,14 +267,8 @@ fn event_document(event: &RendererEvent) -> Option<crate::renderer_protocol::Doc
         | RendererEvent::FetchAbort { document, .. }
         | RendererEvent::DocumentFailed { document, .. }
         | RendererEvent::ScrollCompleted { document, .. }
-        | RendererEvent::PointerCursor(crate::renderer_protocol::PointerCursorResult {
-            document,
-            ..
-        })
-        | RendererEvent::TextSelectionUpdate(crate::renderer_protocol::TextSelectionUpdate {
-            document,
-            ..
-        })
+        | RendererEvent::PointerCursor(PointerCursorResult { document, .. })
+        | RendererEvent::TextSelectionUpdate(TextSelectionUpdate { document, .. })
         | RendererEvent::NavigationRequested { document, .. } => Some(*document),
         RendererEvent::Presentation(presentation) => Some(presentation.document),
         RendererEvent::VideoFrame(update) => Some(update.identity.document),
