@@ -1,100 +1,33 @@
 //! Initial document state and isolated-renderer submission.
 use super::*;
+use better_web_browser::renderer_process::RendererSession;
+use better_web_browser::renderer_protocol::DocumentId;
+use better_web_browser::storage::StorageSubscription;
 
 impl BrowserState {
     pub(super) unsafe fn submit_pending_renderer_document(&mut self) {
-        let Some(page) = self.navigation.page_for_submission() else {
+        let Some(mut page) = self.navigation.page_for_submission() else {
             return;
         };
-        let Some(session) = self.renderer_session.as_ref() else {
+        if self.renderer_session.is_none() {
             self.start_renderer_for(self.id);
             return;
-        };
-        let document = match self.navigation.document_id() {
-            Ok(document) => document,
+        }
+        let (document, body_length) = match self.admit_document(&page) {
+            Ok(admitted) => admitted,
             Err(error) => {
                 self.navigation.fail();
-                self.set_status(&format!("Renderer document rejected: {error}"));
+                self.set_status(&error);
                 return;
             }
         };
-        if let Err(error) = self.renderer_fetches.install_root(
-            document,
-            &page.final_url,
-            Arc::clone(&page.policy),
-            page.screen_wake_lock_allowed,
-        ) {
-            self.navigation.fail();
-            self.set_status(&format!("Could not install document policy: {error}"));
+        let Some(session) = self.renderer_session.as_ref() else {
             return;
-        }
-        let body_length = match u32::try_from(page.body.len()) {
-            Ok(length) => length,
-            Err(_) => {
-                self.navigation.fail();
-                self.set_status("Renderer document exceeded the IPC byte limit");
-                return;
-            }
         };
-        let service_worker_controller = self.app.worker_services.document_created(
-            self.id,
-            document,
-            &page.final_url,
-            session.worker_service_sink(document),
-        );
-        let start = DocumentStart {
-            service_worker_controller,
-            notification_permission: self
-                .app
-                .notifications
-                .borrow()
-                .permission_for_url(&page.final_url),
-            document,
-            url: page.final_url.clone(),
-            status: page.status,
-            content_type: page.content_type,
-            csp_policies: page
-                .policy
-                .serialized_policies()
-                .map(str::to_owned)
-                .collect(),
-            diagnostic_selectors: self
-                .benchmark
-                .as_ref()
-                .map(|benchmark| benchmark.diagnostic_selectors.clone())
-                .unwrap_or_default(),
-            body_length,
-            history_length: self.history.len() as u32,
-            history_index: self.history_index as u32,
-            history_state: history_state_for_response(
-                self.history.get(self.history_index),
-                &page.final_url,
-                page.redirected,
-            ),
-            scroll_restoration: self.history[self.history_index].scroll_restoration,
-            viewport: self.renderer_viewport(),
-            prefers_dark_color_scheme: self.app.prefers_dark_color_scheme.get(),
-        };
-        let (state, storage_subscription) = match (
-            self.http_client.document_cookie_snapshot(&page.final_url),
-            self.app
-                .storage_coordinator
-                .subscribe(&page.final_url)
-                .map_err(|error| error.to_string()),
-            self.session_storage
-                .snapshot(&page.final_url)
-                .map_err(|error| error.to_string()),
-        ) {
-            (Ok(cookie), Ok((local_storage, subscription)), Ok(session_storage)) => (
-                DocumentState {
-                    cookie_version: cookie.version,
-                    cookie_header: cookie.header,
-                    local_storage,
-                    session_storage,
-                },
-                subscription,
-            ),
-            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+        let start = self.document_start(session, document, &mut page, body_length);
+        let (state, storage_subscription) = match self.document_state(&page.final_url) {
+            Ok(state) => state,
+            Err(error) => {
                 self.navigation.fail();
                 self.set_status(&format!("Could not prepare document state: {error}"));
                 return;
@@ -116,40 +49,8 @@ impl BrowserState {
             Ok(()) => {
                 self.watch_storage_events(self.id, session, &storage_subscription);
                 self.storage_subscription = Some((document, storage_subscription));
-                if !self.navigation.document_submitted(document, Instant::now()) {
-                    return;
-                }
-                // Commit the response URL to the entry that initiated this document before
-                // parser scripts can report pushState updates. First paint is not a safe
-                // commit point: runtime updates may arrive ahead of the first presentation.
-                self.commit_history_document(&metrics.final_url, redirected, document);
-                if redirected {
-                    self.pending_history_scroll_y = None;
-                }
-                self.reader_url.clone_from(&metrics.final_url);
-                self.renderer_input_sequence = 0;
-                self.wheel_gesture = Default::default();
-                self.native_text_generation = 0;
-                self.suppress_page_control_edit = false;
-                self.pointer_cursor_request = None;
-                self.pointer_cursor = better_web_browser::renderer_protocol::PointerCursor::Default;
-                self.renderer_input_poll_budget = 0;
-                self.pending_renderer_inputs.clear();
-                self.pending_text_selections.clear();
-                self.renderer_revision = 0;
-                self.renderer_load_metrics = Some(metrics);
-                self.renderer_next_timer = None;
-                self.renderer_runtime_clock = Some(Instant::now());
-                self.renderer_clock_pending = false;
-                self.renderer_work_pending = true;
-                self.record_renderer_submission(document, body_length);
-                self.status_text = "Rendering in the isolated page process …".into();
-                if !self.processing_background_tab {
-                    self.set_status("Rendering in the isolated page process …");
-                } else {
-                    self.route_renderer_lifecycle(
-                        better_web_browser::renderer_protocol::DocumentLifecycle::Hidden,
-                    );
+                if self.navigation.document_submitted(document, Instant::now()) {
+                    self.await_first_presentation(document, metrics, redirected, body_length);
                 }
             }
             Err(error) => {
@@ -159,6 +60,132 @@ impl BrowserState {
                     format!("could not transfer the document to its renderer: {error}"),
                 );
             }
+        }
+    }
+
+    /// Allocates the document and installs its policy.
+    fn admit_document(&mut self, page: &LoadedPage) -> Result<(DocumentId, u32), String> {
+        let document = self
+            .navigation
+            .document_id()
+            .map_err(|error| format!("Renderer document rejected: {error}"))?;
+        self.renderer_fetches
+            .install_root(
+                document,
+                &page.final_url,
+                Arc::clone(&page.policy),
+                page.screen_wake_lock_allowed,
+            )
+            .map_err(|error| format!("Could not install document policy: {error}"))?;
+        let body_length = u32::try_from(page.body.len())
+            .map_err(|_| "Renderer document exceeded the IPC byte limit".to_owned())?;
+        Ok((document, body_length))
+    }
+
+    unsafe fn document_start(
+        &self,
+        session: &RendererSession,
+        document: DocumentId,
+        page: &mut LoadedPage,
+        body_length: u32,
+    ) -> DocumentStart {
+        let service_worker_controller = self.app.worker_services.document_created(
+            self.id,
+            document,
+            &page.final_url,
+            session.worker_service_sink(document),
+        );
+        DocumentStart {
+            service_worker_controller,
+            notification_permission: self
+                .app
+                .notifications
+                .borrow()
+                .permission_for_url(&page.final_url),
+            document,
+            url: page.final_url.clone(),
+            status: page.status,
+            content_type: std::mem::take(&mut page.content_type),
+            csp_policies: page
+                .policy
+                .serialized_policies()
+                .map(str::to_owned)
+                .collect(),
+            diagnostic_selectors: self
+                .benchmark
+                .as_ref()
+                .map(|benchmark| benchmark.diagnostic_selectors.clone())
+                .unwrap_or_default(),
+            body_length,
+            history_length: self.history.len() as u32,
+            history_index: self.history_index as u32,
+            history_state: history_state_for_response(
+                self.history.get(self.history_index),
+                &page.final_url,
+                page.redirected,
+            ),
+            scroll_restoration: self.history[self.history_index].scroll_restoration,
+            viewport: self.renderer_viewport(),
+            prefers_dark_color_scheme: self.app.prefers_dark_color_scheme.get(),
+        }
+    }
+
+    fn document_state(&self, url: &str) -> Result<(DocumentState, StorageSubscription), String> {
+        let cookie = self.http_client.document_cookie_snapshot(url);
+        let local = self.app.storage_coordinator.subscribe(url);
+        let session = self.session_storage.snapshot(url);
+        let cookie = cookie?;
+        let (local_storage, subscription) = local.map_err(|error| error.to_string())?;
+        let session_storage = session.map_err(|error| error.to_string())?;
+        Ok((
+            DocumentState {
+                cookie_version: cookie.version,
+                cookie_header: cookie.header,
+                local_storage,
+                session_storage,
+            },
+            subscription,
+        ))
+    }
+
+    unsafe fn await_first_presentation(
+        &mut self,
+        document: DocumentId,
+        metrics: RendererLoadMetrics,
+        redirected: bool,
+        body_length: u32,
+    ) {
+        // Commit the response URL to the entry that initiated this document before
+        // parser scripts can report pushState updates. First paint is not a safe
+        // commit point: runtime updates may arrive ahead of the first presentation.
+        self.commit_history_document(&metrics.final_url, redirected, document);
+        if redirected {
+            self.pending_history_scroll_y = None;
+        }
+        self.reader_url.clone_from(&metrics.final_url);
+        self.renderer_input_sequence = 0;
+        self.wheel_gesture = Default::default();
+        self.native_text_generation = 0;
+        self.suppress_page_control_edit = false;
+        self.pointer_cursor_request = None;
+        self.pointer_cursor = better_web_browser::renderer_protocol::PointerCursor::Default;
+        self.renderer_input_poll_budget = 0;
+        self.pending_renderer_inputs.clear();
+        self.pending_text_selections.clear();
+        self.renderer_revision = 0;
+        self.renderer_load_metrics = Some(metrics);
+        self.renderer_next_timer = None;
+        self.renderer_runtime_clock = Some(Instant::now());
+        self.renderer_clock_pending = false;
+        self.renderer_work_pending = true;
+        self.record_renderer_submission(document, body_length);
+        self.status_text = "Rendering in the isolated page process …".into();
+        if !self.processing_background_tab {
+            self.set_status("Rendering in the isolated page process …");
+        } else {
+            self.route_renderer_lifecycle(
+                better_web_browser::renderer_protocol::DocumentLifecycle::Hidden,
+            );
         }
     }
 }
