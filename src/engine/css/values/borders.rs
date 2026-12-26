@@ -18,49 +18,58 @@ fn border_color(value: &str) -> Option<Option<Color>> {
     }
 }
 
-pub(in crate::engine::css) fn shorthand_valid(value: &str, preserve_pattern: bool) -> bool {
-    let Some(parts) = components(value) else {
-        return false;
-    };
-    if !(1..=3).contains(&parts.len()) {
-        return false;
-    }
-    let (mut width, mut color, mut line) = (false, false, false);
-    for part in parts {
-        let name = part.to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "none"
-                | "hidden"
-                | "solid"
-                | "dotted"
-                | "dashed"
-                | "double"
-                | "groove"
-                | "ridge"
-                | "inset"
-                | "outset"
-        ) {
-            if line || (!preserve_pattern && !matches!(name.as_str(), "none" | "hidden" | "solid"))
-            {
-                return false;
-            }
-            line = true;
-        } else if border_color(&part).is_some() {
-            if color {
-                return false;
-            }
-            color = true;
-        } else if super::border_widths::parse(&part).is_some() {
-            if width {
-                return false;
-            }
-            width = true;
-        } else {
-            return false;
+fn is_line_style(keyword: &str) -> bool {
+    matches!(
+        keyword,
+        "none"
+            | "hidden"
+            | "solid"
+            | "dotted"
+            | "dashed"
+            | "double"
+            | "groove"
+            | "ridge"
+            | "inset"
+            | "outset"
+    )
+}
+
+/// The components of a border shorthand, in any order.
+#[derive(Default)]
+struct BorderParts {
+    width: Option<Length>,
+    line_style: Option<String>,
+    color: Option<Option<Color>>,
+}
+
+impl BorderParts {
+    fn parse(value: &str) -> Option<Self> {
+        let parts = components(value)?;
+        if !(1..=3).contains(&parts.len()) {
+            return None;
         }
+        let mut border = Self::default();
+        for part in &parts {
+            let keyword = part.to_ascii_lowercase();
+            if is_line_style(&keyword) {
+                fill_once(&mut border.line_style, keyword)?;
+            } else if let Some(color) = border_color(part) {
+                fill_once(&mut border.color, color)?;
+            } else {
+                fill_once(&mut border.width, super::border_widths::parse(part)?)?;
+            }
+        }
+        Some(border)
     }
-    true
+}
+
+pub(in crate::engine::css) fn shorthand_valid(value: &str, preserve_pattern: bool) -> bool {
+    BorderParts::parse(value).is_some_and(|border| {
+        preserve_pattern
+            || border
+                .line_style
+                .is_none_or(|style| matches!(style.as_str(), "none" | "hidden" | "solid"))
+    })
 }
 
 pub(in crate::engine::css) fn color_side(property: &str) -> Option<usize> {
@@ -139,45 +148,14 @@ impl ComputedStyle {
     }
 
     pub(in crate::engine::css) fn apply_border_shorthand(&mut self, property: &str, value: &str) {
-        let Some(parts) = components(value) else {
+        let Some(BorderParts {
+            width,
+            line_style,
+            color,
+        }) = BorderParts::parse(value)
+        else {
             return;
         };
-        if parts.is_empty() || parts.len() > 3 {
-            return;
-        }
-        let (mut width, mut line_style, mut color) = (None, None, None);
-        for part in &parts {
-            let keyword = part.to_ascii_lowercase();
-            if matches!(
-                keyword.as_str(),
-                "none"
-                    | "hidden"
-                    | "solid"
-                    | "dotted"
-                    | "dashed"
-                    | "double"
-                    | "groove"
-                    | "ridge"
-                    | "inset"
-                    | "outset"
-            ) {
-                if line_style.replace(keyword).is_some() {
-                    return;
-                }
-            } else if let Some(parsed) = border_color(part) {
-                if color.replace(parsed).is_some() {
-                    return;
-                }
-            } else {
-                let parsed = super::border_widths::parse(part);
-                let Some(parsed) = parsed else {
-                    return;
-                };
-                if width.replace(parsed).is_some() {
-                    return;
-                }
-            }
-        }
         // Pattern rasterization remains a separate feature; preserve the existing
         // solid painting for non-none styles while resetting omitted color correctly.
         let width = if line_style

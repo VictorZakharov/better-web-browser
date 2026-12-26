@@ -21,6 +21,19 @@ enum Keyword {
     SpaceEvenly,
 }
 
+const KEYWORDS: [(&str, Keyword); 10] = [
+    ("normal", Keyword::Normal),
+    ("start", Keyword::Start),
+    ("end", Keyword::End),
+    ("center", Keyword::Center),
+    ("flex-start", Keyword::FlexStart),
+    ("flex-end", Keyword::FlexEnd),
+    ("stretch", Keyword::Stretch),
+    ("space-between", Keyword::SpaceBetween),
+    ("space-around", Keyword::SpaceAround),
+    ("space-evenly", Keyword::SpaceEvenly),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Overflow {
     #[default]
@@ -47,19 +60,8 @@ impl ContentAlignment {
         if tokens.next().is_some() {
             return None;
         }
-        let keyword = match keyword {
-            "normal" => Keyword::Normal,
-            "start" => Keyword::Start,
-            "end" => Keyword::End,
-            "center" => Keyword::Center,
-            "flex-start" => Keyword::FlexStart,
-            "flex-end" => Keyword::FlexEnd,
-            "stretch" => Keyword::Stretch,
-            "space-between" => Keyword::SpaceBetween,
-            "space-around" => Keyword::SpaceAround,
-            "space-evenly" => Keyword::SpaceEvenly,
-            _ => return None,
-        };
+        let mut keywords = KEYWORDS.iter();
+        let (_, keyword) = *keywords.find(|(name, _)| *name == keyword)?;
         if overflow != Overflow::Default
             && !matches!(
                 keyword,
@@ -91,18 +93,10 @@ impl ContentAlignment {
             Overflow::Safe => "safe ",
             Overflow::Unsafe => "unsafe ",
         };
-        let keyword = match self.keyword {
-            Keyword::Normal => "normal",
-            Keyword::Start => "start",
-            Keyword::End => "end",
-            Keyword::Center => "center",
-            Keyword::FlexStart => "flex-start",
-            Keyword::FlexEnd => "flex-end",
-            Keyword::Stretch => "stretch",
-            Keyword::SpaceBetween => "space-between",
-            Keyword::SpaceAround => "space-around",
-            Keyword::SpaceEvenly => "space-evenly",
-        };
+        let mut keywords = KEYWORDS.iter();
+        let keyword = keywords
+            .find(|(_, keyword)| *keyword == self.keyword)
+            .map_or("", |(name, _)| name);
         format!("{prefix}{keyword}")
     }
 

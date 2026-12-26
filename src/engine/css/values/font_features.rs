@@ -18,6 +18,30 @@ impl Default for FontFeatures {
     }
 }
 
+fn setting<'i>(input: &mut Parser<'i, '_>) -> Result<([u8; 4], u32), ParseError<'i, ()>> {
+    let name = input.expect_string_cloned()?;
+    let tag = name
+        .as_bytes()
+        .try_into()
+        .ok()
+        .filter(|tag| valid_tag(*tag));
+    let tag = tag.ok_or_else(|| input.new_custom_error(()))?;
+    if input.is_exhausted() {
+        return Ok((tag, 1));
+    }
+    let value = match input.next()?.clone() {
+        Token::Ident(value) if value.eq_ignore_ascii_case("on") => 1,
+        Token::Ident(value) if value.eq_ignore_ascii_case("off") => 0,
+        Token::Number {
+            int_value: Some(value),
+            ..
+        } if value >= 0 => value as u32,
+        _ => return Err(input.new_custom_error(())),
+    };
+    input.expect_exhausted()?;
+    Ok((tag, value))
+}
+
 impl FontFeatures {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Self::from_settings(&Self::parse_settings(value)?)
@@ -49,29 +73,7 @@ impl FontFeatures {
                 if count > MAX_FONT_FEATURES {
                     return Err(p.new_custom_error(()));
                 }
-                let name = p.expect_string_cloned()?;
-                let tag: [u8; 4] = name
-                    .as_bytes()
-                    .try_into()
-                    .map_err(|_| p.new_custom_error(()))?;
-                if !valid_tag(tag) {
-                    return Err(p.new_custom_error(()));
-                }
-                let value = if p.is_exhausted() {
-                    1
-                } else {
-                    match p.next()?.clone() {
-                        Token::Ident(value) if value.eq_ignore_ascii_case("on") => 1,
-                        Token::Ident(value) if value.eq_ignore_ascii_case("off") => 0,
-                        Token::Number {
-                            int_value: Some(value),
-                            ..
-                        } if value >= 0 => value as u32,
-                        _ => return Err(p.new_custom_error(())),
-                    }
-                };
-                p.expect_exhausted()?;
-                Ok::<_, ParseError<'_, ()>>((tag, value))
+                setting(p)
             })
             .ok()?;
         Some(settings)

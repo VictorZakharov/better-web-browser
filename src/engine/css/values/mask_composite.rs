@@ -14,17 +14,20 @@ impl MaskComposite {
     /// `legacy` accepts the `-webkit-mask-composite` keywords.
     /// https://compat.spec.whatwg.org/#the-webkit-mask-composite-property
     pub(crate) fn parse(value: &str, legacy: bool) -> Option<Self> {
-        Some(match value {
-            "add" => Self::Add,
-            "subtract" => Self::Subtract,
-            "intersect" => Self::Intersect,
-            "exclude" => Self::Exclude,
-            "source-over" if legacy => Self::Add,
-            "source-out" if legacy => Self::Subtract,
-            "source-in" if legacy => Self::Intersect,
-            "xor" if legacy => Self::Exclude,
-            _ => return None,
-        })
+        [Self::Add, Self::Subtract, Self::Intersect, Self::Exclude]
+            .into_iter()
+            .find(|operator| {
+                operator.css_text() == value || legacy && operator.legacy_text() == value
+            })
+    }
+
+    const fn legacy_text(self) -> &'static str {
+        match self {
+            Self::Add => "source-over",
+            Self::Subtract => "source-out",
+            Self::Intersect => "source-in",
+            Self::Exclude => "xor",
+        }
     }
 
     pub(crate) const fn css_text(self) -> &'static str {
