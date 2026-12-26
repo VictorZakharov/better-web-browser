@@ -325,6 +325,8 @@ impl DocumentRuntime {
             .append(&mut outcome.clipboard_actions);
         self.pending_credential_requests
             .append(&mut outcome.credential_actions);
+        self.pending_device_requests
+            .append(&mut outcome.device_actions);
         self.pending_worker_actions
             .append(&mut outcome.worker_actions);
         self.start_file_picker_requests(outcome, connection)?;
@@ -339,6 +341,7 @@ impl DocumentRuntime {
         self.start_pending_sensor_requests(connection)?;
         self.start_pending_clipboard_requests(connection)?;
         self.start_pending_credential_requests(connection)?;
+        self.start_pending_device_requests(connection)?;
         connection.send_state_mutations(self.id, self.last_input_sequence, outcome)
     }
 }

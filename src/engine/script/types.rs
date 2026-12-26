@@ -141,6 +141,13 @@ pub struct ScriptClipboardAction {
 }
 
 #[derive(Clone, Debug)]
+pub struct ScriptDeviceAction {
+    pub request_id: u64,
+    pub client: crate::fetch::RequestClient,
+    pub action: crate::renderer_protocol::DeviceAction,
+}
+
+#[derive(Clone, Debug)]
 pub struct ScriptCredentialAction {
     pub request_id: u64,
     pub client: crate::fetch::RequestClient,

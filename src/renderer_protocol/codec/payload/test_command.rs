@@ -1,5 +1,34 @@
 use crate::renderer_protocol::{ProtocolError, TestCommand};
 
+pub(super) fn encode(command: TestCommand) -> Vec<u8> {
+    let mut payload = Vec::new();
+    match command {
+        TestCommand::InternalError => payload.push(10),
+        TestCommand::NativeDiagnostics => payload.push(12),
+        TestCommand::DocumentError => payload.push(11),
+        TestCommand::Crash => payload.push(1),
+        TestCommand::Hang => payload.push(2),
+        TestCommand::WriteMalformedFrame => payload.push(3),
+        TestCommand::ProbeRestrictions { loopback_port } => {
+            payload.push(4);
+            payload.extend_from_slice(&loopback_port.to_le_bytes());
+        }
+        TestCommand::AccessViolation => payload.push(5),
+        TestCommand::OutOfMemory => payload.push(6),
+        TestCommand::StackOverflow => payload.push(7),
+        TestCommand::DelayCommandRead { millis } => {
+            payload.push(8);
+            payload.extend_from_slice(&millis.to_le_bytes());
+        }
+        TestCommand::Padding { bytes } => {
+            payload.push(9);
+            payload.extend_from_slice(&bytes.to_le_bytes());
+            payload.resize(3 + usize::from(bytes), 0);
+        }
+    }
+    payload
+}
+
 pub(super) fn decode(payload: &[u8]) -> Result<TestCommand, ProtocolError> {
     match payload {
         [10] => Ok(TestCommand::InternalError),

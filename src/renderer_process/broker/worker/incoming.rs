@@ -112,6 +112,7 @@ impl Broker {
                     | RendererMessage::SensorRequest(_)
                     | RendererMessage::ClipboardRequest(_)
                     | RendererMessage::CredentialRequest(_)
+                    | RendererMessage::DeviceRequest(_)
                     | RendererMessage::WorkerServiceRequest(_)
                     | RendererMessage::PeerSocketCommand(_)
                     | RendererMessage::FilePickerRequest(_)

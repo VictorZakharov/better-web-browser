@@ -1,0 +1,120 @@
+<!doctype html>
+<title>pending</title>
+<canvas id="scene" width="200" height="100"></canvas>
+<script>
+// A square two units wide, five units ahead, drawn through an inline WebXR session.
+let checks = 0;
+const same = (actual, expected, what) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${what}: ${JSON.stringify(actual)} is not ${JSON.stringify(expected)}`);
+    checks++;
+};
+const near = (actual, expected, what) => {
+    if (actual.length !== expected.length ||
+        actual.some((value, index) => Math.abs(value - expected[index]) > 1e-5))
+        throw new Error(`${what}: ${[...actual]} is not ${expected}`);
+    checks++;
+};
+const failure = async work => {
+    try { await work(); return 'none'; } catch (error) { return error.name; }
+};
+
+(async () => {
+    same([await navigator.xr.isSessionSupported('inline'),
+        await navigator.xr.isSessionSupported('immersive-vr')], [true, false], 'support');
+    same(await failure(() => navigator.xr.requestSession('immersive-vr')), 'NotSupportedError', 'headset');
+    same(await failure(() => navigator.xr.requestSession('flat')), 'TypeError', 'mode');
+    same(await failure(() => navigator.xr.requestSession('inline', {requiredFeatures: ['local']})),
+        'NotSupportedError', 'sensor');
+    same(await failure(() => new XRSession()), 'TypeError', 'constructor');
+
+    const canvas = document.getElementById('scene');
+    const gl = canvas.getContext('webgl', {xrCompatible: true});
+    await gl.makeXRCompatible();
+    const shader = (type, source) => {
+        const result = gl.createShader(type);
+        gl.shaderSource(result, source);
+        gl.compileShader(result);
+        return result;
+    };
+    const program = gl.createProgram();
+    gl.attachShader(program, shader(gl.VERTEX_SHADER, `attribute vec3 place;
+        uniform mat4 projection, view;
+        void main() { gl_Position = projection * view * vec4(place, 1.0); }`));
+    gl.attachShader(program, shader(gl.FRAGMENT_SHADER,
+        'void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }'));
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, -5, 1, -1, -5, -1, 1, -5, 1, 1, -5]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const green = (x, y) => {
+        const pixel = new Uint8Array(4);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel[1] === 255;
+    };
+
+    const session = await navigator.xr.requestSession('inline');
+    same([session.renderState.baseLayer, session.renderState.inlineVerticalFieldOfView.toFixed(4),
+        [...session.inputSources].length, session.visibilityState], [null, '1.5708', 0, 'visible'], 'session');
+    session.updateRenderState({baseLayer: new XRWebGLLayer(session, gl), depthNear: 1, depthFar: 9});
+    same([session.renderState.baseLayer, session.renderState.depthNear], [null, 0.1], 'not yet');
+    const viewer = await session.requestReferenceSpace('viewer');
+    same(await failure(() => session.requestReferenceSpace('local')), 'NotSupportedError', 'space');
+
+    const frame = () => new Promise((resolve, reject) => session.requestAnimationFrame((time, frame) => {
+        try {
+            const {baseLayer} = session.renderState;
+            // The page turns and moves the camera with a space of its own.
+            const space = viewer.getOffsetReferenceSpace(camera);
+            const pose = frame.getViewerPose(space), [view] = pose.views;
+            const {x, y, width, height} = baseLayer.getViewport(view);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, baseLayer.framebuffer);
+            gl.viewport(x, y, width, height);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.uniformMatrix4fv(gl.getUniformLocation(program, 'projection'), false, view.projectionMatrix);
+            gl.uniformMatrix4fv(gl.getUniformLocation(program, 'view'), false,
+                view.transform.inverse.matrix);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            resolve({time, frame, pose, view, size: [x, y, width, height], space});
+        } catch (error) { reject(error); }
+    }));
+    let camera = new XRRigidTransform();
+    let cancelled = false;
+    session.cancelAnimationFrame(session.requestAnimationFrame(() => { cancelled = true; }));
+    const first = await frame();
+    same([cancelled, session.renderState.depthNear, first.size, first.view.eye,
+        first.pose.emulatedPosition, typeof first.time], [false, 1, [0, 0, 200, 100], 'none', true, 'number'],
+    'frame');
+    near(first.view.projectionMatrix,
+        [0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, -10 / 8, -1, 0, 0, -18 / 8, 0], 'projection');
+    // Five away, one unit is ten pixels of this height.
+    same([green(100, 50), green(92, 42), green(88, 50), green(100, 38)], [true, true, false, false], 'ahead');
+    same(await failure(() => first.frame.getViewerPose(viewer)), 'InvalidStateError', 'late');
+
+    // Moving the origin to the right moves the scene to the right.
+    camera = new XRRigidTransform({x: 4});
+    const moved = await frame();
+    near([moved.view.transform.position.x], [-4], 'position');
+    same([green(100, 50), green(140, 50), green(128, 50)], [false, true, false], 'aside');
+
+    // Half a turn puts it behind the viewer.
+    camera = new XRRigidTransform({}, {y: 3, w: 0});
+    await frame();
+    same([green(100, 50), green(20, 50)], [false, false], 'behind');
+
+    session.updateRenderState({inlineVerticalFieldOfView: 2 * Math.atan(0.25)});
+    camera = new XRRigidTransform();
+    await frame();
+    same([green(65, 50), green(100, 12), green(55, 50)], [true, true, false], 'closer');
+
+    let ended = 0;
+    session.onend = event => { ended += event.session === session && event.isTrusted; };
+    await session.end();
+    same([ended, session.requestAnimationFrame(() => {}), session.visibilityState], [1, 0, 'hidden'], 'end');
+    same(await failure(() => session.end()), 'InvalidStateError', 'twice');
+    document.title = `${checks} WebXR checks passed`;
+})().catch(error => { document.title = 'failed: ' + error.message; });
+</script>

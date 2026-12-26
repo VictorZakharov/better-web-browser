@@ -50,6 +50,9 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
         .capture_hook("__receiveClipboardUpdate")
         .map_err(|error| format!("capture Clipboard completion hook: {error}"))?;
     context
+        .capture_hook("__receiveDeviceUpdate")
+        .map_err(|error| format!("capture device completion hook: {error}"))?;
+    context
         .capture_hook("__receiveCredentialUpdate")
         .map_err(|error| format!("capture credential completion hook: {error}"))?;
     context

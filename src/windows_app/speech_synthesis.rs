@@ -1,7 +1,7 @@
 //! Browser-owned speech synthesis. Page code never receives a COM interface or audio handle.
 
 mod dispatch;
-mod sapi;
+pub(super) mod sapi;
 
 use self::sapi::SapiVoice;
 use super::tabs::TabId;

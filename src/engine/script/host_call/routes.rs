@@ -24,6 +24,7 @@ const HANDLERS: &[Handler] = &[
     popover::dispatch,
     clipboard::dispatch,
     credential::dispatch,
+    device::dispatch,
     file_picker::dispatch,
     text_selection::dispatch,
     super::super::wake_lock_host::dispatch,

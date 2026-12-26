@@ -4,6 +4,7 @@ mod broadcast_channel;
 mod clipboard;
 mod credential;
 mod database;
+mod device;
 mod fetch;
 mod file_picker;
 mod geolocation;
@@ -248,6 +249,7 @@ impl ChildConnection {
             BrowserMessage::SensorUpdate(update) => self.deliver_sensor_update(update),
             BrowserMessage::ClipboardUpdate(update) => self.deliver_clipboard_update(update),
             BrowserMessage::CredentialUpdate(update) => self.deliver_credential_update(update),
+            BrowserMessage::DeviceUpdate(update) => self.deliver_device_update(update),
             BrowserMessage::WorkerServiceUpdate(update) => self.deliver_worker_service(update),
             BrowserMessage::PeerSocketUpdate(update) => self.deliver_peer_socket_update(update),
             BrowserMessage::FilePickerUpdate(update) => self.deliver_file_picker_update(update),

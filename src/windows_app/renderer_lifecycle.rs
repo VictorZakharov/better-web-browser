@@ -107,6 +107,7 @@ impl BrowserState {
         self.retire_notifications_for_tab(id);
         self.retire_permissions_for_tab(id);
         self.retire_credentials_for_tab(id);
+        self.retire_hardware_for_tab(id);
         self.retire_geolocation_for_tab(id);
         self.retire_media_devices_for_tab(id);
         self.retire_capture_for_document(id);

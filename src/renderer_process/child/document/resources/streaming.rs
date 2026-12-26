@@ -44,6 +44,7 @@ impl DocumentRuntime {
         self.start_pending_sensor_requests(connection)?;
         self.start_pending_clipboard_requests(connection)?;
         self.start_pending_credential_requests(connection)?;
+        self.start_pending_device_requests(connection)?;
         self.send_peer_socket_commands(connection)?;
         for action in std::mem::take(&mut self.pending_websockets) {
             connection.send_websocket_command(crate::renderer_protocol::WebSocketCommand {
@@ -305,6 +306,8 @@ impl DocumentRuntime {
             .append(&mut outcome.clipboard_actions);
         self.pending_credential_requests
             .append(&mut outcome.credential_actions);
+        self.pending_device_requests
+            .append(&mut outcome.device_actions);
         self.pending_worker_actions
             .append(&mut outcome.worker_actions);
         // Abort and chained Fetch actions produced by a network callback belong to the same

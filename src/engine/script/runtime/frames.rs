@@ -331,6 +331,9 @@ impl ScriptRuntime {
             .credential_actions
             .append(&mut self.host.borrow_mut().pending_credential_actions);
         outcome
+            .device_actions
+            .append(&mut self.host.borrow_mut().pending_device_actions);
+        outcome
             .file_picker_actions
             .append(&mut self.host.borrow_mut().pending_file_picker_actions);
         outcome

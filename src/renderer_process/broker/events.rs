@@ -74,6 +74,7 @@ impl EventSender {
                 | RendererEvent::SensorRequest(_)
                 | RendererEvent::ClipboardRequest(_)
                 | RendererEvent::CredentialRequest(_)
+                | RendererEvent::DeviceRequest(_)
                 | RendererEvent::WorkerServiceRequest(_)
                 | RendererEvent::PeerSocketCommand(_)
                 | RendererEvent::FilePickerRequest(_)
@@ -277,6 +278,7 @@ fn event_document(event: &RendererEvent) -> Option<crate::renderer_protocol::Doc
         RendererEvent::SensorRequest(request) => Some(request.document),
         RendererEvent::ClipboardRequest(request) => Some(request.document),
         RendererEvent::CredentialRequest(request) => Some(request.document),
+        RendererEvent::DeviceRequest(request) => Some(request.document),
         RendererEvent::WorkerServiceRequest(request) => Some(request.document),
         RendererEvent::PeerSocketCommand(command) => Some(command.document),
         RendererEvent::FilePickerRequest(request) => Some(request.document),

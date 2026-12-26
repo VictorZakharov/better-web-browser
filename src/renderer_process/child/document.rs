@@ -96,6 +96,7 @@ pub(super) struct DocumentRuntime {
     pending_sensor_requests: Vec<crate::engine::ScriptSensorAction>,
     pending_clipboard_requests: Vec<crate::engine::ScriptClipboardAction>,
     pending_credential_requests: Vec<crate::engine::ScriptCredentialAction>,
+    pending_device_requests: Vec<crate::engine::ScriptDeviceAction>,
     file_pickers: HashMap<u64, crate::renderer_protocol::FileSelectionAssembler>,
     active_script_fetches: HashMap<u64, u32>,
     pending_worker_actions: Vec<ScriptWorkerAction>,

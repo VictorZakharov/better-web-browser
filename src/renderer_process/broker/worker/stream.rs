@@ -291,6 +291,23 @@ impl Broker {
         }
     }
 
+    pub(super) fn process_device_updates(&mut self) {
+        while self.writer().has_page_command_capacity() {
+            let Ok(update) = self.resources().device_updates.try_recv() else {
+                break;
+            };
+            if self.active_document != Some(update.document) {
+                continue;
+            }
+            // The sink has validated it.
+            let message = BrowserMessage::DeviceUpdate(update);
+            if let Err(error) = self.writer().send_browser(&message) {
+                self.protocol_failure(error.to_string());
+                break;
+            }
+        }
+    }
+
     pub(super) fn register_fetch_response_policies(
         &mut self,
         requests: &[RendererFetchRequest],
