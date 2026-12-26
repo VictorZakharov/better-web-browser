@@ -95,6 +95,7 @@ impl ResolvedEdges {
 
 mod display;
 pub use display::Display;
+pub(super) use display::DisplayKeyword;
 mod truncation;
 pub use truncation::{BoxOrient, LineClamp, TextOverflow};
 

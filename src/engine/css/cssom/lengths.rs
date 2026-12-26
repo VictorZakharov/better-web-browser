@@ -1,6 +1,6 @@
 use super::{Length, serialize_number, serialize_px};
 
-pub(super) fn serialize_computed_length(value: Length, font_size: f32) -> String {
+pub(in crate::engine::css) fn serialize_computed_length(value: Length, font_size: f32) -> String {
     let value = match value {
         Length::Math(value) => value
             .map_lengths(&|length| match length {

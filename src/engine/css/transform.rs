@@ -7,7 +7,6 @@ mod interpolation;
 pub(crate) mod motion;
 pub(crate) mod origin;
 mod parser;
-pub(super) mod properties;
 mod serialization;
 pub(in crate::engine::css) mod svg_attribute;
 pub(crate) use interpolation::interpolate;

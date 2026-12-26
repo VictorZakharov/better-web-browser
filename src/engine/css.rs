@@ -34,7 +34,7 @@ pub use content::GeneratedContent;
 pub(crate) use cssom::{diagnostic_custom_properties, resolved_property_value};
 use cssparser::{Parser, ParserInput, ToCss, Token};
 pub(crate) use layers::cssom_layer_names;
-use properties::{apply_declaration, parse_text_spacing};
+use properties::apply_declaration;
 pub use public_types::*;
 pub(crate) use selector_match::{CompiledSelectorList, compile_selector_list};
 use selector_model::*;
