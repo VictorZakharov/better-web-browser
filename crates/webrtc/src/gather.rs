@@ -33,37 +33,58 @@ pub struct IceServer {
 /// `stun:host[:port]` or `turn:host[:port][?transport=udp|tcp]`, and their TLS forms.
 /// https://www.rfc-editor.org/rfc/rfc7064, https://www.rfc-editor.org/rfc/rfc7065
 pub fn parse_server_url(url: &str) -> Result<IceServer> {
-    let invalid = || {
+    server(url).ok_or_else(|| {
         Error::new(
             ErrorKind::Syntax,
             format!("{url:?} is not a STUN or TURN URL"),
         )
-    };
-    let (scheme, rest) = url.split_once(':').ok_or_else(invalid)?;
+    })
+}
+
+fn server(url: &str) -> Option<IceServer> {
+    let (scheme, rest) = url.split_once(':')?;
     let (relay, secure) = match &*scheme.to_ascii_lowercase() {
         "stun" => (false, false),
         "stuns" => (false, true),
         "turn" => (true, false),
         "turns" => (true, true),
-        _ => return Err(invalid()),
+        _ => return None,
     };
-    let (address, transport) = match rest.split_once('?') {
-        None => (rest, None),
-        Some((address, query)) => {
-            let transport = query.strip_prefix("transport=").ok_or_else(invalid)?;
-            if !relay || !matches!(transport, "udp" | "tcp") {
-                return Err(invalid());
-            }
-            (address, Some(transport))
-        }
+    let (address, tcp) = split_transport(rest, relay)?;
+    let (host, port) = split_port(address)?;
+    let port = match port {
+        None if secure => 5349,
+        None => 3478,
+        Some(port) => port.parse().ok()?,
     };
+    Some(IceServer {
+        relay,
+        host: host.into(),
+        port,
+        usable: !secure && !tcp,
+        user: String::new(),
+        password: String::new(),
+    })
+}
+
+/// The address, and whether the query asks for TCP. Only a relay may have a query.
+fn split_transport(rest: &str, relay: bool) -> Option<(&str, bool)> {
+    let Some((address, query)) = rest.split_once('?') else {
+        return Some((rest, false));
+    };
+    let transport = query.strip_prefix("transport=")?;
+    (relay && matches!(transport, "udp" | "tcp")).then_some((address, transport == "tcp"))
+}
+
+/// The host, and the port if there is one. IPv6 addresses have brackets.
+fn split_port(address: &str) -> Option<(&str, Option<&str>)> {
     let (host, port) = if let Some(literal) = address.strip_prefix('[') {
-        let (host, port) = literal.split_once(']').ok_or_else(invalid)?;
-        host.parse::<std::net::Ipv6Addr>().map_err(|_| invalid())?;
-        let port = match port.strip_prefix(':') {
-            Some(port) => Some(port),
-            None if port.is_empty() => None,
-            None => return Err(invalid()),
+        let (host, port) = literal.split_once(']')?;
+        host.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if port.is_empty() {
+            None
+        } else {
+            Some(port.strip_prefix(':')?)
         };
         (host, port)
     } else {
@@ -74,22 +95,7 @@ pub fn parse_server_url(url: &str) -> Result<IceServer> {
     };
     let valid =
         |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':');
-    if host.is_empty() || !host.bytes().all(valid) {
-        return Err(invalid());
-    }
-    let port = match port {
-        None if secure => 5349,
-        None => 3478,
-        Some(port) => port.parse().map_err(|_| invalid())?,
-    };
-    Ok(IceServer {
-        relay,
-        host: host.into(),
-        port,
-        usable: !secure && transport != Some("tcp"),
-        user: String::new(),
-        password: String::new(),
-    })
+    (!host.is_empty() && host.bytes().all(valid)).then_some((host, port))
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -43,6 +43,14 @@ pub(super) struct Traffic {
     pub messages_received: u64,
 }
 
+fn gathering_state(gathering: Gathering) -> &'static str {
+    match gathering {
+        Gathering::New => "new",
+        Gathering::Running => "gathering",
+        Gathering::Complete => "complete",
+    }
+}
+
 impl Peer {
     fn connection_state(&self) -> &'static str {
         match (self.ice, self.dtls) {
@@ -55,9 +63,8 @@ impl Peer {
         }
     }
 
-    /// Everything that attributes show.
-    pub fn snapshot(&self) -> Value {
-        let ice = match self.ice {
+    fn ice_state(&self) -> &'static str {
+        match self.ice {
             _ if self.closed => "closed",
             Ice::New => "new",
             Ice::Checking => "checking",
@@ -65,20 +72,22 @@ impl Peer {
             Ice::Completed => "completed",
             Ice::Disconnected => "disconnected",
             Ice::Failed => "failed",
-        };
-        let dtls = match self.dtls {
+        }
+    }
+
+    fn dtls_state(&self) -> &'static str {
+        match self.dtls {
             _ if self.closed => "closed",
             Dtls::New => "new",
             Dtls::Connecting => "connecting",
             Dtls::Connected => "connected",
             Dtls::Closed => "closed",
             Dtls::Failed => "failed",
-        };
-        let gathering = match self.gathering {
-            Gathering::New => "new",
-            Gathering::Running => "gathering",
-            Gathering::Complete => "complete",
-        };
+        }
+    }
+
+    /// Everything that attributes show.
+    pub fn snapshot(&self) -> Value {
         let negotiator = &self.negotiator;
         let local = |applied: &Option<Applied>| {
             applied.as_ref().map(
@@ -92,10 +101,10 @@ impl Peer {
         };
         json!({
             "signaling": if self.closed { "closed" } else { negotiator.signaling.name() },
-            "ice": ice,
-            "dtls": dtls,
+            "ice": self.ice_state(),
+            "dtls": self.dtls_state(),
             "connection": self.connection_state(),
-            "gathering": gathering,
+            "gathering": gathering_state(self.gathering),
             "currentLocal": local(&negotiator.current_local),
             "pendingLocal": local(&negotiator.pending_local),
             "currentRemote": remote(&negotiator.current_remote),

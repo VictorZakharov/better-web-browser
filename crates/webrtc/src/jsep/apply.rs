@@ -1,5 +1,6 @@
 //! Applies descriptions: `setLocalDescription` and `setRemoteDescription`.
 
+use super::checks::{check_answer, check_connected, is_allowed};
 use super::*;
 
 impl Negotiator {
@@ -51,16 +52,7 @@ impl Negotiator {
         text: &str,
         signaling: Signaling,
     ) -> Result<Description> {
-        use Signaling::{
-            HaveLocalOffer, HaveLocalProvisional, HaveRemoteOffer, HaveRemoteProvisional, Stable,
-        };
-        let allowed = match (side, kind) {
-            (Side::Local, Kind::Offer) => matches!(signaling, Stable | HaveLocalOffer),
-            (Side::Local, _) => matches!(signaling, HaveRemoteOffer | HaveLocalProvisional),
-            (Side::Remote, Kind::Offer) => matches!(signaling, Stable | HaveRemoteOffer),
-            (Side::Remote, _) => matches!(signaling, HaveLocalOffer | HaveRemoteProvisional),
-        };
-        if !allowed {
+        if !is_allowed(side, kind, signaling) {
             return Err(Error::new(
                 ErrorKind::InvalidState,
                 format!(
@@ -77,58 +69,21 @@ impl Negotiator {
         }
         let description =
             Description::parse(text).map_err(|reason| Error::new(ErrorKind::Sdp, reason))?;
-        let invalid = |reason: &str| Err(Error::new(ErrorKind::InvalidAccess, reason));
+        let invalid = |reason: &str| Error::new(ErrorKind::InvalidAccess, reason);
         let offer = match (side, kind) {
             (_, Kind::Offer) => None,
             (Side::Local, _) => self.pending_remote.as_ref(),
             (Side::Remote, _) => self.pending_local.as_ref(),
         };
         if let Some(offer) = offer {
-            let same = |ours: &Section, theirs: &Section| {
-                ours.mid == theirs.mid && ours.kind == theirs.kind
-            };
-            let offered = &offer.description.sections;
-            if offered.len() != description.sections.len()
-                || !offered
-                    .iter()
-                    .zip(&description.sections)
-                    .all(|(ours, theirs)| same(ours, theirs))
-            {
-                return invalid("the answer's sections differ from the offer's");
-            }
-            let either = description
-                .sections
-                .iter()
-                .any(|section| section.transport.setup == Some(Setup::Either));
-            if kind == Kind::Answer && either {
-                return invalid("an answer has to settle a=setup");
-            }
+            check_answer(kind, &description, &offer.description).map_err(invalid)?;
         }
         let connected = description
             .sections
             .iter()
             .filter(|section| !description.is_rejected(section))
             .collect::<Vec<_>>();
-        if connected.iter().any(|section| {
-            section.transport.ice_user.is_empty() || section.transport.ice_password.is_empty()
-        }) {
-            return invalid("a section has no a=ice-ufrag or a=ice-pwd");
-        }
-        if connected
-            .iter()
-            .any(|section| section.transport.fingerprint.is_empty())
-        {
-            return invalid("a section has no a=fingerprint");
-        }
-        if kind != Kind::Offer && connected.len() > 1 {
-            // Breeze offers to bundle everything and refuses what an offer leaves outside.
-            let separate = connected
-                .iter()
-                .any(|section| !description.bundle.contains(&section.mid));
-            if separate {
-                return invalid("the answer does not bundle every section");
-            }
-        }
+        check_connected(kind, &description, &connected).map_err(invalid)?;
         if side == Side::Local {
             self.check_own(kind, &description, &connected)?;
         }
@@ -226,48 +181,41 @@ impl Negotiator {
             if section.kind == sdp::Kind::Application {
                 self.data = Some(section.mid.clone());
             }
-            if !section.kind.is_media() || self.find_mid(&section.mid).is_some() {
-                continue;
+            if section.kind.is_media() && self.find_mid(&section.mid).is_none() {
+                self.receive_section(section);
             }
-            let free = section.direction.sends().then(|| {
-                self.transceivers.iter_mut().find(|transceiver| {
-                    transceiver.by_add_track
-                        && transceiver.mid.is_none()
-                        && transceiver.kind == section.kind
-                        && !transceiver.stopping
-                        && !transceiver.stopped
-                })
-            });
-            // A section that only receives can use what `addTrack` prepared as well.
-            let free = match free {
-                Some(found) => found,
-                None => self.transceivers.iter_mut().find(|transceiver| {
-                    transceiver.by_add_track
-                        && transceiver.mid.is_none()
-                        && transceiver.kind == section.kind
-                        && section.direction.receives()
-                        && !transceiver.stopping
-                        && !transceiver.stopped
-                }),
-            };
-            if let Some(transceiver) = free {
-                transceiver.mid = Some(section.mid.clone());
-                continue;
-            }
-            let id = self.add_transceiver(TransceiverOptions {
-                kind: section.kind.clone(),
-                direction: Direction::RecvOnly,
-                track: String::new(),
-                streams: Vec::new(),
-                by_add_track: false,
-            });
-            let transceiver = self.transceivers.last_mut().expect("just added");
-            debug_assert_eq!(transceiver.id, id);
-            transceiver.mid = Some(section.mid.clone());
-            transceiver.by_remote = true;
         }
         self.pending_remote = Some(applied);
         self.signaling = Signaling::HaveRemoteOffer;
+    }
+
+    /// Finds or adds the transceiver of a section that the other side added.
+    fn receive_section(&mut self, section: &Section) {
+        // A section that only receives can use what `addTrack` prepared as well.
+        let direction = section.direction;
+        let prepared = self.transceivers.iter_mut().find(|transceiver| {
+            (direction.sends() || direction.receives())
+                && transceiver.by_add_track
+                && transceiver.mid.is_none()
+                && transceiver.kind == section.kind
+                && !transceiver.stopping
+                && !transceiver.stopped
+        });
+        if let Some(transceiver) = prepared {
+            transceiver.mid = Some(section.mid.clone());
+            return;
+        }
+        let id = self.add_transceiver(TransceiverOptions {
+            kind: section.kind.clone(),
+            direction: Direction::RecvOnly,
+            track: String::new(),
+            streams: Vec::new(),
+            by_add_track: false,
+        });
+        let transceiver = self.transceivers.last_mut().expect("just added");
+        debug_assert_eq!(transceiver.id, id);
+        transceiver.mid = Some(section.mid.clone());
+        transceiver.by_remote = true;
     }
 
     /// Starts and ends incoming tracks as the remote side's directions say.
@@ -297,24 +245,8 @@ impl Negotiator {
                 && !transceiver.stopping
                 && (transceiver.remote.receiving || side == Side::Remote)
                 && wanted;
-            let mut streams: Vec<String> = section
-                .streams
-                .iter()
-                .map(|(stream, _)| stream.clone())
-                .filter(|stream| stream != "-" && !stream.is_empty())
-                .collect();
-            streams.dedup();
-            let track = section
-                .streams
-                .first()
-                .map(|(_, track)| track.clone())
-                .unwrap_or_default();
             let next = if receiving {
-                Remote {
-                    receiving,
-                    track,
-                    streams,
-                }
+                incoming(section)
             } else {
                 Remote {
                     receiving: false,
@@ -433,5 +365,26 @@ impl Transceiver {
     /// there before.
     fn used_or(&self, saved: &Saved) -> bool {
         self.by_add_track || saved.transceivers.iter().any(|before| before.id == self.id)
+    }
+}
+
+/// The track and streams that a sending section announces.
+fn incoming(section: &Section) -> Remote {
+    let mut streams: Vec<String> = section
+        .streams
+        .iter()
+        .map(|(stream, _)| stream.clone())
+        .filter(|stream| stream != "-" && !stream.is_empty())
+        .collect();
+    streams.dedup();
+    let track = section
+        .streams
+        .first()
+        .map(|(_, track)| track.clone())
+        .unwrap_or_default();
+    Remote {
+        receiving: true,
+        track,
+        streams,
     }
 }

@@ -10,74 +10,90 @@ pub(super) fn description(text: &str) -> Result<Description, String> {
     if text.len() > MAX_BYTES {
         return Err("the description is too long".into());
     }
-    let mut result = Description::default();
-    let mut session = Transport::default();
-    let mut session_direction = Direction::default();
-    let mut ended = false;
-    let mut has_version = false;
+    let mut parser = Parser::default();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() {
             continue;
         }
-        let fail = |reason: &str| format!("line {}: {reason}", index + 1);
-        let (kind, value) = line
-            .split_once('=')
+        line.split_once('=')
             .filter(|(kind, _)| kind.len() == 1)
-            .ok_or_else(|| fail("expected <type>=<value>"))?;
-        if !has_version && kind != "v" {
-            return Err(fail("a description starts with v=0"));
+            .ok_or("expected <type>=<value>")
+            .and_then(|(kind, value)| parser.line(kind, value))
+            .map_err(|reason| format!("line {}: {reason}", index + 1))?;
+    }
+    if !parser.has_version {
+        return Err("a description starts with v=0".into());
+    }
+    finish(&mut parser.result, parser.ended)?;
+    Ok(parser.result)
+}
+
+#[derive(Default)]
+struct Parser {
+    result: Description,
+    /// What the lines before the first section say for all of them.
+    session: Transport,
+    direction: Direction,
+    ended: bool,
+    has_version: bool,
+}
+
+impl Parser {
+    fn line(&mut self, kind: &str, value: &str) -> Result<(), &'static str> {
+        if !self.has_version && kind != "v" {
+            return Err("a description starts with v=0");
         }
         match kind {
-            "v" if value.trim() == "0" => has_version = true,
-            "v" => return Err(fail("unknown version")),
-            "o" => {
-                let mut fields = value.split_whitespace().skip(1);
-                let mut number = || fields.next().and_then(|field| field.parse().ok());
-                result.session = number().ok_or_else(|| fail("bad session number"))?;
-                result.version = number().ok_or_else(|| fail("bad session version"))?;
-            }
-            "m" => {
-                if result.sections.len() == MAX_SECTIONS {
-                    return Err(fail("too many sections"));
-                }
-                let mut section = media_line(value).ok_or_else(|| fail("bad media section"))?;
-                section.transport = session.clone();
-                section.direction = session_direction;
-                result.sections.push(section);
-            }
+            "v" if value.trim() == "0" => self.has_version = true,
+            "v" => return Err("unknown version"),
+            "o" => self.origin(value)?,
+            "m" => self.media(value)?,
             "a" => {
                 let (name, value) = value.split_once(':').unwrap_or((value, ""));
-                match result.sections.last_mut() {
-                    Some(section) => section_attribute(section, name, value),
-                    None if name == "group" => {
-                        if let Some(mids) = value.strip_prefix("BUNDLE") {
-                            result.bundle = mids.split_whitespace().map(Into::into).collect();
-                        }
-                        Some(())
-                    }
-                    None if name == "end-of-candidates" => {
-                        ended = true;
-                        Some(())
-                    }
-                    None => match Direction::parse(name) {
-                        Some(direction) => {
-                            session_direction = direction;
-                            Some(())
-                        }
-                        None => transport_attribute(&mut session, name, value),
-                    },
-                }
-                .ok_or_else(|| fail("bad attribute"))?;
+                self.attribute(name, value).ok_or("bad attribute")?;
             }
             _ => {}
         }
+        Ok(())
     }
-    if !has_version {
-        return Err("a description starts with v=0".into());
+
+    fn origin(&mut self, value: &str) -> Result<(), &'static str> {
+        let mut fields = value.split_whitespace().skip(1);
+        let mut number = || fields.next().and_then(|field| field.parse().ok());
+        self.result.session = number().ok_or("bad session number")?;
+        self.result.version = number().ok_or("bad session version")?;
+        Ok(())
     }
-    finish(&mut result, ended)?;
-    Ok(result)
+
+    fn media(&mut self, value: &str) -> Result<(), &'static str> {
+        if self.result.sections.len() == MAX_SECTIONS {
+            return Err("too many sections");
+        }
+        let mut section = media_line(value).ok_or("bad media section")?;
+        section.transport = self.session.clone();
+        section.direction = self.direction;
+        self.result.sections.push(section);
+        Ok(())
+    }
+
+    fn attribute(&mut self, name: &str, value: &str) -> Option<()> {
+        if let Some(section) = self.result.sections.last_mut() {
+            return section_attribute(section, name, value);
+        }
+        if name == "group" {
+            if let Some(mids) = value.strip_prefix("BUNDLE") {
+                self.result.bundle = mids.split_whitespace().map(Into::into).collect();
+            }
+        } else if name == "end-of-candidates" {
+            self.ended = true;
+        } else if let Some(direction) = Direction::parse(name) {
+            self.direction = direction;
+        } else {
+            return transport_attribute(&mut self.session, name, value);
+        }
+        Some(())
+    }
 }
 
 fn finish(result: &mut Description, ended: bool) -> Result<(), String> {
@@ -153,26 +169,29 @@ fn transport_attribute(transport: &mut Transport, name: &str, value: &str) -> Op
                 .to_ascii_lowercase()
                 .starts_with("sha-256 ") =>
         {
-            let (hash, bytes) = value.split_once(' ')?;
-            let valid = bytes
-                .split(':')
-                .all(|byte| byte.len() == 2 && u8::from_str_radix(byte, 16).is_ok());
-            if !valid {
-                return None;
-            }
-            transport.fingerprint = format!("{} {}", hash.to_ascii_lowercase(), bytes.trim());
+            transport.fingerprint = fingerprint(value)?;
         }
-        "setup" => {
-            transport.setup = Some(match value {
-                "actpass" => Setup::Either,
-                "active" => Setup::Active,
-                "passive" => Setup::Passive,
-                _ => return None,
-            });
-        }
+        "setup" => transport.setup = Some(setup(value)?),
         _ => {}
     }
     Some(())
+}
+
+fn fingerprint(value: &str) -> Option<String> {
+    let (hash, bytes) = value.split_once(' ')?;
+    let valid = bytes
+        .split(':')
+        .all(|byte| byte.len() == 2 && u8::from_str_radix(byte, 16).is_ok());
+    valid.then(|| format!("{} {}", hash.to_ascii_lowercase(), bytes.trim()))
+}
+
+fn setup(value: &str) -> Option<Setup> {
+    match value {
+        "actpass" => Some(Setup::Either),
+        "active" => Some(Setup::Active),
+        "passive" => Some(Setup::Passive),
+        _ => None,
+    }
 }
 
 fn ice_text(value: &str, shortest: usize) -> Option<String> {
@@ -188,53 +207,51 @@ fn section_attribute(section: &mut Section, name: &str, value: &str) -> Option<(
         section.direction = direction;
         return Some(());
     }
-    let codec = |section: &mut Section, value: &str| -> Option<(Vec<usize>, String)> {
-        let (payload, rest) = value.split_once(' ')?;
-        let matching = section
-            .codecs
-            .iter()
-            .enumerate()
-            .filter(|(_, codec)| payload == "*" || payload.parse() == Ok(codec.payload))
-            .map(|(index, _)| index)
-            .collect();
-        Some((matching, rest.trim().into()))
-    };
     match name {
         "mid" => section.mid = value.trim().into(),
-        "rtpmap" => {
-            let (matching, name) = codec(section, value)?;
-            for index in matching {
-                section.codecs[index].name.clone_from(&name);
-            }
-        }
-        "fmtp" => {
-            let (matching, parameters) = codec(section, value)?;
-            for index in matching {
-                section.codecs[index].parameters.clone_from(&parameters);
-            }
-        }
-        "rtcp-fb" => {
-            let (matching, feedback) = codec(section, value)?;
-            for index in matching {
-                section.codecs[index].feedback.push(feedback.clone());
-            }
-        }
-        "extmap" => {
-            let (id, uri) = value.split_once(' ')?;
-            let id = id.split('/').next()?.parse().ok()?;
-            let uri = uri.split_whitespace().next()?;
-            section.extensions.push((id, uri.into()));
-        }
+        "rtpmap" | "fmtp" | "rtcp-fb" => codec_attribute(&mut section.codecs, name, value)?,
+        "extmap" => section.extensions.push(extension(value)?),
         "msid" => {
             let (stream, track) = value.split_once(' ').unwrap_or((value, ""));
             section.streams.push((stream.into(), track.trim().into()));
         }
         "candidate" => section.candidates.push(format!("candidate:{value}")),
         "end-of-candidates" => section.candidates_complete = true,
-        "sctp-port" => section.sctp_port = Some(value.trim().parse().ok()?),
-        "max-message-size" => section.max_message_size = Some(value.trim().parse().ok()?),
+        "sctp-port" | "max-message-size" => data_attribute(section, name, value)?,
         "bundle-only" => section.bundle_only = true,
         _ => transport_attribute(&mut section.transport, name, value)?,
     }
     Some(())
+}
+
+/// `<payload type> <text>` about one codec, or about all of them for the payload type `*`.
+fn codec_attribute(codecs: &mut [Codec], name: &str, value: &str) -> Option<()> {
+    let (payload, text) = value.split_once(' ')?;
+    let text = text.trim();
+    let about = |codec: &&mut Codec| payload == "*" || payload.parse() == Ok(codec.payload);
+    for codec in codecs.iter_mut().filter(about) {
+        match name {
+            "rtpmap" => codec.name = text.into(),
+            "fmtp" => codec.parameters = text.into(),
+            _ => codec.feedback.push(text.into()),
+        }
+    }
+    Some(())
+}
+
+fn data_attribute(section: &mut Section, name: &str, value: &str) -> Option<()> {
+    let value = value.trim();
+    if name == "sctp-port" {
+        section.sctp_port = Some(value.parse().ok()?);
+    } else {
+        section.max_message_size = Some(value.parse().ok()?);
+    }
+    Some(())
+}
+
+fn extension(value: &str) -> Option<(u8, String)> {
+    let (id, uri) = value.split_once(' ')?;
+    let id = id.split('/').next()?.parse().ok()?;
+    let uri = uri.split_whitespace().next()?;
+    Some((id, uri.into()))
 }
