@@ -11,7 +11,7 @@ use std::time::Duration;
 fn held_mouse_button_survives_motion_across_renderer_boundary() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let session = RendererSession::launch(options()).unwrap();
-    let initial = load_html_document(
+    let initial = load_scripted_html_document(
         &session,
         240,
         r#"<!doctype html><style>html,body{margin:0}#pad{width:300px;height:100px;background:red}</style>
@@ -79,7 +79,7 @@ fn held_mouse_button_survives_motion_across_renderer_boundary() {
 fn pointer_trace(actions: &[(PointerPhase, PointerButton, u8)]) -> String {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let session = RendererSession::launch(options()).unwrap();
-    let initial = load_html_document(
+    let initial = load_scripted_html_document(
         &session,
         241,
         include_str!("../fixtures/pointer-buttons.html"),
