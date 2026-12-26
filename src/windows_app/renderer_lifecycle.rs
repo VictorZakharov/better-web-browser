@@ -1,6 +1,7 @@
 //! Nonblocking ownership of one sandboxed renderer lifecycle per browser tab.
 
 mod event_batch;
+mod event_routing;
 mod events;
 mod exit;
 mod monitor;

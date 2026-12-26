@@ -1,9 +1,12 @@
 //! Win32 subclass and browser-window message dispatch.
 
+mod application;
 mod commands;
 mod completions;
+mod controls;
 mod environment;
 mod input;
+mod pointer;
 mod timers;
 
 use super::tabs::{KeyModifiers, TabId, TabStripHit};
@@ -67,26 +70,24 @@ unsafe fn dispatch_window_message(
     wparam: Wparam,
     lparam: Lparam,
 ) -> Lresult {
-    if let Some(result) = environment::dispatch(state, window, message, wparam, lparam) {
+    let event = WindowMessage {
+        window,
+        message,
+        wparam,
+        lparam,
+    };
+    const GROUPS: [MessageGroup; 6] = [
+        environment::dispatch,
+        application::dispatch,
+        controls::dispatch,
+        completions::dispatch,
+        pointer::dispatch,
+        viewport_event,
+    ];
+    if let Some(result) = GROUPS.iter().find_map(|dispatch| dispatch(state, event)) {
         return result;
     }
     match message {
-        notifications::shell::WM_APP_NOTIFICATION => {
-            state.handle_notification_shell_event(wparam as u32, lparam as u32);
-            0
-        }
-        geolocation::WM_APP_GEOLOCATION => {
-            state.tick_geolocation();
-            0
-        }
-        media_devices::WM_APP_MEDIA_DEVICES => {
-            state.tick_media_devices();
-            0
-        }
-        capture::WM_APP_CAPTURE => {
-            state.tick_capture();
-            0
-        }
         WM_CREATE => {
             state.refresh_display_timing(true);
             if state.create_controls().is_err() {
@@ -95,296 +96,12 @@ unsafe fn dispatch_window_message(
             state.initialize_accessibility();
             0
         }
-        WM_GETOBJECT => state
-            .handle_accessibility_getobject(wparam, lparam)
-            .unwrap_or_else(|| DefWindowProcW(window, message, wparam, lparam)),
-        WM_COMMAND => commands::dispatch(state, wparam),
-        WM_DRAWITEM => {
-            let item = &*(lparam as *const DrawItemStruct);
-            if matches!(
-                item.control_id as usize,
-                ID_BACK | ID_FORWARD | ID_RELOAD | ID_GO | ID_TASK_MANAGER | ID_READER | ID_OPTIONS
-            ) {
-                state.paint_chrome_button(item);
-                1
-            } else if let Some(index) = (item.control_id as usize).checked_sub(ID_PAGE_CONTROL_BASE)
-                && index < state.page_controls.len()
-            {
-                state.paint_page_button(item, index);
-                1
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
-        WM_CTLCOLOREDIT if lparam as Hwnd == state.controls.address => {
-            let dc = wparam as Hdc;
-            SetTextColor(dc, CHROME_THEME.text);
-            SetBkColor(dc, CHROME_THEME.field);
-            state.omnibox_brush as Lresult
-        }
-        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
-            let control_window = lparam as Hwnd;
-            if let Some(control) = state
-                .page_controls
-                .iter()
-                .find(|control| control.window == control_window)
-            {
-                let dc = wparam as Hdc;
-                SetTextColor(dc, control.spec.text_color.to_colorref());
-                SetBkColor(dc, control.spec.background_color.to_colorref());
-                control.brush as Lresult
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
-        WM_TIMER if timers::dispatch(state, wparam) => 0,
-        WM_APP_CHROME_INVALIDATE => {
-            let toolbar = Rect {
-                left: 0,
-                top: 0,
-                right: state.chrome.status.right,
-                bottom: state.toolbar_height(),
-            };
-            InvalidateRect(window, &toolbar, 0);
-            state.refresh_accessibility_chrome();
-            0
-        }
-        WM_APP_ACCESSIBILITY_ACTION => {
-            state.dispatch_accessibility_actions();
-            0
-        }
-        WM_APP_PAGE_CONTROL_FOCUS => {
-            if !state.suppress_page_control_focus {
-                state.route_page_control_focus(wparam, lparam != 0);
-                state.refresh_accessibility_chrome();
-            }
-            0
-        }
-        page_controls::WM_APP_PAGE_CONTROL_SELECTION => {
-            state.route_page_control_selection(wparam, lparam as Hwnd);
-            0
-        }
-        message if completions::is_tab_completion(message) => {
-            completions::dispatch(state, message, wparam, lparam)
-        }
-        WM_APP_TASK_CLOSED => {
-            state.task_window = null_mut();
-            0
-        }
-        WM_APP_TASK_TERMINATE_RENDERER => {
-            if let Some(id) = TabId::from_message(wparam) {
-                state.terminate_renderer_for(id);
-            }
-            0
-        }
-        WM_APP_TAB_SEARCH_CLOSED => {
-            state.tab_search_window = null_mut();
-            state.tab_search_edit = null_mut();
-            0
-        }
-        WM_APP_BENCHMARK_FINISH => {
-            state.finish_benchmark();
-            0
-        }
-        WM_APP_BENCHMARK_NAVIGATE => {
-            state.run_benchmark_navigation();
-            0
-        }
-        WM_APP_BENCHMARK_FILMSTRIP => {
-            state.capture_benchmark_filmstrip_frame(wparam);
-            0
-        }
-        WM_APP_EARLY_SCROLL_TICK => {
-            state.handle_early_scroll_tick(wparam);
-            0
-        }
-        WM_PAINT => {
-            state.paint();
-            0
-        }
-        WM_ERASEBKGND => 1,
-        WM_MOUSEWHEEL => {
-            let delta = ((wparam >> 16) as u16) as i16 as i32;
-            if state
-                .route_content_wheel(delta, wparam, lparam)
-                .allows_viewport_fallback()
-            {
-                state.queue_wheel_scroll(delta);
-            }
-            0
-        }
-        WM_MOUSEMOVE => {
-            let point = Point {
-                x: (lparam as u16) as i16 as i32,
-                y: ((lparam >> 16) as u16) as i16 as i32,
-            };
-            state.update_tab_hover(point);
-            state.track_pointer_leave();
-            let over_tab_strip = state.update_tab_pointer(point);
-            if over_tab_strip {
-                state.reset_pointer_cursor();
-            }
-            if over_tab_strip
-                || state.update_reader_pointer_cursor(point)
-                || state.route_content_pointer(
-                    point.x,
-                    point.y,
-                    better_web_browser::renderer_protocol::PointerPhase::Move,
-                    better_web_browser::renderer_protocol::PointerButton::None,
-                    wparam,
-                )
-            {
-                0
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
-        WM_MOUSELEAVE => {
-            state.reset_pointer_cursor();
-            0
-        }
-        WM_LBUTTONDOWN => {
-            let point = Point {
-                x: (lparam as u16) as i16 as i32,
-                y: ((lparam >> 16) as u16) as i16 as i32,
-            };
-            let modifiers = KeyModifiers {
-                control: wparam & MK_CONTROL != 0,
-                shift: wparam & MK_SHIFT != 0,
-                alt: GetKeyState(VK_MENU) < 0,
-            };
-            if state.begin_tab_pointer(point, modifiers) {
-                0
-            } else if state.route_content_pointer(
-                point.x,
-                point.y,
-                better_web_browser::renderer_protocol::PointerPhase::Down,
-                better_web_browser::renderer_protocol::PointerButton::Primary,
-                wparam,
-            ) {
-                SetFocus(window);
-                0
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
-        WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
-            let x = (lparam as u16) as i16 as i32;
-            let y = ((lparam >> 16) as u16) as i16 as i32;
-            let button = if message == WM_MBUTTONDOWN {
-                better_web_browser::renderer_protocol::PointerButton::Middle
-            } else {
-                better_web_browser::renderer_protocol::PointerButton::Secondary
-            };
-            if state.route_content_pointer(
-                x,
-                y,
-                better_web_browser::renderer_protocol::PointerPhase::Down,
-                button,
-                wparam,
-            ) {
-                0
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
-        WM_VSCROLL => {
-            state.handle_scroll((wparam & 0xffff) as u16);
-            0
-        }
-        WM_LBUTTONUP => {
-            let x = (lparam as u16) as i16 as i32;
-            let y = ((lparam >> 16) as u16) as i16 as i32;
-            if state.toggle_performance_at(x, y) {
-                return 0;
-            }
-            if state.finish_tab_pointer(Point { x, y }) {
-                return 0;
-            }
-            if !state.handle_tab_strip_click(x, y)
-                && !state.route_content_pointer(
-                    x,
-                    y,
-                    better_web_browser::renderer_protocol::PointerPhase::Up,
-                    better_web_browser::renderer_protocol::PointerButton::Primary,
-                    wparam,
-                )
-            {
-                state.click_content(x, y, wparam & MK_CONTROL != 0);
-            }
-            0
-        }
-        WM_CANCELMODE | WM_CAPTURECHANGED => {
-            state.cancel_tab_pointer();
-            state.exit_pointer_lock();
-            0
-        }
-        WM_MBUTTONUP => {
-            let x = (lparam as u16) as i16 as i32;
-            let y = ((lparam >> 16) as u16) as i16 as i32;
-            let mut client: Rect = std::mem::zeroed();
-            GetClientRect(window, &mut client);
-            match state.tab_strip_layout(client.right).hit_test(x, y) {
-                Some(TabStripHit::Activate(id) | TabStripHit::Close(id)) => state.close_tab(id),
-                Some(TabStripHit::NewTab) => state.new_tab(),
-                Some(TabStripHit::SearchTabs) => state.toggle_tab_search(),
-                None => {
-                    if !state.route_content_pointer(
-                        x,
-                        y,
-                        better_web_browser::renderer_protocol::PointerPhase::Up,
-                        better_web_browser::renderer_protocol::PointerButton::Middle,
-                        wparam,
-                    ) {
-                        state.click_content(x, y, true);
-                    }
-                }
-            }
-            0
-        }
-        WM_RBUTTONUP => {
-            let x = (lparam as u16) as i16 as i32;
-            let y = ((lparam >> 16) as u16) as i16 as i32;
-            if state.route_content_pointer(
-                x,
-                y,
-                better_web_browser::renderer_protocol::PointerPhase::Up,
-                better_web_browser::renderer_protocol::PointerButton::Secondary,
-                wparam,
-            ) {
-                0
-            } else {
-                DefWindowProcW(window, message, wparam, lparam)
-            }
-        }
         WM_CLOSE => {
             DestroyWindow(window);
             0
         }
         WM_DESTROY => {
-            for tab in state.tabs.iter() {
-                state.app.database_worker.retire_tab(tab.id);
-                state.app.worker_services.retire_tab(tab.id);
-            }
-            state.retire_speech_for_window();
-            state.retire_notifications_for_window();
-            state.retire_permissions_for_window();
-            state.retire_credentials_for_window();
-            state.retire_hardware_for_window();
-            state.retire_geolocation_for_window();
-            state.retire_media_devices_for_window();
-            state.retire_capture_for_window();
-            state.retire_sensors_for_window();
-            state.retire_wake_locks_for_window();
-            state.release_pointer_lock(false);
-            KillTimer(window, ID_PERFORMANCE_MONITOR_TIMER);
-            KillTimer(window, ID_SCROLL_ANIMATION_TIMER);
-            if !state.tab_search_window.is_null() {
-                DestroyWindow(state.tab_search_window);
-            }
-            if state.app.window_count() == 1 {
-                PostQuitMessage(0);
-            }
+            retire_window(state, window);
             0
         }
         WM_NCDESTROY => {
@@ -394,6 +111,61 @@ unsafe fn dispatch_window_message(
             drop(Box::from_raw(state_pointer));
             result
         }
-        _ => DefWindowProcW(window, message, wparam, lparam),
+        _ => event.default_result(),
+    }
+}
+
+/// Answers one kind of message, or returns `None` for the next group.
+type MessageGroup = unsafe fn(&mut BrowserState, WindowMessage) -> Option<Lresult>;
+
+unsafe fn viewport_event(state: &mut BrowserState, event: WindowMessage) -> Option<Lresult> {
+    match event.message {
+        WM_TIMER if timers::dispatch(state, event.wparam) => {}
+        WM_PAINT => state.paint(),
+        WM_ERASEBKGND => return Some(1),
+        WM_VSCROLL => state.handle_scroll((event.wparam & 0xffff) as u16),
+        _ => return None,
+    }
+    Some(0)
+}
+
+/// One message as Windows delivered it, for handlers that may defer to the default procedure.
+#[derive(Clone, Copy)]
+struct WindowMessage {
+    window: Hwnd,
+    message: u32,
+    wparam: Wparam,
+    lparam: Lparam,
+}
+
+impl WindowMessage {
+    unsafe fn default_result(self) -> Lresult {
+        DefWindowProcW(self.window, self.message, self.wparam, self.lparam)
+    }
+}
+
+unsafe fn retire_window(state: &mut BrowserState, window: Hwnd) {
+    for tab in state.tabs.iter() {
+        state.app.database_worker.retire_tab(tab.id);
+        state.app.worker_services.retire_tab(tab.id);
+    }
+    state.retire_speech_for_window();
+    state.retire_notifications_for_window();
+    state.retire_permissions_for_window();
+    state.retire_credentials_for_window();
+    state.retire_hardware_for_window();
+    state.retire_geolocation_for_window();
+    state.retire_media_devices_for_window();
+    state.retire_capture_for_window();
+    state.retire_sensors_for_window();
+    state.retire_wake_locks_for_window();
+    state.release_pointer_lock(false);
+    KillTimer(window, ID_PERFORMANCE_MONITOR_TIMER);
+    KillTimer(window, ID_SCROLL_ANIMATION_TIMER);
+    if !state.tab_search_window.is_null() {
+        DestroyWindow(state.tab_search_window);
+    }
+    if state.app.window_count() == 1 {
+        PostQuitMessage(0);
     }
 }
