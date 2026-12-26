@@ -129,6 +129,7 @@ impl BrowserState {
     }
 }
 
+#[derive(Clone)]
 struct Reply {
     sink: CredentialUpdateSink,
     document: DocumentId,
@@ -165,6 +166,7 @@ impl CredentialService {
             active.insert(key, cancellation.clone());
         }
         let requests = Arc::clone(&self.active);
+        let unstarted = reply.clone();
         let spawned = std::thread::Builder::new()
             .name("breeze-credential".into())
             .spawn(move || {
@@ -177,6 +179,7 @@ impl CredentialService {
             });
         if spawned.is_err() {
             self.active().remove(&key);
+            unstarted.send(Err(CredentialError::Unknown));
         }
     }
 }
