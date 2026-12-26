@@ -14,14 +14,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if !self.emit_paint {
             return;
         }
-        let effect_context = style.has_opacity_group()
-            || style.isolated
-            || !style.filter.is_none()
-            || style.has_transform()
-            || !style.clip_path.clone().is_none()
-            || !style.mask_image.0.is_empty();
-        let positioned = style.position != Position::Static;
         let root = matches!(node.tag_name(), Some("body" | "html"));
+        let effect_context = is_effect_context(style);
+        let positioned = style.position != Position::Static;
         let isolates = root
             || effect_context
             || matches!(style.position, Position::Fixed | Position::Sticky)
@@ -37,15 +32,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             } else {
                 POSITIONED_GROUP
             }
-        } else if style.float != Float::None {
-            FLOAT_GROUP
-        } else if root
-            || matches!(
-                style.display,
-                Display::InlineBlock | Display::InlineFlex | Display::InlineTable
-            )
-        {
-            ATOMIC_GROUP
+        } else if let Some(kind) = flow_group(style, root) {
+            kind
         } else {
             return;
         };
@@ -66,6 +54,29 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             isolates,
             node_id: None,
         });
+    }
+}
+
+fn is_effect_context(style: &ComputedStyle) -> bool {
+    style.has_opacity_group()
+        || style.isolated
+        || !style.filter.is_none()
+        || style.has_transform()
+        || !style.clip_path.is_none()
+        || !style.mask_image.0.is_empty()
+}
+
+/// The group of an in-flow box that paints as one unit among its siblings.
+fn flow_group(style: &ComputedStyle, root: bool) -> Option<u8> {
+    let atomic = root
+        || matches!(
+            style.display,
+            Display::InlineBlock | Display::InlineFlex | Display::InlineTable
+        );
+    if style.float != Float::None {
+        Some(FLOAT_GROUP)
+    } else {
+        atomic.then_some(ATOMIC_GROUP)
     }
 }
 
@@ -152,130 +163,148 @@ impl Chunk {
     }
 }
 
-// Clips do not establish stacking contexts. Each escaped paint chunk keeps a balanced
-// clip pair, so moving it in z order cannot remove an ancestor's clipping constraint.
 fn parse(arena: &mut Arena, items: &mut std::vec::IntoIter<DisplayItem>) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     while let Some(item) = items.next() {
+        if is_group_end(&item) {
+            break;
+        }
         match item {
             DisplayItem::PaintBoundary {
-                entering: false, ..
+                kind: DECORATION,
+                node_id,
+                ..
+            } => {
+                let children = parse(arena, items);
+                let mut content = flatten(arena, children);
+                if let Some(node_id) = node_id {
+                    arena.push(&mut content, Entry::Node(node_id));
+                }
+                chunks.push(Chunk::new(Phase::Background, content));
             }
-            | DisplayItem::EndClip { .. }
+            DisplayItem::PaintBoundary {
+                kind,
+                level,
+                isolates,
+                ..
+            } => {
+                let children = parse(arena, items);
+                push_group(arena, &mut chunks, children, (kind, level, isolates));
+            }
+            DisplayItem::BeginClip { bounds } => {
+                let children = parse(arena, items);
+                push_clipped(arena, &mut chunks, children, bounds);
+            }
+            item => match group_end(&item) {
+                Some(end) => {
+                    let children = parse(arena, items);
+                    let mut content = order_context(arena, children);
+                    arena.wrap(&mut content, item, end);
+                    chunks.push(Chunk::new(Phase::Content, content));
+                }
+                None => push_content(arena, &mut chunks, item),
+            },
+        }
+    }
+    chunks
+}
+
+fn is_group_end(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::PaintBoundary {
+            entering: false,
+            ..
+        } | DisplayItem::EndClip { .. }
             | DisplayItem::EndOpacity { .. }
             | DisplayItem::EndTransform { .. }
             | DisplayItem::EndMask { .. }
             | DisplayItem::NodeBoundary {
-                entering: false, ..
-            } => break,
-            DisplayItem::PaintBoundary {
-                kind,
-                entering: true,
-                level,
-                isolates,
-                node_id,
-            } => {
-                let children = parse(arena, items);
-                if kind == DECORATION {
-                    let mut content = flatten(arena, children);
-                    if let Some(node_id) = node_id {
-                        arena.push(&mut content, Entry::Node(node_id));
-                    }
-                    chunks.push(Chunk::new(Phase::Background, content));
-                } else {
-                    let phase = match kind {
-                        FLOAT_GROUP => Phase::Float,
-                        NEGATIVE_GROUP => Phase::Negative,
-                        POSITIONED_GROUP => Phase::Positioned,
-                        _ => Phase::Content,
-                    };
-                    // Inline-blocks, floats and z-index:auto are atomic for their normal
-                    // contents, not stacking contexts for their positioned descendants.
-                    let (escaping, local): (Vec<_>, Vec<_>) = children
-                        .into_iter()
-                        .partition(|child| !isolates && child.escapes);
-                    chunks.push(Chunk {
-                        phase,
-                        level,
-                        escapes: isolates || matches!(phase, Phase::Negative | Phase::Positioned),
-                        content: order_context(arena, local),
-                    });
-                    chunks.extend(escaping);
-                }
+                entering: false,
+                ..
             }
-            DisplayItem::BeginClip { bounds } => {
-                let mut children = parse(arena, items);
-                if children.is_empty() {
-                    children.push(Chunk::new(Phase::Content, Contents::default()));
-                }
-                for mut child in children {
-                    arena.wrap(
-                        &mut child.content,
-                        DisplayItem::BeginClip { bounds },
-                        DisplayItem::EndClip { bounds },
-                    );
-                    chunks.push(child);
-                }
-            }
-            item @ DisplayItem::BeginCssMask { bounds, .. } => {
-                let children = parse(arena, items);
-                let mut content = order_context(arena, children);
-                arena.wrap(&mut content, item, DisplayItem::EndMask { bounds });
-                chunks.push(Chunk::new(Phase::Content, content));
-            }
-            item @ DisplayItem::BeginOpacity { bounds, .. } => {
-                let children = parse(arena, items);
-                let mut content = order_context(arena, children);
-                arena.wrap(&mut content, item, DisplayItem::EndOpacity { bounds });
-                chunks.push(Chunk::new(Phase::Content, content));
-            }
-            item @ DisplayItem::BeginTransform { bounds, .. } => {
-                let children = parse(arena, items);
-                let mut content = order_context(arena, children);
-                arena.wrap(&mut content, item, DisplayItem::EndTransform { bounds });
-                chunks.push(Chunk::new(Phase::Content, content));
-            }
-            DisplayItem::NodeBoundary {
-                node_id,
-                entering: true,
-            } => {
-                let children = parse(arena, items);
-                let mut content = order_context(arena, children);
-                arena.wrap(
-                    &mut content,
-                    DisplayItem::NodeBoundary {
-                        node_id,
-                        entering: true,
-                    },
-                    DisplayItem::NodeBoundary {
-                        node_id,
-                        entering: false,
-                    },
-                );
-                chunks.push(Chunk::new(Phase::Content, content));
-            }
-            item => {
-                // Replaced controls paint without a block decoration marker.
-                // Preserve their owner in the same ordered stream as box hits.
-                let control_id = match &item {
-                    DisplayItem::Control(control) => Some(control.node_id),
-                    _ => None,
-                };
-                if !chunks
-                    .last()
-                    .is_some_and(|last| last.phase == Phase::Content && !last.escapes)
-                {
-                    chunks.push(Chunk::new(Phase::Content, Contents::default()));
-                }
-                let content = &mut chunks.last_mut().expect("a content chunk").content;
-                arena.push(content, Entry::Item(item));
-                if let Some(control_id) = control_id {
-                    arena.push(content, Entry::Node(control_id));
-                }
-            }
-        }
+    )
+}
+
+/// The item that closes the group `item` opens, for groups that paint their contents as one.
+fn group_end(item: &DisplayItem) -> Option<DisplayItem> {
+    match *item {
+        DisplayItem::BeginCssMask { bounds, .. } => Some(DisplayItem::EndMask { bounds }),
+        DisplayItem::BeginOpacity { bounds, .. } => Some(DisplayItem::EndOpacity { bounds }),
+        DisplayItem::BeginTransform { bounds, .. } => Some(DisplayItem::EndTransform { bounds }),
+        DisplayItem::NodeBoundary { node_id, .. } => Some(DisplayItem::NodeBoundary {
+            node_id,
+            entering: false,
+        }),
+        _ => None,
     }
-    chunks
+}
+
+/// Adds a block that paints in a phase of its own. Inline-blocks, floats and z-index:auto are
+/// atomic for their normal contents, not stacking contexts for their positioned descendants.
+fn push_group(
+    arena: &mut Arena,
+    chunks: &mut Vec<Chunk>,
+    children: Vec<Chunk>,
+    (kind, level, isolates): (u8, i32, bool),
+) {
+    let phase = match kind {
+        FLOAT_GROUP => Phase::Float,
+        NEGATIVE_GROUP => Phase::Negative,
+        POSITIONED_GROUP => Phase::Positioned,
+        _ => Phase::Content,
+    };
+    let (escaping, local): (Vec<_>, Vec<_>) = children
+        .into_iter()
+        .partition(|child| !isolates && child.escapes);
+    chunks.push(Chunk {
+        phase,
+        level,
+        escapes: isolates || matches!(phase, Phase::Negative | Phase::Positioned),
+        content: order_context(arena, local),
+    });
+    chunks.extend(escaping);
+}
+
+/// Clips do not establish stacking contexts. Each escaped paint chunk keeps a balanced
+/// clip pair, so moving it in z order cannot remove an ancestor's clipping constraint.
+fn push_clipped(
+    arena: &mut Arena,
+    chunks: &mut Vec<Chunk>,
+    mut children: Vec<Chunk>,
+    bounds: RectF,
+) {
+    if children.is_empty() {
+        children.push(Chunk::new(Phase::Content, Contents::default()));
+    }
+    for mut child in children {
+        arena.wrap(
+            &mut child.content,
+            DisplayItem::BeginClip { bounds },
+            DisplayItem::EndClip { bounds },
+        );
+        chunks.push(child);
+    }
+}
+
+fn push_content(arena: &mut Arena, chunks: &mut Vec<Chunk>, item: DisplayItem) {
+    // Replaced controls paint without a block decoration marker.
+    // Preserve their owner in the same ordered stream as box hits.
+    let control_id = match &item {
+        DisplayItem::Control(control) => Some(control.node_id),
+        _ => None,
+    };
+    if !chunks
+        .last()
+        .is_some_and(|last| last.phase == Phase::Content && !last.escapes)
+    {
+        chunks.push(Chunk::new(Phase::Content, Contents::default()));
+    }
+    let content = &mut chunks.last_mut().expect("a content chunk").content;
+    arena.push(content, Entry::Item(item));
+    if let Some(control_id) = control_id {
+        arena.push(content, Entry::Node(control_id));
+    }
 }
 
 fn flatten(arena: &mut Arena, chunks: Vec<Chunk>) -> Contents {

@@ -74,15 +74,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             bottom: margins.bottom.into(),
             ..Default::default()
         };
-        if self.block_establishes_context(node)
-            || style.display != Display::Block
-            || input_control_data(node).is_some()
-            || matches!(
-                node.tag_name(),
-                Some("img" | "image" | "video" | "svg" | "canvas" | "iframe" | "object")
-            )
-            || (node.tag_name() == Some("li") && style.list_style_type != ListStyleType::None)
-        {
+        if self.keeps_child_margins(node, style) {
             return profile;
         }
         let padding = style.padding.resolve(width, style.font_size);
@@ -97,73 +89,125 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             None,
         ) - insets)
             .max(0.0);
+        let mut walk = MarginWalk {
+            start_open: padding.top + border.top == 0.0,
+            empty: true,
+            tail: MarginStrut::default(),
+            end_block: false,
+        };
+        for child in self.block_formatting_children(node) {
+            if self.collapses_past(style, &child) {
+                continue;
+            }
+            let child_style = self.styles.get(&child);
+            if !is_block_level(child_style.display) || child.element().is_none() {
+                walk.inline_content();
+            } else {
+                let child_profile = self.block_margin_profile(&child, child_width);
+                walk.block(&mut profile, child_style.clear, child_profile);
+            }
+        }
+        walk.finish(&mut profile, style, padding, border);
+        profile
+    }
+
+    /// Whether the margins of the box's children stay inside it: it establishes a context of
+    /// its own, or it is not a plain block container.
+    fn keeps_child_margins(&self, node: &NodeRef, style: &ComputedStyle) -> bool {
+        self.block_establishes_context(node)
+            || style.display != Display::Block
+            || input_control_data(node).is_some()
+            || matches!(
+                node.tag_name(),
+                Some("img" | "image" | "video" | "svg" | "canvas" | "iframe" | "object")
+            )
+            || (node.tag_name() == Some("li") && style.list_style_type != ListStyleType::None)
+    }
+
+    /// Whether margins collapse across `child` as if it were not there: a box outside the flow,
+    /// or collapsible space between blocks.
+    fn collapses_past(&self, parent_style: &ComputedStyle, child: &NodeRef) -> bool {
+        let style = self.styles.get(child);
+        style.display == Display::None
+            || style.float != Float::None
+            || matches!(style.position, Position::Absolute | Position::Fixed)
+            || (child.element().is_none()
+                && !parent_style.white_space.preserves_spaces()
+                && child.text_content().trim().is_empty())
+    }
+}
+
+/// What a block's children have contributed so far to the margins that collapse through it.
+struct MarginWalk {
+    /// Nothing separates the block's top margin from the next child's.
+    start_open: bool,
+    empty: bool,
+    tail: MarginStrut,
+    end_block: bool,
+}
+
+impl MarginWalk {
+    fn inline_content(&mut self) {
+        self.start_open = false;
+        self.empty = false;
+        self.tail = Default::default();
+        self.end_block = false;
+    }
+
+    fn block(
+        &mut self,
+        profile: &mut MarginProfile,
+        clear: crate::engine::css::Clear,
+        child: MarginProfile,
+    ) {
+        let clears = clear != crate::engine::css::Clear::None;
+        if clears {
+            self.start_open = false;
+            self.empty = false;
+        }
+        if self.start_open {
+            profile.top = profile.top.merge(child.top);
+            if child.through {
+                profile.top = profile.top.merge(child.bottom);
+            }
+            profile.absorb_start = true;
+        }
+        if !child.through {
+            self.empty = false;
+            self.start_open = false;
+            self.tail = child.bottom;
+        } else {
+            self.tail = self.tail.merge(child.top).merge(child.bottom);
+        }
+        self.end_block = !clears;
+    }
+
+    fn finish(
+        self,
+        profile: &mut MarginProfile,
+        style: &ComputedStyle,
+        padding: ResolvedEdges,
+        border: ResolvedEdges,
+    ) {
         let minimum_zero = matches!(style.min_height, Length::Auto | Length::Px(0.0));
         // CSS Sizing 4 §4.2.1: a ratio-dependent block axis is not treated as
         // computed 'auto' for margin collapsing. Otherwise an empty ratio box
         // paints at its transferred height but advances siblings by zero.
         // Top-child collapse remains permitted; bottom-child/self collapse do not.
         // https://www.w3.org/TR/css-sizing-4/#margin-collapsing
-        let ratio_dependent_height =
-            style.height == Length::Auto && style.aspect_ratio.preferred(None).is_some();
-        let mut start_open = padding.top + border.top == 0.0;
-        let mut empty = true;
-        let mut tail = MarginStrut::default();
-        let mut end_block = false;
-        for child in self.block_formatting_children(node) {
-            let child_style = self.styles.get(&child);
-            if child_style.display == Display::None
-                || child_style.float != Float::None
-                || matches!(child_style.position, Position::Absolute | Position::Fixed)
-            {
-                continue;
-            }
-            if child.element().is_none()
-                && !style.white_space.preserves_spaces()
-                && child.text_content().trim().is_empty()
-            {
-                continue;
-            }
-            if !is_block_level(child_style.display) || child.element().is_none() {
-                start_open = false;
-                empty = false;
-                tail = Default::default();
-                end_block = false;
-                continue;
-            }
-            let child_profile = self.block_margin_profile(&child, child_width);
-            if child_style.clear != crate::engine::css::Clear::None {
-                start_open = false;
-                empty = false;
-            }
-            if start_open {
-                profile.top = profile.top.merge(child_profile.top);
-                if child_profile.through {
-                    profile.top = profile.top.merge(child_profile.bottom);
-                }
-                profile.absorb_start = true;
-            }
-            if !child_profile.through {
-                empty = false;
-                start_open = false;
-                tail = child_profile.bottom;
-            } else {
-                tail = tail.merge(child_profile.top).merge(child_profile.bottom);
-            }
-            end_block = child_style.clear == crate::engine::css::Clear::None;
+        if style.height == Length::Auto && style.aspect_ratio.preferred(None).is_some() {
+            return;
         }
-        profile.absorb_end = end_block
+        profile.absorb_end = self.end_block
             && style.height == Length::Auto
-            && !ratio_dependent_height
             && padding.bottom + border.bottom == 0.0
-            && (minimum_zero || !empty);
+            && (minimum_zero || !self.empty);
         if profile.absorb_end {
-            profile.bottom = profile.bottom.merge(tail);
+            profile.bottom = profile.bottom.merge(self.tail);
         }
-        profile.through = empty
+        profile.through = self.empty
             && minimum_zero
-            && !ratio_dependent_height
             && matches!(style.height, Length::Auto | Length::Px(0.0))
             && padding.vertical() + border.vertical() == 0.0;
-        profile
     }
 }

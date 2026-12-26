@@ -1,5 +1,7 @@
 mod button;
+mod spec;
 use super::*;
+pub(super) use spec::ControlFrame;
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(super) fn collect_input(
@@ -12,35 +14,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let Some((kind, value)) = input_control_data(node) else {
             return;
         };
-        let is_textarea = kind == ControlKind::TextArea;
         let select = (kind == ControlKind::Select).then(|| select_data(node));
-        let is_button = matches!(
-            kind,
-            ControlKind::Submit | ControlKind::Button | ControlKind::Reset | ControlKind::File
-        );
-        let default_width = if kind.is_checkable() {
-            13.0
-        } else if let Some(select) = &select {
-            select.preferred_width(style.font_size)
-        } else if is_button {
-            let label = input_control_label(node, kind, &value);
-            (label.chars().count().min(50) as f32 * style.font_size * 0.58 + 22.0).max(
-                if kind == ControlKind::File {
-                    180.0
-                } else {
-                    70.0
-                },
-            )
-        } else if is_textarea {
-            node.attr("cols")
-                .and_then(|columns| columns.parse::<f32>().ok())
-                .map(|columns| columns * style.font_size * 0.55 + 16.0)
-                .unwrap_or(180.0)
-        } else {
-            node.attr("size")
-                .and_then(|size| size.parse::<f32>().ok())
-                .map(|size| size * style.font_size * 0.55 + 16.0)
-                .unwrap_or(180.0)
+        let default_width = match &select {
+            Some(select) => select.preferred_width(style.font_size),
+            None => default_control_width(node, kind, &value, style.font_size),
         };
         let content_width = resolve_replaced_length(
             node,
@@ -64,68 +41,33 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let padding = style
             .padding
             .resolve(containing_block.width, style.font_size);
-        let border = style
+        let borders = style
             .border_width
             .resolve(containing_block.width, style.font_size);
-        let horizontal_insets = padding.horizontal() + border.horizontal();
-        let vertical_insets = padding.vertical() + border.vertical();
-        let width = if style.box_sizing == BoxSizing::BorderBox {
-            content_width
+        let (width, height) = if style.box_sizing == BoxSizing::BorderBox {
+            (content_width, content_height)
         } else {
-            content_width + horizontal_insets
+            let horizontal_insets = padding.horizontal() + borders.horizontal();
+            let vertical_insets = padding.vertical() + borders.vertical();
+            (
+                content_width + horizontal_insets,
+                content_height + vertical_insets,
+            )
         };
-        let height = if style.box_sizing == BoxSizing::BorderBox {
-            content_height
-        } else {
-            content_height + vertical_insets
+        let frame = ControlFrame {
+            rect: RectF {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+            borders,
+            padding,
         };
-        let icon = self.control_background_icon(style, width, height);
-        let (invalid, validation_message) = control_feedback(node);
-        let label = select.as_ref().map_or_else(
-            || input_control_label(node, kind, &value),
-            |select| select.label(),
-        );
         output.push(InlineAtom::Control {
             spec: Box::new(ControlSpec {
-                checkable: checkable_state(node, style, kind),
-                authored_content: false,
-                node_id: node_id(node),
                 rect: RectF::default(),
-                kind,
-                name: node.attr("name").unwrap_or_default(),
-                label,
-                value,
-                selected_index: select.as_ref().map_or(-1, |select| select.selected_index),
-                options: select.map_or_else(Vec::new, |select| select.options),
-                placeholder: node
-                    .attr("placeholder")
-                    .or_else(|| node.attr("title"))
-                    .unwrap_or_default(),
-                form_id: nearest_form(node).map(|form| node_id(&form)),
-                background_color: self.control_background_color(node, style, kind),
-                text_color: style.color,
-                placeholder_color: self
-                    .styles
-                    .placeholder_color(node, self.effective_background_color(node)),
-                border_colors: style.resolved_border_colors(),
-                border_width: [border.top, border.right, border.bottom, border.left],
-                border_radius: resolve_border_radius(
-                    style.border_radius.clone(),
-                    RectF {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height,
-                    },
-                    style.font_size,
-                ),
-                padding: [padding.top, padding.right, padding.bottom, padding.left],
-                font: FontSpec::from_style(style),
-                icon_url: icon.as_ref().map(|(url, _, _)| url.clone()),
-                icon_width: icon.as_ref().map(|(_, width, _)| *width).unwrap_or(0.0),
-                icon_height: icon.as_ref().map(|(_, _, height)| *height).unwrap_or(0.0),
-                invalid,
-                validation_message,
+                ..self.control_spec(node, style, (kind, value), select, frame)
             }),
             width: width + margin.horizontal(),
             height: height + margin.vertical(),
@@ -136,4 +78,26 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             opacity: style.opacity,
         });
     }
+}
+
+/// The content width of a control other than a `select` when none is specified.
+fn default_control_width(node: &NodeRef, kind: ControlKind, value: &str, font_size: f32) -> f32 {
+    let columns = match kind {
+        _ if kind.is_checkable() => return 13.0,
+        ControlKind::Submit | ControlKind::Button | ControlKind::Reset | ControlKind::File => {
+            let label = input_control_label(node, kind, value);
+            let minimum = if kind == ControlKind::File {
+                180.0
+            } else {
+                70.0
+            };
+            return (label.chars().count().min(50) as f32 * font_size * 0.58 + 22.0).max(minimum);
+        }
+        ControlKind::TextArea => "cols",
+        _ => "size",
+    };
+    node.attr(columns)
+        .and_then(|columns| columns.parse::<f32>().ok())
+        .map(|columns| columns * font_size * 0.55 + 16.0)
+        .unwrap_or(180.0)
 }

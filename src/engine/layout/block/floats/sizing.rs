@@ -22,45 +22,48 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             return widths;
         }
         self.begin_reads();
+        let widths = self.measure_float_widths(node, percentage_basis);
+        let reads = self.end_reads();
+        if let crate::engine::layout::engine::width_cache::CachedWidths::Miss(inputs) = cached {
+            self.remember_widths(node, percentage_basis, true, inputs, widths, reads.clone());
+        }
+        self.intrinsic_widths
+            .insert(node.id(), percentage_basis, true, widths, reads);
+        widths
+    }
+
+    fn measure_float_widths(
+        &mut self,
+        node: &NodeRef,
+        percentage_basis: Option<f32>,
+    ) -> (f32, f32) {
         let basis = percentage_basis.unwrap_or(0.0);
-        let style = self.styles.get(node).clone();
+        let style = self.styles.get(node);
         let margin = style.margin.resolve(basis, style.font_size).horizontal();
         let insets = style.padding.resolve(basis, style.font_size).horizontal()
-            + table::resolved_table_borders(node, &style, basis).horizontal();
-        let specified = resolve_outer_size(
-            intrinsic_constraint(style.width.clone(), percentage_basis, Length::Auto),
-            basis,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        )
-        .or_else(|| {
+            + table::resolved_table_borders(node, style, basis).horizontal();
+        let resolve = |length: &Length, initial: Length| {
+            resolve_outer_size(
+                intrinsic_constraint(length.clone(), percentage_basis, initial),
+                basis,
+                style.font_size,
+                insets,
+                style.box_sizing,
+            )
+        };
+        let specified = resolve(&style.width, Length::Auto).or_else(|| {
             let vertical_insets = style.padding.resolve(basis, style.font_size).vertical()
-                + table::resolved_table_borders(node, &style, basis).vertical();
+                + table::resolved_table_borders(node, style, basis).vertical();
             aspect_ratio::automatic_outer_width(
-                &style,
+                style,
                 None,
                 &self.viewport,
                 insets,
                 vertical_insets,
             )
         });
-        let (mut minimum, mut preferred) = if matches!(
-            node.tag_name(),
-            Some("img" | "image" | "video" | "svg" | "input" | "textarea" | "select")
-        ) {
-            let mut atoms = Vec::new();
-            self.collect_inline_root(
-                node,
-                &mut atoms,
-                &mut None,
-                true,
-                InlineContainingBlock {
-                    width: basis,
-                    height: None,
-                },
-            );
-            let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis, 0.0);
+        let (mut minimum, mut preferred) = if is_atomic_tag(node) {
+            let (lo, hi) = self.atomic_float_widths(node, percentage_basis);
             // Replaced/control atoms already include their own insets and margins.
             (lo - margin, hi - margin)
         } else if let Some(width) = specified {
@@ -69,30 +72,18 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             // Atomic inline flex boxes and floats shrink to fit using the flex items'
             // intrinsic contributions, not the widest block child alone.
             (
-                self.flex_container_min_content_width(node, &style, percentage_basis) + insets,
-                self.flex_container_intrinsic_width(node, &style, percentage_basis) + insets,
+                self.flex_container_min_content_width(node, style, percentage_basis) + insets,
+                self.flex_container_intrinsic_width(node, style, percentage_basis) + insets,
             )
         } else {
             let (minimum, preferred) = self.intrinsic_content_widths(node, percentage_basis);
             (minimum + insets, preferred + insets)
         };
-        if let Some(maximum) = resolve_outer_size(
-            intrinsic_constraint(style.max_width, percentage_basis, Length::Auto),
-            basis,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        ) {
+        if let Some(maximum) = resolve(&style.max_width, Length::Auto) {
             minimum = minimum.min(maximum);
             preferred = preferred.min(maximum);
         }
-        if let Some(lower) = resolve_outer_size(
-            intrinsic_constraint(style.min_width, percentage_basis, Length::Px(0.0)),
-            basis,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        ) {
+        if let Some(lower) = resolve(&style.min_width, Length::Px(0.0)) {
             minimum = minimum.max(lower);
             preferred = preferred.max(lower);
         }
@@ -103,14 +94,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             minimum = minimum.max(table_minimum);
             preferred = preferred.max(table_minimum);
         }
-        let widths = (minimum.max(0.0) + margin, preferred.max(0.0) + margin);
-        let reads = self.end_reads();
-        if let crate::engine::layout::engine::width_cache::CachedWidths::Miss(inputs) = cached {
-            self.remember_widths(node, percentage_basis, true, inputs, widths, reads.clone());
-        }
-        self.intrinsic_widths
-            .insert(node.id(), percentage_basis, true, widths, reads);
-        widths
+        (minimum.max(0.0) + margin, preferred.max(0.0) + margin)
+    }
+
+    fn atomic_float_widths(&mut self, node: &NodeRef, percentage_basis: Option<f32>) -> (f32, f32) {
+        let mut atoms = Vec::new();
+        self.collect_inline_root(
+            node,
+            &mut atoms,
+            &mut None,
+            true,
+            InlineContainingBlock {
+                width: percentage_basis.unwrap_or(0.0),
+                height: None,
+            },
+        );
+        self.float_inline_widths(&atoms, percentage_basis, 0.0)
     }
 
     pub(in crate::engine::layout) fn intrinsic_content_widths(
@@ -142,6 +141,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 .insert(node.id(), percentage_basis, false, widths, reads);
             return widths;
         }
+        let widths = self.flow_content_widths(node, percentage_basis);
+        let reads = self.end_reads();
+        self.intrinsic_widths
+            .insert(node.id(), percentage_basis, false, widths, reads);
+        widths
+    }
+
+    /// The content widths of a block container, with its floats beside its lines.
+    fn flow_content_widths(&mut self, node: &NodeRef, percentage_basis: Option<f32>) -> (f32, f32) {
         let mut minimum = 0.0_f32;
         let mut run = FloatRun::default();
         let mut atoms = Vec::new();
@@ -175,7 +183,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     &mut space,
                     true,
                     InlineContainingBlock {
-                        width: basis,
+                        width: percentage_basis.unwrap_or(0.0),
                         height: None,
                     },
                 );
@@ -183,11 +191,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis, run.width());
         run.line(hi);
-        let widths = (minimum.max(lo), run.widest());
-        let reads = self.end_reads();
-        self.intrinsic_widths
-            .insert(node.id(), percentage_basis, false, widths, reads);
-        widths
+        (minimum.max(lo), run.widest())
     }
 
     /// The min-content and max-content widths of inline content whose first line stands beside
@@ -248,6 +252,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             preferred.max(floats + line - hanging),
         )
     }
+}
+
+/// Whether the node is laid out as one inline atom: a replaced element or a native control.
+fn is_atomic_tag(node: &NodeRef) -> bool {
+    matches!(
+        node.tag_name(),
+        Some("img" | "image" | "video" | "svg" | "input" | "textarea" | "select")
+    )
 }
 
 fn intrinsic_constraint(length: Length, basis: Option<f32>, initial: Length) -> Length {

@@ -1,131 +1,92 @@
 //! Inline replaced-element collection and intrinsic image sizing.
 use super::*;
 
+/// The size a replaced element takes on its own.
+struct NaturalSize {
+    width: f32,
+    height: f32,
+    /// The part of it that a ratio can be taken from. Iframes have 300x150 fallback dimensions,
+    /// not a natural aspect ratio.
+    ratio: Option<(f32, f32)>,
+}
+
+/// The edges between a replaced element's margin box and its content box.
+struct ReplacedEdges {
+    margin: ResolvedEdges,
+    padding: ResolvedEdges,
+    border: ResolvedEdges,
+}
+
+impl ReplacedEdges {
+    fn resolve(style: &ComputedStyle, width: f32) -> Self {
+        Self {
+            margin: style.margin.resolve(width, style.font_size),
+            padding: style.padding.resolve(width, style.font_size),
+            border: style.border_width.resolve(width, style.font_size),
+        }
+    }
+
+    fn resize_box(&self, width: f32, height: f32) -> ResizeBox {
+        ResizeBox::from_content(width, height, self.padding, self.border)
+    }
+
+    /// The transform of a content box of this size, relative to that box.
+    fn transform(
+        &self,
+        style: &ComputedStyle,
+        width: f32,
+        height: f32,
+    ) -> transforms::UsedTransform {
+        let Self {
+            padding, border, ..
+        } = self;
+        style.transform_from_reference(if style.transform_box.uses_content() {
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            }
+        } else {
+            RectF {
+                x: -padding.left - border.left,
+                y: -padding.top - border.top,
+                width: width + padding.horizontal() + border.horizontal(),
+                height: height + padding.vertical() + border.vertical(),
+            }
+        })
+    }
+}
+
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(in crate::engine::layout) fn collect_image(
         &self,
         node: &NodeRef,
         style: &ComputedStyle,
-        _link: Option<(String, NodeId)>,
         output: &mut Vec<InlineAtom>,
         containing_block: InlineContainingBlock,
     ) {
         let frame = node.content_navigable_size();
-        let is_frame = frame.is_some();
-        let url = if is_frame {
+        let url = if frame.is_some() {
             Some(String::new())
         } else {
             self.image_url_for(node)
         };
-        let intrinsic = url
-            .as_ref()
-            .filter(|_| !replaced_size_ignores_natural_size(style))
-            .and_then(|url| self.decoded_image(url));
-        let is_video = node.tag_name() == Some("video");
-        let canvas = (node.tag_name() == Some("canvas"))
-            .then(|| crate::engine::page::canvas_intrinsic_size(node));
-        let placeholder =
-            is_video && url.as_deref() == Some(crate::engine::page::MEDIA_VIDEO_PLACEHOLDER);
-        let intrinsic_width = style.effective_zoom
-            * if let Some((width, _)) = canvas {
-                width as f32
-            } else if let Some((width, _)) = frame {
-                width
-            } else if placeholder {
-                300.0
-            } else {
-                intrinsic.map(|image| image.width as f32).unwrap_or(16.0)
-            };
-        let intrinsic_height = style.effective_zoom
-            * if let Some((_, height)) = canvas {
-                height as f32
-            } else if let Some((_, height)) = frame {
-                height
-            } else if placeholder {
-                150.0
-            } else {
-                intrinsic.map(|image| image.height as f32).unwrap_or(16.0)
-            };
-        let specified_width = resolve_replaced_length(
-            node,
-            "width",
-            style.width.clone(),
-            Some(containing_block.width),
-            style.font_size,
-        )
-        .map(|v| {
-            if style.width == Length::Auto {
-                v * style.effective_zoom
-            } else {
-                v
-            }
-        });
-        let specified_height = resolve_replaced_length(
-            node,
-            "height",
-            style.height.clone(),
-            containing_block.height,
-            style.font_size,
-        )
-        .map(|v| {
-            if style.height == Length::Auto {
-                v * style.effective_zoom
-            } else {
-                v
-            }
-        });
-        let margin = style
-            .margin
-            .resolve(containing_block.width, style.font_size);
-        let padding = style
-            .padding
-            .resolve(containing_block.width, style.font_size);
-        let border = style
-            .border_width
-            .resolve(containing_block.width, style.font_size);
-        let horizontal_insets = padding.horizontal() + border.horizontal();
-        let vertical_insets = padding.vertical() + border.vertical();
-        let mut width = specified_width.unwrap_or(intrinsic_width);
-        let mut height = specified_height.unwrap_or(intrinsic_height);
-        // Iframes have 300x150 fallback dimensions, not a natural aspect ratio.
-        let unloaded = intrinsic.is_none() && canvas.is_none() && !placeholder;
-        let natural = (!is_frame)
-            .then_some((intrinsic_width, intrinsic_height))
-            .filter(|_| aspect_ratio::uses_placeholder_ratio(style, unloaded));
-        if specified_width.is_some() && specified_height.is_none() {
-            height = aspect_ratio::height_from_width(
-                style,
-                natural,
-                width,
-                horizontal_insets,
-                vertical_insets,
-            )
-            .unwrap_or(height);
-        } else if specified_height.is_some() && specified_width.is_none() {
-            width = aspect_ratio::width_from_height(
-                style,
-                natural,
-                height,
-                horizontal_insets,
-                vertical_insets,
-            )
-            .unwrap_or(width);
-        }
-        (width, height) = replaced_constraints::constrain(
-            width,
-            height,
-            specified_width.is_none(),
-            specified_height.is_none(),
-            style,
-            containing_block,
-            &self.viewport,
-        );
+        let natural = self.natural_image_size(node, style, url.as_deref(), frame);
+        let edges = ReplacedEdges::resolve(style, containing_block.width);
+        let (width, height) = self.used_image_size(node, style, &natural, &edges, containing_block);
+        let ReplacedEdges {
+            margin,
+            padding,
+            border,
+        } = &edges;
         let outer_width = width + margin.horizontal() + padding.horizontal() + border.horizontal();
         let outer_height = height + margin.vertical() + padding.vertical() + border.vertical();
-        if let Some(url) = url {
-            output.push(InlineAtom::Image {
+        let resize_box = edges.resize_box(width, height);
+        output.push(match url {
+            Some(url) => InlineAtom::Image {
                 url,
-                resize_box: ResizeBox::from_content(width, height, padding, border),
+                resize_box,
                 alt: node.attr("alt").unwrap_or_default(),
                 tint: None,
                 node_id: node_id(node),
@@ -137,33 +98,116 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 image_width: width,
                 image_height: height,
                 relative_offset: relative_replaced_offset(style, containing_block),
-                transform: style.transform_from_reference(if style.transform_box.uses_content() {
-                    RectF {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height,
-                    }
-                } else {
-                    RectF {
-                        x: -padding.left - border.left,
-                        y: -padding.top - border.top,
-                        width: width + padding.horizontal() + border.horizontal(),
-                        height: height + padding.vertical() + border.vertical(),
-                    }
-                }),
+                transform: edges.transform(style, width, height),
                 opacity: style.opacity,
-            });
-        } else {
+            },
             // An img without src is still a replaced element. Retaining its box is required for
             // geometry APIs and for IntersectionObserver-driven lazy source assignment.
-            output.push(InlineAtom::Placeholder {
+            None => InlineAtom::Placeholder {
                 width: outer_width,
-                resize_box: ResizeBox::from_content(width, height, padding, border),
+                resize_box,
                 height: outer_height,
                 node_id: Some(node_id(node)),
-            });
+            },
+        });
+    }
+
+    fn natural_image_size(
+        &self,
+        node: &NodeRef,
+        style: &ComputedStyle,
+        url: Option<&str>,
+        frame: Option<(f32, f32)>,
+    ) -> NaturalSize {
+        let decoded = url
+            .filter(|_| !replaced_size_ignores_natural_size(style))
+            .and_then(|url| self.decoded_image(url));
+        let canvas = (node.tag_name() == Some("canvas"))
+            .then(|| crate::engine::page::canvas_intrinsic_size(node));
+        let placeholder = node.tag_name() == Some("video")
+            && url == Some(crate::engine::page::MEDIA_VIDEO_PLACEHOLDER);
+        let (width, height) = if let Some((width, height)) = canvas {
+            (width as f32, height as f32)
+        } else if let Some(size) = frame {
+            size
+        } else if placeholder {
+            (300.0, 150.0)
+        } else {
+            decoded.map_or((16.0, 16.0), |image| {
+                (image.width as f32, image.height as f32)
+            })
+        };
+        let (width, height) = (style.effective_zoom * width, style.effective_zoom * height);
+        let unloaded = decoded.is_none() && canvas.is_none() && !placeholder;
+        NaturalSize {
+            width,
+            height,
+            ratio: frame
+                .is_none()
+                .then_some((width, height))
+                .filter(|_| aspect_ratio::uses_placeholder_ratio(style, unloaded)),
         }
+    }
+
+    /// The content-box size: what is specified, else what the ratio or the image gives.
+    fn used_image_size(
+        &self,
+        node: &NodeRef,
+        style: &ComputedStyle,
+        natural: &NaturalSize,
+        edges: &ReplacedEdges,
+        containing_block: InlineContainingBlock,
+    ) -> (f32, f32) {
+        let specified = |attribute, length: &Length, basis| {
+            resolve_replaced_length(node, attribute, length.clone(), basis, style.font_size).map(
+                |value| {
+                    if *length == Length::Auto {
+                        value * style.effective_zoom
+                    } else {
+                        value
+                    }
+                },
+            )
+        };
+        let specified_width = specified("width", &style.width, Some(containing_block.width));
+        let specified_height = specified("height", &style.height, containing_block.height);
+        let horizontal_insets = edges.padding.horizontal() + edges.border.horizontal();
+        let vertical_insets = edges.padding.vertical() + edges.border.vertical();
+        let (width, height) = match (specified_width, specified_height) {
+            (Some(width), None) => {
+                let height = aspect_ratio::height_from_width(
+                    style,
+                    natural.ratio,
+                    width,
+                    horizontal_insets,
+                    vertical_insets,
+                );
+                (width, height.unwrap_or(natural.height))
+            }
+            (None, Some(height)) => {
+                let width = aspect_ratio::width_from_height(
+                    style,
+                    natural.ratio,
+                    height,
+                    horizontal_insets,
+                    vertical_insets,
+                );
+                (width.unwrap_or(natural.width), height)
+            }
+            (width, height) => (
+                width.unwrap_or(natural.width),
+                height.unwrap_or(natural.height),
+            ),
+        };
+        replaced_constraints::constrain(
+            width,
+            height,
+            specified_width.is_none(),
+            specified_height.is_none(),
+            style,
+            containing_block,
+            &self.viewport,
+        )
     }
 
     pub(in crate::engine::layout) fn collect_svg(
@@ -185,63 +229,38 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             intrinsic_width,
             intrinsic_height,
         );
-        if dimensions.is_some() {
-            let margin = style
-                .margin
-                .resolve(containing_block.width, style.font_size);
-            let border = style
-                .border_width
-                .resolve(containing_block.width, style.font_size);
-            let padding = style
-                .padding
-                .resolve(containing_block.width, style.font_size);
-            output.push(InlineAtom::Image {
-                url: key,
-                resize_box: ResizeBox::from_content(width, height, padding, border),
-                alt: node.attr("aria-label").unwrap_or_default(),
-                tint: None,
-                node_id: node_id(node),
-                visible: style.visibility,
-                width: width + margin.horizontal() + border.horizontal() + padding.horizontal(),
-                height: height + margin.vertical() + border.vertical() + padding.vertical(),
-                inset_x: margin.left + border.left + padding.left,
-                inset_y: margin.top + border.top + padding.top,
-                image_width: width,
-                image_height: height,
-                relative_offset: relative_replaced_offset(style, containing_block),
-                transform: style.transform_from_reference(if style.transform_box.uses_content() {
-                    RectF {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height,
-                    }
-                } else {
-                    RectF {
-                        x: -padding.left - border.left,
-                        y: -padding.top - border.top,
-                        width: width + padding.horizontal() + border.horizontal(),
-                        height: height + padding.vertical() + border.vertical(),
-                    }
-                }),
-                opacity: style.opacity,
-            });
-        } else {
+        let edges = ReplacedEdges::resolve(style, containing_block.width);
+        let resize_box = edges.resize_box(width, height);
+        if dimensions.is_none() {
             output.push(InlineAtom::Placeholder {
                 width,
-                resize_box: ResizeBox::from_content(
-                    width,
-                    height,
-                    style
-                        .padding
-                        .resolve(containing_block.width, style.font_size),
-                    style
-                        .border_width
-                        .resolve(containing_block.width, style.font_size),
-                ),
+                resize_box,
                 height,
                 node_id: Some(node_id(node)),
             });
+            return;
         }
+        let ReplacedEdges {
+            margin,
+            padding,
+            border,
+        } = &edges;
+        output.push(InlineAtom::Image {
+            url: key,
+            resize_box,
+            alt: node.attr("aria-label").unwrap_or_default(),
+            tint: None,
+            node_id: node_id(node),
+            visible: style.visibility,
+            width: width + margin.horizontal() + border.horizontal() + padding.horizontal(),
+            height: height + margin.vertical() + border.vertical() + padding.vertical(),
+            inset_x: margin.left + border.left + padding.left,
+            inset_y: margin.top + border.top + padding.top,
+            image_width: width,
+            image_height: height,
+            relative_offset: relative_replaced_offset(style, containing_block),
+            transform: edges.transform(style, width, height),
+            opacity: style.opacity,
+        });
     }
 }

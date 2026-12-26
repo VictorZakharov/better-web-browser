@@ -11,8 +11,16 @@ pub(super) fn collect_text_atoms(
     output: &mut Vec<InlineAtom>,
     pending: &mut PendingSpace,
 ) {
-    let mut word = String::new();
-    let mut units = Vec::new();
+    let mut words = Words {
+        text: String::new(),
+        units: Vec::new(),
+        style,
+        link,
+        source_node,
+        color_owner,
+        output,
+    };
+    let preserves_spaces = style.white_space.preserves_spaces();
     let mut offset = 0;
     let mut chars = text.chars().peekable();
     while let Some(mut ch) = chars.next() {
@@ -30,98 +38,84 @@ pub(super) fn collect_text_atoms(
             start,
             end: offset,
         };
-        if style.white_space.preserves_spaces() {
-            if ch == '\n' {
-                emit(
-                    &mut word,
-                    &mut units,
-                    style,
-                    &link,
-                    source_node,
-                    color_owner,
-                    output,
-                );
-                output.push(InlineAtom::Break);
-            } else {
-                // Preserved spaces belong to the preceding line, unlike collapsed spaces.
-                // CSS Text §3/§4: pre-wrap permits a break after each space sequence.
-                if style.white_space.wraps()
-                    && !matches!(ch, ' ' | '\t')
-                    && word.ends_with([' ', '\t'])
-                {
-                    emit(
-                        &mut word,
-                        &mut units,
-                        style,
-                        &link,
-                        source_node,
-                        color_owner,
-                        output,
-                    );
-                }
-                word.push(ch);
-                units.extend(std::iter::repeat_n(unit, ch.len_utf16()));
-            }
-        } else if matches!(ch, ' ' | '\t' | '\n' | '\u{000c}') {
-            emit(
-                &mut word,
-                &mut units,
-                style,
-                &link,
-                source_node,
-                color_owner,
-                output,
-            );
-            if let Some(space) = pending.as_mut() {
-                if space.node == unit.node {
-                    space.end = unit.end;
-                }
-            } else {
-                *pending = Some(unit);
-            }
+        if preserves_spaces {
+            words.push_preserved(ch, unit);
         } else {
-            if let Some(space) = pending.take() {
-                word.push(' ');
-                units.push(space);
-            }
-            word.push(ch);
-            units.extend(std::iter::repeat_n(unit, ch.len_utf16()));
+            words.push_collapsible(ch, unit, pending);
         }
     }
-    emit(
-        &mut word,
-        &mut units,
-        style,
-        &link,
-        source_node,
-        color_owner,
-        output,
-    );
+    words.emit();
 }
 
-fn emit(
-    text: &mut String,
-    units: &mut Vec<SourceUnit>,
-    style: &ComputedStyle,
-    link: &Option<(String, NodeId)>,
+/// The word being read, which becomes one atom of `output` when it ends.
+struct Words<'a> {
+    text: String,
+    units: Vec<SourceUnit>,
+    style: &'a ComputedStyle,
+    link: Option<(String, NodeId)>,
     source_node: Option<NodeId>,
     color_owner: NodeId,
-    output: &mut Vec<InlineAtom>,
-) {
-    if text.is_empty() {
-        return;
+    output: &'a mut Vec<InlineAtom>,
+}
+
+impl Words<'_> {
+    fn push(&mut self, ch: char, unit: SourceUnit) {
+        self.text.push(ch);
+        self.units.extend(std::iter::repeat_n(unit, ch.len_utf16()));
     }
-    let mut atom = text_atom(
-        std::mem::take(text),
-        style,
-        link.clone(),
-        source_node,
-        Some(color_owner),
-    );
-    if let InlineAtom::Text { source_units, .. } = &mut atom {
-        *source_units = std::mem::take(units);
+
+    fn push_preserved(&mut self, ch: char, unit: SourceUnit) {
+        if ch == '\n' {
+            self.emit();
+            self.output.push(InlineAtom::Break);
+            return;
+        }
+        // Preserved spaces belong to the preceding line, unlike collapsed spaces.
+        // CSS Text §3/§4: pre-wrap permits a break after each space sequence.
+        if self.style.white_space.wraps()
+            && !matches!(ch, ' ' | '\t')
+            && self.text.ends_with([' ', '\t'])
+        {
+            self.emit();
+        }
+        self.push(ch, unit);
     }
-    output.push(atom);
+
+    fn push_collapsible(&mut self, ch: char, unit: SourceUnit, pending: &mut PendingSpace) {
+        if !matches!(ch, ' ' | '\t' | '\n' | '\u{000c}') {
+            if let Some(space) = pending.take() {
+                self.text.push(' ');
+                self.units.push(space);
+            }
+            self.push(ch, unit);
+            return;
+        }
+        self.emit();
+        if let Some(space) = pending.as_mut() {
+            if space.node == unit.node {
+                space.end = unit.end;
+            }
+        } else {
+            *pending = Some(unit);
+        }
+    }
+
+    fn emit(&mut self) {
+        if self.text.is_empty() {
+            return;
+        }
+        let mut atom = text_atom(
+            std::mem::take(&mut self.text),
+            self.style,
+            self.link.clone(),
+            self.source_node,
+            Some(self.color_owner),
+        );
+        if let InlineAtom::Text { source_units, .. } = &mut atom {
+            *source_units = std::mem::take(&mut self.units);
+        }
+        self.output.push(atom);
+    }
 }
 
 pub(super) fn pending_space_atom(

@@ -30,18 +30,23 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             self.apply_transform_matrix(node.id(), transform, start);
         }
         self.wrap_opacity(start, style.opacity, style.opacity_track());
-        let retained_fixed = self.emit_paint
-            && super::super::engine::fixed_layers::capture(
-                self.styles,
-                node,
-                style,
-                &mut self.output.fixed_layers,
-            );
-        if self.emit_paint
-            && (style.position == Position::Sticky
-                || retained_fixed
-                || ((style.has_opacity_group() || style.keeps_transform_group())
-                    && !node.is_generated_pseudo()))
+        if self.emit_paint {
+            self.wrap_node_boundary(node, style, start);
+        }
+    }
+
+    /// Marks the paint of a node that is moved, faded or transformed later without layout.
+    fn wrap_node_boundary(&mut self, node: &NodeRef, style: &ComputedStyle, start: usize) {
+        let retained_fixed = super::super::engine::fixed_layers::capture(
+            self.styles,
+            node,
+            style,
+            &mut self.output.fixed_layers,
+        );
+        if style.position == Position::Sticky
+            || retained_fixed
+            || ((style.has_opacity_group() || style.keeps_transform_group())
+                && !node.is_generated_pseudo())
         {
             self.output.items.insert(
                 start,

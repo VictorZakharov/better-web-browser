@@ -1,6 +1,7 @@
 //! Block position resolution for normal, floating, relative, absolute, and fixed boxes.
 
 use super::super::*;
+use super::frame::PaintMark;
 use super::static_position;
 #[cfg(test)]
 #[path = "positioned_tests.rs"]
@@ -95,8 +96,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         &mut self,
         node: NodeId,
         style: &ComputedStyle,
-        item_start: usize,
-        node_start: usize,
+        start: PaintMark,
     ) {
         if !self.emit_paint {
             return;
@@ -108,8 +108,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             parent.push(engine::InFlowPaintRange {
                 node,
                 level: style.z_index.unwrap_or(0),
-                items: item_start..self.output.items.len(),
-                nodes: node_start..self.output.node_paint_order.len(),
+                items: start.items..self.output.items.len(),
+                nodes: start.nodes..self.output.node_paint_order.len(),
             });
         }
     }
@@ -120,19 +120,44 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         node: &NodeRef,
         positioning: ContainingBlock,
         content_box: RectF,
-        in_flow_paint_start: usize,
-        in_flow_node_start: usize,
+        in_flow: PaintMark,
     ) {
         let children = self.positioned_candidates(node);
-        let mut groups = Vec::new();
-        // In-flow geometry is already complete (including flex/grid alignment). Extract
-        // positioned paint ranges only now so deferring paint cannot change sizing.
+        let mut groups = self.take_in_flow_groups(&children);
+        let container_style = self.styles.get(node);
+        for (source_order, child) in children.into_iter().enumerate() {
+            let child_style = self.styles.get(&child);
+            if !matches!(child_style.position, Position::Absolute | Position::Fixed)
+                || child_style.display == Display::None
+            {
+                continue;
+            }
+            let start = PaintMark::of(&self.output);
+            self.layout_positioned_child(&child, container_style, positioning, content_box);
+            if self.emit_paint {
+                groups.push(PositionedPaintGroup {
+                    level: child_style.z_index.unwrap_or(0),
+                    source_order,
+                    items: self.output.items.split_off(start.items),
+                    nodes: self.output.node_paint_order.split_off(start.nodes),
+                });
+            }
+        }
+        if self.emit_paint {
+            self.insert_positioned_groups(groups, in_flow);
+        }
+    }
+
+    /// Extracts the paint ranges of positioned in-flow boxes. In-flow geometry is already
+    /// complete (including flex/grid alignment), so deferring paint cannot change sizing.
+    fn take_in_flow_groups(&mut self, children: &[NodeRef]) -> Vec<PositionedPaintGroup> {
         let mut in_flow = self
             .positioned_flow_scopes
             .last_mut()
             .map(std::mem::take)
             .unwrap_or_default();
         in_flow.sort_by_key(|group| group.items.start);
+        let mut groups = Vec::new();
         for group in in_flow.into_iter().rev() {
             groups.push(PositionedPaintGroup {
                 level: group.level,
@@ -144,85 +169,68 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 nodes: self.output.node_paint_order.drain(group.nodes).collect(),
             });
         }
-        let container_style = self.styles.get(node);
-        for (source_order, child) in children.into_iter().enumerate() {
-            let child_style = self.styles.get(&child);
-            if matches!(child_style.position, Position::Absolute | Position::Fixed)
-                && child_style.display != Display::None
-            {
-                // CSS 2.1 section 10.1: a positioned block establishes its padding box as the
-                // containing block for absolutely positioned descendants. Fixed boxes still
-                // select the initial containing block in resolve_block_position.
-                let item_start = self.output.items.len();
-                let node_start = self.output.node_paint_order.len();
-                let containing_block = if child_style.position == Position::Fixed {
-                    self.viewport.rect()
-                } else {
-                    self.note_containing_block(positioning.depth);
-                    self.viewport.note(positioning.viewport);
-                    positioning.rect
-                };
-                let metrics = self.layout_block(
-                    &child,
-                    containing_block.x,
-                    containing_block.y,
-                    containing_block.width,
-                    Some(containing_block.height),
-                    None,
-                );
-                let margins = child_style
-                    .margin
-                    .resolve(containing_block.width, child_style.font_size);
-                let border_box = metrics
-                    .border_box
-                    .or_else(|| self.output.node_bounds.get(&child.id()).copied())
-                    .unwrap_or_default();
-                let aligned = static_position::aligned_offset(
-                    container_style,
-                    child_style,
-                    content_box,
-                    (
-                        border_box.width + margins.horizontal(),
-                        border_box.height + margins.vertical(),
-                    ),
-                );
-                // When both insets on an axis are auto, the hypothetical in-flow
-                // position supplies that axis. Definite insets still resolve from
-                // the actual containing block, which can differ for fixed boxes.
-                // https://www.w3.org/TR/CSS22/visudet.html#abs-non-replaced-width
-                let dx = if child_style.left == Length::Auto && child_style.right == Length::Auto {
-                    content_box.x + aligned.0 - containing_block.x
-                } else {
-                    0.0
-                };
-                let dy = if child_style.top == Length::Auto && child_style.bottom == Length::Auto {
-                    content_box.y + aligned.1 - containing_block.y
-                } else {
-                    0.0
-                };
-                if dx != 0.0 || dy != 0.0 {
-                    let item_end = self.output.items.len();
-                    self.translate_layout_subtree(Some(&child), item_start, item_end, dx, dy);
-                }
-                if self.emit_paint {
-                    groups.push(PositionedPaintGroup {
-                        level: child_style.z_index.unwrap_or(0),
-                        source_order,
-                        items: self.output.items.split_off(item_start),
-                        nodes: self.output.node_paint_order.split_off(node_start),
-                    });
-                }
-            }
-        }
+        groups
+    }
 
-        if !self.emit_paint {
-            return;
+    fn layout_positioned_child(
+        &mut self,
+        child: &NodeRef,
+        container_style: &ComputedStyle,
+        positioning: ContainingBlock,
+        content_box: RectF,
+    ) {
+        let style = self.styles.get(child);
+        let item_start = self.output.items.len();
+        // CSS 2.1 section 10.1: a positioned block establishes its padding box as the
+        // containing block for absolutely positioned descendants. Fixed boxes still
+        // select the initial containing block in resolve_block_position.
+        let containing_block = if style.position == Position::Fixed {
+            self.viewport.rect()
+        } else {
+            self.note_containing_block(positioning.depth);
+            self.viewport.note(positioning.viewport);
+            positioning.rect
+        };
+        let metrics = self.layout_block(
+            child,
+            containing_block.x,
+            containing_block.y,
+            containing_block.width,
+            Some(containing_block.height),
+            None,
+        );
+        let margins = style
+            .margin
+            .resolve(containing_block.width, style.font_size);
+        let border_box = metrics
+            .border_box
+            .or_else(|| self.output.node_bounds.get(&child.id()).copied())
+            .unwrap_or_default();
+        let aligned = static_position::aligned_offset(
+            container_style,
+            style,
+            content_box,
+            (
+                border_box.width + margins.horizontal(),
+                border_box.height + margins.vertical(),
+            ),
+        );
+        let (dx, dy) = static_shift(style, content_box, containing_block, aligned);
+        if dx != 0.0 || dy != 0.0 {
+            let item_end = self.output.items.len();
+            self.translate_layout_subtree(Some(child), item_start, item_end, dx, dy);
         }
+    }
 
-        // CSS 2.1 section 9.9 and Appendix E: integer levels sort numerically, while `auto`
-        // participates at level zero. Stable source order resolves equal levels. Keeping a
-        // descendant's complete item sequence together preserves nested opacity and transform
-        // groups as an atomic stacking unit.
+    /// CSS 2.1 section 9.9 and Appendix E: integer levels sort numerically, while `auto`
+    /// participates at level zero. Stable source order resolves equal levels. Keeping a
+    /// descendant's complete item sequence together preserves nested opacity and transform
+    /// groups as an atomic stacking unit.
+    fn insert_positioned_groups(
+        &mut self,
+        mut groups: Vec<PositionedPaintGroup>,
+        in_flow: PaintMark,
+    ) {
         groups.sort_by_key(|group| (group.level, group.source_order));
         let first_non_negative = groups.partition_point(|group| group.level < 0);
         let mut negative_items = Vec::new();
@@ -233,10 +241,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         self.output
             .items
-            .splice(in_flow_paint_start..in_flow_paint_start, negative_items);
+            .splice(in_flow.items..in_flow.items, negative_items);
         self.output
             .node_paint_order
-            .splice(in_flow_node_start..in_flow_node_start, negative_nodes);
+            .splice(in_flow.nodes..in_flow.nodes, negative_nodes);
         for group in groups {
             self.output.items.extend(group.items);
             self.output.node_paint_order.extend(group.nodes);
@@ -285,80 +293,29 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         candidates
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn resolve_block_position(
-        &self,
-        style: &ComputedStyle,
-        containing_x: f32,
-        y: f32,
-        containing_width: f32,
-        containing_height: Option<f32>,
-        margins: ResolvedEdges,
-        border_box_width: f32,
-    ) -> (f32, f32) {
-        let auto_left = style.margin.left == Length::Auto;
-        let auto_right = style.margin.right == Length::Auto;
-        let mut x = containing_x + margins.left;
-        if auto_left && auto_right && border_box_width < containing_width {
-            x = containing_x + (containing_width - border_box_width) / 2.0;
-        } else if style.float == Float::Right || auto_left {
-            x = containing_x + containing_width - border_box_width - margins.right;
-        }
-
-        let mut border_y = y + margins.top;
-        if matches!(style.position, Position::Absolute | Position::Fixed) {
-            let (positioning_x, positioning_y, positioning_width, positioning_height) =
-                if style.position == Position::Fixed {
-                    let viewport = self.viewport.rect();
-                    (viewport.x, viewport.y, viewport.width, viewport.height)
-                } else {
-                    (
-                        containing_x,
-                        y,
-                        containing_width,
-                        containing_height.unwrap_or_else(|| self.viewport.height()),
-                    )
-                };
-            let left = style.left.resolve(positioning_width, style.font_size);
-            let right = style.right.resolve(positioning_width, style.font_size);
-            if let Some(left) = left {
-                x = positioning_x + left + margins.left;
-                if right.is_some()
-                    && auto_left
-                    && auto_right
-                    && border_box_width < positioning_width
-                {
-                    x = positioning_x + (positioning_width - border_box_width) / 2.0;
-                }
-            } else if let Some(right) = right {
-                x = positioning_x + positioning_width - border_box_width - right - margins.right;
-            }
-            if let Some(top) = style.top.resolve(positioning_height, style.font_size) {
-                border_y = positioning_y + top + margins.top;
-            } else if let Some(bottom) = style.bottom.resolve(positioning_height, style.font_size) {
-                border_y = positioning_y + positioning_height - bottom;
-            }
-        } else if style.position == Position::Relative {
-            if let Some(left) = style.left.resolve(containing_width, style.font_size) {
-                x += left;
-            } else if let Some(right) = style.right.resolve(containing_width, style.font_size) {
-                x -= right;
-            }
-            if let Some(top) = self
-                .viewport
-                .resolve_against_height(&style.top, style.font_size)
-            {
-                border_y += top;
-            } else if let Some(bottom) = self
-                .viewport
-                .resolve_against_height(&style.bottom, style.font_size)
-            {
-                border_y -= bottom;
-            }
-        }
-        (x, border_y)
-    }
+/// How far a box laid out at its containing block's corner moves on the axes where both insets
+/// are auto: the hypothetical in-flow position supplies those. Definite insets still resolve
+/// from the actual containing block, which can differ for fixed boxes.
+/// https://www.w3.org/TR/CSS22/visudet.html#abs-non-replaced-width
+fn static_shift(
+    style: &ComputedStyle,
+    content_box: RectF,
+    containing_block: RectF,
+    aligned: (f32, f32),
+) -> (f32, f32) {
+    let dx = if style.left == Length::Auto && style.right == Length::Auto {
+        content_box.x + aligned.0 - containing_block.x
+    } else {
+        0.0
+    };
+    let dy = if style.top == Length::Auto && style.bottom == Length::Auto {
+        content_box.y + aligned.1 - containing_block.y
+    } else {
+        0.0
+    };
+    (dx, dy)
 }
 
 struct PositionedPaintGroup {
