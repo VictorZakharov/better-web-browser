@@ -46,6 +46,34 @@ impl Drop for DepthGuard<'_> {
     }
 }
 
+impl Budget {
+    fn take_image(&self) -> Option<()> {
+        take(&self.images, 1)
+    }
+
+    fn take_bytes(&self, bytes: usize) -> Option<()> {
+        take(&self.bytes, bytes)
+    }
+
+    fn enter(&self) -> Option<DepthGuard<'_>> {
+        self.depth
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
+                (depth < MAX_NESTED_SVGS).then_some(depth + 1)
+            })
+            .ok()?;
+        Some(DepthGuard(&self.depth))
+    }
+}
+
+fn take(budget: &AtomicUsize, amount: usize) -> Option<()> {
+    budget
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+            remaining.checked_sub(amount)
+        })
+        .ok()?;
+    Some(())
+}
+
 pub(super) fn options(limits: DecodeLimits) -> resvg::usvg::Options<'static> {
     let budget = Arc::new(Budget {
         images: AtomicUsize::new(MAX_EMBEDDED_IMAGES),
@@ -57,77 +85,69 @@ pub(super) fn options(limits: DecodeLimits) -> resvg::usvg::Options<'static> {
             resolve_string: Box::new(|_, _| None),
             resolve_data: Box::new(move |mime, data, options| {
                 limits.check_source(&data).ok()?;
-                budget
-                    .images
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
-                        remaining.checked_sub(1)
-                    })
-                    .ok()?;
+                budget.take_image()?;
                 let nested = mime == "image/svg+xml"
                     || data.starts_with(&[0x1f, 0x8b])
                     || super::looks_like_svg(&data);
                 if nested {
-                    budget
-                        .depth
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
-                            (depth < MAX_NESTED_SVGS).then_some(depth + 1)
-                        })
-                        .ok()?;
-                    let _depth = DepthGuard(&budget.depth);
-                    let source = payload(&data).ok()?;
-                    super::admission::document(&source).ok()?;
-                    if source.iter().filter(|&&byte| byte == b'<').count()
-                        > crate::limits::MAX_DOM_NODES
-                    {
-                        return None;
-                    }
-                    let tree = resvg::usvg::Tree::from_data_nested(&source, options).ok()?;
-                    let size = tree.size().to_int_size();
-                    let bytes = limits.rgba_len(size.width(), size.height()).ok()?;
-                    budget
-                        .bytes
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
-                            remaining.checked_sub(bytes)
-                        })
-                        .ok()?;
-                    return Some(resvg::usvg::ImageKind::SVG(tree));
+                    nested_svg(&data, limits, &budget, options)
+                } else {
+                    embedded_raster(&data, limits, &budget)
                 }
-                // Check encoded dimensions before resvg allocates decoded image
-                // storage. The aggregate budget also covers sibling data images.
-                let (width, height) = ImageReader::new(Cursor::new(data.as_slice()))
-                    .with_guessed_format()
-                    .ok()?
-                    .into_dimensions()
-                    .ok()?;
-                let bytes = limits.rgba_len(width, height).ok()?;
-                budget
-                    .bytes
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
-                        remaining.checked_sub(bytes)
-                    })
-                    .ok()?;
-                // Normalize through our existing bounded/color-managed decoder.
-                // In particular, a GIF's logical dimensions alone cannot bound a
-                // hostile frame rectangle passed to a second decoder.
-                let raster =
-                    crate::engine::image_decode::decode(&data, limits, Default::default()).ok()?;
-                let mut png = BoundedPng {
-                    bytes: Vec::new(),
-                    limit: raster.rgba.len().checked_add(65536)?,
-                };
-                image::codecs::png::PngEncoder::new(&mut png)
-                    .write_image(
-                        &raster.rgba,
-                        raster.width,
-                        raster.height,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .ok()?;
-                Some(resvg::usvg::ImageKind::PNG(Arc::new(png.bytes)))
             }),
         },
         ..Default::default()
     }
+}
+
+fn nested_svg(
+    data: &[u8],
+    limits: DecodeLimits,
+    budget: &Budget,
+    options: &resvg::usvg::Options,
+) -> Option<resvg::usvg::ImageKind> {
+    let _depth = budget.enter()?;
+    let source = payload(data).ok()?;
+    super::admission::document(&source).ok()?;
+    if source.iter().filter(|&&byte| byte == b'<').count() > crate::limits::MAX_DOM_NODES {
+        return None;
+    }
+    let tree = resvg::usvg::Tree::from_data_nested(&source, options).ok()?;
+    let size = tree.size().to_int_size();
+    budget.take_bytes(limits.rgba_len(size.width(), size.height()).ok()?)?;
+    Some(resvg::usvg::ImageKind::SVG(tree))
+}
+
+fn embedded_raster(
+    data: &[u8],
+    limits: DecodeLimits,
+    budget: &Budget,
+) -> Option<resvg::usvg::ImageKind> {
+    // Check encoded dimensions before resvg allocates decoded image
+    // storage. The aggregate budget also covers sibling data images.
+    let (width, height) = ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    budget.take_bytes(limits.rgba_len(width, height).ok()?)?;
+    // Normalize through our existing bounded/color-managed decoder.
+    // In particular, a GIF's logical dimensions alone cannot bound a
+    // hostile frame rectangle passed to a second decoder.
+    let raster = crate::engine::image_decode::decode(data, limits, Default::default()).ok()?;
+    let mut png = BoundedPng {
+        bytes: Vec::new(),
+        limit: raster.rgba.len().checked_add(65536)?,
+    };
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            &raster.rgba,
+            raster.width,
+            raster.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(resvg::usvg::ImageKind::PNG(Arc::new(png.bytes)))
 }
 
 struct BoundedPng {

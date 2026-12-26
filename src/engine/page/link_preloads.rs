@@ -19,67 +19,16 @@ pub(super) fn discover_link_preload(
     {
         return None;
     }
-    let rel = link.attr("rel")?;
-    let module = rel
-        .split_ascii_whitespace()
-        .any(|token| token.eq_ignore_ascii_case("modulepreload"));
-    let preload = rel
-        .split_ascii_whitespace()
-        .any(|token| token.eq_ignore_ascii_case("preload"));
-    if !module && !preload {
+    let as_type = preload_type(link)?;
+    if let Some(mime) = link.attr("type")
+        && !supports_type(as_type, &mime)
+    {
         return None;
     }
-    // Modulepreload's absent `as` defaults to script; other as-values require their own
-    // module graph algorithms and must not be misrepresented as a classic script preload.
-    let as_type = if module {
-        if link
-            .attr("as")
-            .is_some_and(|value| !value.eq_ignore_ascii_case("script"))
-        {
-            return None;
-        }
-        PreloadAs::ModuleScript
-    } else {
-        match link.attr("as")?.to_ascii_lowercase().as_str() {
-            "script" => PreloadAs::Script,
-            "style" => PreloadAs::Style,
-            "image" => PreloadAs::Image,
-            "font" => PreloadAs::Font,
-            _ => return None,
-        }
-    };
-    if let Some(mime) = link.attr("type") {
-        let mime = mime.split(';').next().unwrap_or("").trim();
-        let supported = match as_type {
-            PreloadAs::Script | PreloadAs::ModuleScript => script::is_classic_javascript_type(mime),
-            PreloadAs::Style => mime.eq_ignore_ascii_case("text/css"),
-            PreloadAs::Image => super::resources::supported_image_type(mime),
-            PreloadAs::Font => matches!(
-                mime.to_ascii_lowercase().as_str(),
-                "font/woff" | "font/woff2" | "font/ttf" | "font/otf" | "application/font-woff"
-            ),
-        };
-        if !supported {
-            return None;
-        }
-    }
-    let source = if as_type == PreloadAs::Image {
-        link.attr("imagesrcset")
-            .and_then(|srcset| {
-                super::responsive_images::select_source(
-                    &srcset,
-                    link.attr("imagesizes").as_deref(),
-                    link.attr("href").as_deref(),
-                    environment,
-                )
-            })
-            .or_else(|| link.attr("href"))
-    } else {
-        link.attr("href")
-    }?;
+    let source = preload_source(link, as_type, environment)?;
     let url = resolve_resource_url(base_url, source.trim())?;
     let options = ScriptFetchOptions::for_element(
-        if module {
+        if as_type == PreloadAs::ModuleScript {
             ScriptKind::Module
         } else {
             ScriptKind::Classic
@@ -113,6 +62,65 @@ pub(super) fn discover_link_preload(
         integrity: link.attr("integrity").unwrap_or_default(),
         nonce: link.attr("nonce"),
     })
+}
+
+/// What a `preload` or `modulepreload` link asks for, if it is one and Breeze can fetch it.
+fn preload_type(link: &NodeRef) -> Option<PreloadAs> {
+    let rel = link.attr("rel")?;
+    let has_token = |name: &str| {
+        rel.split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case(name))
+    };
+    if has_token("modulepreload") {
+        // Modulepreload's absent `as` defaults to script; other as-values require their own
+        // module graph algorithms and must not be misrepresented as a classic script preload.
+        return link
+            .attr("as")
+            .is_none_or(|value| value.eq_ignore_ascii_case("script"))
+            .then_some(PreloadAs::ModuleScript);
+    }
+    if !has_token("preload") {
+        return None;
+    }
+    match link.attr("as")?.to_ascii_lowercase().as_str() {
+        "script" => Some(PreloadAs::Script),
+        "style" => Some(PreloadAs::Style),
+        "image" => Some(PreloadAs::Image),
+        "font" => Some(PreloadAs::Font),
+        _ => None,
+    }
+}
+
+fn supports_type(as_type: PreloadAs, mime: &str) -> bool {
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    match as_type {
+        PreloadAs::Script | PreloadAs::ModuleScript => script::is_classic_javascript_type(mime),
+        PreloadAs::Style => mime.eq_ignore_ascii_case("text/css"),
+        PreloadAs::Image => super::resources::supported_image_type(mime),
+        PreloadAs::Font => matches!(
+            mime.to_ascii_lowercase().as_str(),
+            "font/woff" | "font/woff2" | "font/ttf" | "font/otf" | "application/font-woff"
+        ),
+    }
+}
+
+fn preload_source(
+    link: &NodeRef,
+    as_type: PreloadAs,
+    environment: MediaEnvironment,
+) -> Option<String> {
+    if as_type == PreloadAs::Image
+        && let Some(srcset) = link.attr("imagesrcset")
+        && let Some(source) = super::responsive_images::select_source(
+            &srcset,
+            link.attr("imagesizes").as_deref(),
+            link.attr("href").as_deref(),
+            environment,
+        )
+    {
+        return Some(source);
+    }
+    link.attr("href")
 }
 
 #[cfg(test)]

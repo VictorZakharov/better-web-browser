@@ -134,6 +134,26 @@ impl<'a> LinkAndImageDiscovery<'a> {
 
     fn include_link(&mut self, link: &NodeRef) {
         let rel = link.attr("rel").unwrap_or_default();
+        let has_token = |name: &str| {
+            rel.split_ascii_whitespace()
+                .any(|token| token.eq_ignore_ascii_case(name))
+        };
+        self.include_hints(link);
+        if self.preload_count < 32
+            && (has_token("preload") || has_token("modulepreload"))
+            && let Some(preload) =
+                super::link_preloads::discover_link_preload(link, self.base_url, self.environment)
+            && !self.resources.contains(&preload)
+        {
+            self.resources.push(preload);
+            self.preload_count += 1;
+        }
+        if has_token("stylesheet") {
+            self.include_stylesheet(link);
+        }
+    }
+
+    fn include_hints(&mut self, link: &NodeRef) {
         for hint in
             super::resource_hints::discover_link_hints(link, self.document_url, self.base_url)
         {
@@ -154,23 +174,9 @@ impl<'a> LinkAndImageDiscovery<'a> {
                 _ => {}
             }
         }
-        if self.preload_count < 32
-            && rel.split_ascii_whitespace().any(|token| {
-                token.eq_ignore_ascii_case("preload") || token.eq_ignore_ascii_case("modulepreload")
-            })
-            && let Some(preload) =
-                super::link_preloads::discover_link_preload(link, self.base_url, self.environment)
-            && !self.resources.contains(&preload)
-        {
-            self.resources.push(preload);
-            self.preload_count += 1;
-        }
-        if !rel
-            .split_ascii_whitespace()
-            .any(|token| token.eq_ignore_ascii_case("stylesheet"))
-        {
-            return;
-        }
+    }
+
+    fn include_stylesheet(&mut self, link: &NodeRef) {
         if self.seen_stylesheets.len() >= MAX_STYLESHEETS {
             self.links_done = true;
             return;
@@ -195,17 +201,7 @@ pub(crate) fn prepare_script(node: NodeRef, base_url: &str, ordinal: usize) -> O
     if node.namespace_uri() != Some("http://www.w3.org/1999/xhtml") {
         return None;
     }
-    let script_type = node.attr("type").unwrap_or_default();
-    let kind = if script_type.trim().eq_ignore_ascii_case("module") {
-        script::ScriptKind::Module
-    } else if script::is_classic_javascript_type(&script_type) {
-        script::ScriptKind::Classic
-    } else {
-        return None;
-    };
-    if kind == script::ScriptKind::Classic && node.attr("nomodule").is_some() {
-        return None;
-    }
+    let kind = script_kind(&node)?;
     let fetch_options = script::ScriptFetchOptions::for_element(
         kind,
         node.attr("crossorigin").as_deref(),
@@ -243,6 +239,17 @@ pub(crate) fn prepare_script(node: NodeRef, base_url: &str, ordinal: usize) -> O
         executes_after_parsing,
     })
 }
+
+/// The kind of a script element that runs in this browser.
+fn script_kind(node: &NodeRef) -> Option<script::ScriptKind> {
+    let script_type = node.attr("type").unwrap_or_default();
+    if script_type.trim().eq_ignore_ascii_case("module") {
+        return Some(script::ScriptKind::Module);
+    }
+    (script::is_classic_javascript_type(&script_type) && node.attr("nomodule").is_none())
+        .then_some(script::ScriptKind::Classic)
+}
+
 pub(super) fn resolve_image_url(
     node: &NodeRef,
     base_url: &str,

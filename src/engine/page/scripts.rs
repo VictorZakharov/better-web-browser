@@ -109,56 +109,24 @@ impl Page {
         layout_flush: Option<script::LayoutFlushCallback>,
     ) -> Result<(Option<ScriptRuntime>, ScriptOutcome), crate::storage::StorageError> {
         self.cached_styles = None;
-        let inputs = self
-            .scripts
-            .iter()
-            .filter(|script| {
-                !first_paint_only
-                    || script.blocks_first_paint
-                    || (!defer_document_completion && script.executes_after_parsing)
-            })
+        let in_phase = |script: &&PageScript| {
+            !first_paint_only
+                || script.blocks_first_paint
+                || (!defer_document_completion && script.executes_after_parsing)
+        };
+        let scripts = self.scripts.iter().filter(in_phase);
+        let inputs = scripts
+            .clone()
             .filter(|script| !script.executes_after_parsing)
-            .chain(
-                self.scripts
-                    .iter()
-                    .filter(|script| {
-                        !first_paint_only
-                            || script.blocks_first_paint
-                            || (!defer_document_completion && script.executes_after_parsing)
-                    })
-                    .filter(|script| script.executes_after_parsing),
-            )
-            .filter_map(|script| {
-                script.code.as_ref().map(|code| ScriptInput {
-                    node: script.node.clone(),
-                    source_url: script.source_url.clone(),
-                    code: code.clone(),
-                    kind: script.kind,
-                    fetch_options: script.fetch_options,
-                    finish_lifecycle: true,
-                })
-            })
+            .chain(scripts.filter(|script| script.executes_after_parsing))
+            .filter_map(script_input)
             .collect::<Vec<_>>();
         let retains_non_blocking_scripts =
             first_paint_only && self.scripts.iter().any(|script| !script.blocks_first_paint);
         let (runtime, mut outcome) = if inputs.is_empty() && !retains_non_blocking_scripts {
             (None, ScriptOutcome::default())
         } else {
-            let mut runtime = ScriptRuntime::new_with_character_set(
-                self.dom.document.clone(),
-                &self.source_url,
-                &self.character_set,
-            );
-            runtime.set_media_environment(self.media_environment);
-            runtime.set_layout_viewport(self.layout_viewport.0, self.layout_viewport.1);
-            runtime.set_quirks_mode(
-                self.dom.quirks_mode.get() != html5ever::tree_builder::QuirksMode::NoQuirks,
-            );
-            self.synchronize_script_stylesheets(&mut runtime);
-            for script in &self.scripts {
-                runtime.mark_parser_script_prepared(&script.node);
-            }
-            runtime.set_host_call_profiling(host_call_profiling);
+            let mut runtime = self.new_script_runtime(host_call_profiling);
             if let Some(layout_flush) = layout_flush {
                 runtime.set_layout_flush_callback(layout_flush);
             }
@@ -190,4 +158,34 @@ impl Page {
         self.title = self.dom.title();
         Ok((runtime, outcome))
     }
+
+    fn new_script_runtime(&mut self, host_call_profiling: bool) -> ScriptRuntime {
+        let mut runtime = ScriptRuntime::new_with_character_set(
+            self.dom.document.clone(),
+            &self.source_url,
+            &self.character_set,
+        );
+        runtime.set_media_environment(self.media_environment);
+        runtime.set_layout_viewport(self.layout_viewport.0, self.layout_viewport.1);
+        runtime.set_quirks_mode(
+            self.dom.quirks_mode.get() != html5ever::tree_builder::QuirksMode::NoQuirks,
+        );
+        self.synchronize_script_stylesheets(&mut runtime);
+        for script in &self.scripts {
+            runtime.mark_parser_script_prepared(&script.node);
+        }
+        runtime.set_host_call_profiling(host_call_profiling);
+        runtime
+    }
+}
+
+fn script_input(script: &PageScript) -> Option<ScriptInput> {
+    Some(ScriptInput {
+        node: script.node.clone(),
+        source_url: script.source_url.clone(),
+        code: script.code.clone()?,
+        kind: script.kind,
+        fetch_options: script.fetch_options,
+        finish_lifecycle: true,
+    })
 }

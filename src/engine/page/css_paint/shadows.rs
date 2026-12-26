@@ -56,25 +56,12 @@ pub(super) fn raster(item: &DisplayItem, width: u32, height: u32) -> Option<Deco
     };
     let shape_radius = spread_radius(radius, growth);
     let columns = width as usize;
-    let mut analytic = (blur > 0.0)
-        .then(|| RoundedBlur::new(shape, shape_radius, blur / 2.0, columns))
-        .flatten();
-    let filtered = match &analytic {
-        Some(_) => None,
-        None => Some(filter(shape, shape_radius, blur, width, height)?),
-    };
+    let mut blurred = Blurred::new(shape, shape_radius, blur, width, height)?;
     let clip = mask(width, height, local, radius)?;
     let mut bgra = vec![0u8; columns * height as usize * 4];
     let mut shadow = vec![0.0; columns];
     for y in 0..height as usize {
-        let changed = match (&mut analytic, &filtered) {
-            (Some(blur), _) => blur.row(y, &mut shadow),
-            (None, Some(alpha)) => {
-                shadow.copy_from_slice(&alpha.as_raw()[y * columns..][..columns]);
-                true
-            }
-            (None, None) => unreachable!("one of the two blurs was made"),
-        };
+        let changed = blurred.row(y, &mut shadow);
         let clip_row = |y: usize| &clip.data()[y * columns..][..columns];
         let (finished, rest) = bgra.split_at_mut(y * columns * 4);
         let output = &mut rest[..columns * 4];
@@ -107,6 +94,36 @@ pub(super) fn raster(item: &DisplayItem, width: u32, height: u32) -> Option<Deco
         height,
         bgra: bgra.into(),
     })
+}
+
+/// The coverage of a blurred shape, computed row by row or filtered beforehand.
+enum Blurred {
+    Analytic(RoundedBlur),
+    Filtered(Alpha),
+}
+
+impl Blurred {
+    fn new(shape: RectF, radius: f32, blur: f32, width: u32, height: u32) -> Option<Self> {
+        let analytic = (blur > 0.0)
+            .then(|| RoundedBlur::new(shape, radius, blur / 2.0, width as usize))
+            .flatten();
+        Some(match analytic {
+            Some(blur) => Self::Analytic(blur),
+            None => Self::Filtered(filter(shape, radius, blur, width, height)?),
+        })
+    }
+
+    /// Writes row `y`. Returns false when it equals the row above.
+    fn row(&mut self, y: usize, shadow: &mut [f32]) -> bool {
+        match self {
+            Self::Analytic(blur) => blur.row(y, shadow),
+            Self::Filtered(alpha) => {
+                let columns = shadow.len();
+                shadow.copy_from_slice(&alpha.as_raw()[y * columns..][..columns]);
+                true
+            }
+        }
+    }
 }
 
 /// The coverage of `shape` under a blur of radius `blur`, filtered pixel by pixel.

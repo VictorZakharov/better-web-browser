@@ -62,61 +62,53 @@ pub(super) fn select_source(
 }
 
 fn parse_srcset(input: &str) -> Vec<Candidate<'_>> {
-    let mut candidates = Vec::new();
-    let bytes = input.as_bytes();
-    let mut position = 0;
-    while position < bytes.len() && candidates.len() < MAX_CANDIDATES {
-        while position < bytes.len()
-            && (bytes[position].is_ascii_whitespace() || bytes[position] == b',')
-        {
-            position += 1;
-        }
-        if position >= bytes.len() {
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
+    let mut rest = input;
+    while candidates.len() < MAX_CANDIDATES {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
             break;
         }
-        let start = position;
-        while position < bytes.len() && !bytes[position].is_ascii_whitespace() {
-            position += 1;
-        }
-        let mut url = &input[start..position];
-        let trailing_comma = url.ends_with(',');
-        if trailing_comma {
-            url = url.trim_end_matches(',');
-        }
+        let (token, after) = split_before(rest, |c| c.is_ascii_whitespace());
+        rest = after;
+        let url = token.trim_end_matches(',');
         if url.is_empty() {
             continue;
         }
-        let descriptor = if trailing_comma {
+        let descriptor = if url.len() < token.len() {
             Some(Descriptor::Density(1.0))
         } else {
-            let start = position;
-            while position < bytes.len() && bytes[position] != b',' {
-                position += 1;
-            }
-            let tokens = input[start..position]
-                .split_ascii_whitespace()
-                .collect::<Vec<_>>();
-            if position < bytes.len() {
-                position += 1;
-            }
-            match tokens.as_slice() {
-                [] => Some(Descriptor::Density(1.0)),
-                [token] => parse_descriptor(token),
-                _ => None,
-            }
+            let (descriptors, after) = split_before(rest, |c| c == ',');
+            rest = after;
+            parse_descriptors(descriptors)
         };
         let Some(descriptor) = descriptor else {
             continue;
         };
-        if candidates
+        if !candidates
             .iter()
-            .any(|candidate: &Candidate<'_>| candidate.descriptor == descriptor)
+            .any(|candidate| candidate.descriptor == descriptor)
         {
-            continue;
+            candidates.push(Candidate { url, descriptor });
         }
-        candidates.push(Candidate { url, descriptor });
     }
     candidates
+}
+
+/// Splits before the first character that `ends` the leading part.
+fn split_before(input: &str, ends: impl Fn(char) -> bool) -> (&str, &str) {
+    input.split_at(input.find(ends).unwrap_or(input.len()))
+}
+
+fn parse_descriptors(input: &str) -> Option<Descriptor> {
+    let mut tokens = input.split_ascii_whitespace();
+    let Some(token) = tokens.next() else {
+        return Some(Descriptor::Density(1.0));
+    };
+    if tokens.next().is_some() {
+        return None;
+    }
+    parse_descriptor(token)
 }
 
 fn parse_descriptor(token: &str) -> Option<Descriptor> {

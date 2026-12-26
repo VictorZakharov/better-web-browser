@@ -101,25 +101,10 @@ impl ParserRoots {
                 self.include_control_dependents(parent, child);
                 if !appended || dependencies.nth_last || (dependencies.empty && *parent_was_empty) {
                     self.roots.push(parent.clone());
-                    return;
-                }
-                if child.element().is_none() || child.parent().is_none_or(|p| p.id() != parent.id())
+                } else if child.element().is_some()
+                    && child.parent().is_some_and(|p| p.id() == parent.id())
                 {
-                    return;
-                }
-                let mut previous = Vec::new();
-                if dependencies.last_child {
-                    previous.extend(previous_element(child, |_| true));
-                }
-                if dependencies.last_of_type {
-                    previous.extend(previous_element(child, |node| same_type(node, child)));
-                }
-                for element in previous {
-                    if dependencies.previous_subtree(&element) {
-                        self.roots.push(element);
-                    } else {
-                        self.elements.push(element);
-                    }
+                    self.include_previous_elements(child, dependencies);
                 }
             }
             ParserRenderChange::Removed { parent, child } => {
@@ -133,20 +118,8 @@ impl ParserRoots {
                 node,
                 parent_was_empty,
             } => {
-                let parent = node.parent();
-                self.rebuild_style_rules |= parent
-                    .as_ref()
-                    .is_some_and(|parent| parent.tag_name() == Some("style"));
-                match parent {
-                    Some(parent) if dependencies.empty && *parent_was_empty => {
-                        self.roots.push(parent)
-                    }
-                    Some(parent) if parent.tag_name() == Some("textarea") => {
-                        self.include_control_dependents(&parent, node);
-                        self.roots.push(parent);
-                    }
-                    _ => self.roots.push(node.clone()),
-                }
+                let parent_was_empty = dependencies.empty && *parent_was_empty;
+                self.include_text(node, parent_was_empty);
             }
             ParserRenderChange::Element(node) => {
                 self.rebuild_style_rules |= matches!(node.tag_name(), Some("style" | "link"));
@@ -157,6 +130,45 @@ impl ParserRoots {
                         .unwrap_or_else(|| node.clone()),
                 );
             }
+        }
+    }
+
+    /// The earlier siblings that stop matching `:last-child` or `:last-of-type` for `child`.
+    fn include_previous_elements(
+        &mut self,
+        child: &NodeRef,
+        dependencies: &AppendedChildDependencies,
+    ) {
+        let mut previous = Vec::new();
+        if dependencies.last_child {
+            previous.extend(previous_element(child, |_| true));
+        }
+        if dependencies.last_of_type {
+            previous.extend(previous_element(child, |node| same_type(node, child)));
+        }
+        for element in previous {
+            if dependencies.previous_subtree(&element) {
+                self.roots.push(element);
+            } else {
+                self.elements.push(element);
+            }
+        }
+    }
+
+    /// `parent_was_empty` says that a rule tests `:empty` and the text ended that state.
+    fn include_text(&mut self, node: &NodeRef, parent_was_empty: bool) {
+        let Some(parent) = node.parent() else {
+            self.roots.push(node.clone());
+            return;
+        };
+        self.rebuild_style_rules |= parent.tag_name() == Some("style");
+        if parent_was_empty {
+            self.roots.push(parent);
+        } else if parent.tag_name() == Some("textarea") {
+            self.include_control_dependents(&parent, node);
+            self.roots.push(parent);
+        } else {
+            self.roots.push(node.clone());
         }
     }
 
