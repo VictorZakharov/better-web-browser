@@ -20,22 +20,9 @@ pub(super) fn validate(bytes: &[u8], key: bool) -> Result<(), String> {
             }
             offset += 1;
         }
-        let mut size = 0_u64;
-        let mut terminated = false;
-        for shift in (0..56).step_by(7) {
-            let value = *bytes.get(offset).ok_or("AV1 OBU size is truncated")?;
-            offset += 1;
-            size |= u64::from(value & 127) << shift;
-            if value & 128 == 0 {
-                terminated = true;
-                break;
-            }
-        }
-        if !terminated || size > u32::MAX as u64 {
-            return Err("AV1 OBU size exceeds its registered bound".into());
-        }
+        let size = payload_size(bytes, &mut offset)?;
         offset = offset
-            .checked_add(size as usize)
+            .checked_add(size)
             .filter(|end| *end <= bytes.len())
             .ok_or("AV1 OBU payload is truncated")?;
         count += 1;
@@ -48,6 +35,23 @@ pub(super) fn validate(bytes: &[u8], key: bool) -> Result<(), String> {
         return Err("AV1 key chunk lacks a frame header".into());
     }
     Ok(())
+}
+
+/// Reads a `leb128` size of at most 32 bits.
+fn payload_size(bytes: &[u8], offset: &mut usize) -> Result<usize, String> {
+    let mut size = 0_u64;
+    for shift in (0..56).step_by(7) {
+        let value = *bytes.get(*offset).ok_or("AV1 OBU size is truncated")?;
+        *offset += 1;
+        size |= u64::from(value & 127) << shift;
+        if value & 128 == 0 {
+            if size > u32::MAX as u64 {
+                break;
+            }
+            return Ok(size as usize);
+        }
+    }
+    Err("AV1 OBU size exceeds its registered bound".into())
 }
 
 #[cfg(test)]

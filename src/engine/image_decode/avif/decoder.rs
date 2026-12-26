@@ -24,6 +24,23 @@ impl Drop for Context {
         }
     }
 }
+impl Data {
+    /// A codec-owned copy of `bytes`, or `None` when it cannot be allocated.
+    fn copy(bytes: &[u8]) -> Option<Self> {
+        let mut data = Self(Dav1dData::default());
+        // SAFETY: data_create owns a buffer of the requested size in the initialized Data.
+        let destination =
+            unsafe { dav1d_data_create(Some(NonNull::from(&mut data.0)), bytes.len()) };
+        if destination.is_null() {
+            return None;
+        }
+        // SAFETY: source and fresh codec allocation are disjoint and both contain bytes.len().
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len());
+        }
+        Some(data)
+    }
+}
 impl Drop for Data {
     fn drop(&mut self) {
         // SAFETY: this owns initialized data; send_data clears consumed storage.
@@ -70,16 +87,7 @@ pub(super) fn decode(bytes: &[u8], limits: DecodeLimits) -> DecodeResult<Picture
     if status.0 != 0 {
         return Err(format!("open AV1 decoder: {}", status.0));
     }
-    let mut data = Data(Dav1dData::default());
-    // SAFETY: data_create owns a buffer of the requested size in the initialized Data.
-    let destination = unsafe { dav1d_data_create(Some(NonNull::from(&mut data.0)), bytes.len()) };
-    if destination.is_null() {
-        return Err("allocate AV1 item buffer".into());
-    }
-    // SAFETY: source and fresh codec allocation are disjoint and both contain bytes.len().
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len());
-    }
+    let mut data = Data::copy(bytes).ok_or("allocate AV1 item buffer")?;
     let mut picture = Picture(Dav1dPicture::default());
     // A still item may contain several OBUs. Bound the send/get loop by consumed
     // bytes and refuse no-progress retries instead of spinning on EAGAIN.

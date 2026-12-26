@@ -47,11 +47,7 @@ pub(super) fn decode(
     let picture = decoder::decode(&data.primary_item, limits)?;
     let mut image = pixels::rgba(&picture, limits, metadata.cicp)?;
     if let Some(alpha) = data.alpha_item {
-        let header = avif_parse::AV1Metadata::parse_av1_bitstream(&alpha)
-            .map_err(|error| format!("AVIF alpha header: {error}"))?;
-        limits.rgba_len(header.max_frame_width.get(), header.max_frame_height.get())?;
-        let alpha = decoder::decode(&alpha, limits)?;
-        pixels::apply_alpha(&mut image, &alpha, limits)?;
+        apply_alpha(&mut image, &alpha, limits)?;
     }
     if data.premultiplied_alpha {
         color::unpremultiply(&mut image);
@@ -64,4 +60,12 @@ pub(super) fn decode(
         }
     }
     metadata.transform(image, limits, options.ignore_orientation)
+}
+
+fn apply_alpha(image: &mut RasterImage, item: &[u8], limits: DecodeLimits) -> DecodeResult<()> {
+    let header = avif_parse::AV1Metadata::parse_av1_bitstream(item)
+        .map_err(|error| format!("AVIF alpha header: {error}"))?;
+    limits.rgba_len(header.max_frame_width.get(), header.max_frame_height.get())?;
+    let alpha = decoder::decode(item, limits)?;
+    pixels::apply_alpha(image, &alpha, limits)
 }

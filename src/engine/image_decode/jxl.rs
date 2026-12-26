@@ -61,18 +61,7 @@ pub(super) fn decode(
         if stream.write_to_buffer(&mut row) != row.len() {
             return Err("JPEG XL returned incomplete image pixels".into());
         }
-        for (source, pixel) in row.chunks_exact(channels).zip(target.chunks_exact_mut(4)) {
-            match channels {
-                1 => pixel.copy_from_slice(&[source[0], source[0], source[0], 255]),
-                2 => pixel.copy_from_slice(&[source[0], source[0], source[0], source[1]]),
-                3 => {
-                    pixel[..3].copy_from_slice(source);
-                    pixel[3] = 255;
-                }
-                4 => pixel.copy_from_slice(source),
-                _ => unreachable!(),
-            }
-        }
+        expand_row(&row, channels, target);
     }
     let mut image = RasterImage::new(width, height, rgba, limits)?;
     if associated_alpha {
@@ -82,5 +71,21 @@ pub(super) fn decode(
         orientation.inverse().apply(image, limits)
     } else {
         Ok(image)
+    }
+}
+
+/// Expands a row of one to four channels (gray, gray and alpha, RGB, RGBA) to RGBA.
+fn expand_row(row: &[u8], channels: usize, target: &mut [u8]) {
+    for (source, pixel) in row.chunks_exact(channels).zip(target.chunks_exact_mut(4)) {
+        match channels {
+            1 => pixel.copy_from_slice(&[source[0], source[0], source[0], 255]),
+            2 => pixel.copy_from_slice(&[source[0], source[0], source[0], source[1]]),
+            3 => {
+                pixel[..3].copy_from_slice(source);
+                pixel[3] = 255;
+            }
+            4 => pixel.copy_from_slice(source),
+            _ => unreachable!(),
+        }
     }
 }

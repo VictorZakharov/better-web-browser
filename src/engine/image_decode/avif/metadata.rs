@@ -19,7 +19,7 @@ mod tests;
 
 use super::super::{DecodeLimits, DecodeResult, Orientation, RasterImage};
 use aperture::Aperture;
-use boxes::{Reader, boxes, unique};
+use boxes::{BoxView, Reader, boxes, unique};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Cicp {
@@ -75,26 +75,57 @@ pub(super) fn parse(bytes: &[u8]) -> DecodeResult<Metadata<'_>> {
         return Err("unsupported AVIF meta version or flags".into());
     }
     let children = boxes(reader.0)?;
-    let pitm = unique(&children, b"pitm")?.ok_or("AVIF has no primary item")?;
+    let primary = primary_item(&children)?;
+    let iprp = unique(&children, b"iprp")?.ok_or("AVIF has no item properties")?;
+    let properties = boxes(iprp.data)?;
+    let ipco = unique(&properties, b"ipco")?.ok_or("AVIF has no property container")?;
+    let mut associated = PrimaryProperties {
+        primary,
+        definitions: boxes(ipco.data)?,
+        output: Metadata::default(),
+        seen: false,
+    };
+    for association in properties.iter().filter(|value| &value.kind == b"ipma") {
+        associated.apply_all(association.data)?;
+    }
+    if !associated.seen {
+        return Err("AVIF primary item has no property associations".into());
+    }
+    Ok(associated.output)
+}
+
+fn primary_item(children: &[BoxView<'_>]) -> DecodeResult<u32> {
+    let pitm = unique(children, b"pitm")?.ok_or("AVIF has no primary item")?;
     let mut reader = Reader(pitm.data);
     let (version, flags) = reader.full_box()?;
     if flags != 0 || version > 1 {
         return Err("unsupported AVIF primary item header".into());
     }
-    let primary = if version == 0 {
+    let primary = item_id(&mut reader, version)?;
+    reader.end()?;
+    Ok(primary)
+}
+
+/// Item IDs are 16 bits wide in version 0 boxes and 32 bits in later ones.
+fn item_id(reader: &mut Reader<'_>, version: u8) -> DecodeResult<u32> {
+    Ok(if version == 0 {
         u32::from(reader.u16()?)
     } else {
         reader.u32()?
-    };
-    reader.end()?;
-    let iprp = unique(&children, b"iprp")?.ok_or("AVIF has no item properties")?;
-    let properties = boxes(iprp.data)?;
-    let ipco = unique(&properties, b"ipco")?.ok_or("AVIF has no property container")?;
-    let definitions = boxes(ipco.data)?;
-    let mut output = Metadata::default();
-    let mut primary_seen = false;
-    for association in properties.iter().filter(|value| &value.kind == b"ipma") {
-        let mut reader = Reader(association.data);
+    })
+}
+
+/// Collects the properties that `ipma` boxes associate with the primary item.
+struct PrimaryProperties<'a> {
+    primary: u32,
+    definitions: Vec<BoxView<'a>>,
+    output: Metadata<'a>,
+    seen: bool,
+}
+
+impl PrimaryProperties<'_> {
+    fn apply_all(&mut self, association: &[u8]) -> DecodeResult<()> {
+        let mut reader = Reader(association);
         let (version, flags) = reader.full_box()?;
         if version > 1 || flags & !1 != 0 {
             return Err("unsupported AVIF property association header".into());
@@ -104,48 +135,45 @@ pub(super) fn parse(bytes: &[u8]) -> DecodeResult<Metadata<'_>> {
             return Err("too many AVIF property association entries".into());
         }
         for _ in 0..entries {
-            let item = if version == 0 {
-                u32::from(reader.u16()?)
-            } else {
-                reader.u32()?
-            };
+            let item = item_id(&mut reader, version)?;
             let count = reader.u8()?;
-            if item == primary {
-                if primary_seen {
+            if item == self.primary {
+                if self.seen {
                     return Err("duplicate AVIF primary item associations".into());
                 }
-                primary_seen = true;
+                self.seen = true;
             }
             for _ in 0..count {
-                let raw = if flags & 1 == 0 {
-                    u16::from(reader.u8()?)
-                } else {
-                    reader.u16()?
-                };
-                let essential_mask = if flags & 1 == 0 { 0x80 } else { 0x8000 };
-                let index = raw & !essential_mask;
-                if index == 0 {
-                    continue;
-                }
-                let property = definitions
-                    .get(index as usize - 1)
-                    .ok_or("AVIF property index is out of range")?;
-                if item == primary {
-                    apply_property(
-                        &mut output,
-                        property.kind,
-                        property.data,
-                        raw & essential_mask != 0,
-                    )?;
-                }
+                let (index, essential) = property_index(&mut reader, flags & 1 != 0)?;
+                self.apply(item, index, essential)?;
             }
         }
-        reader.end()?;
+        reader.end()
     }
-    if !primary_seen {
-        return Err("AVIF primary item has no property associations".into());
+
+    fn apply(&mut self, item: u32, index: u16, essential: bool) -> DecodeResult<()> {
+        if index == 0 {
+            return Ok(());
+        }
+        let property = self
+            .definitions
+            .get(index as usize - 1)
+            .ok_or("AVIF property index is out of range")?;
+        if item == self.primary {
+            apply_property(&mut self.output, property.kind, property.data, essential)?;
+        }
+        Ok(())
     }
-    Ok(output)
+}
+
+/// A one-based property index, whose highest bit says that the property is essential.
+fn property_index(reader: &mut Reader<'_>, wide: bool) -> DecodeResult<(u16, bool)> {
+    let (raw, essential_mask) = if wide {
+        (reader.u16()?, 0x8000)
+    } else {
+        (u16::from(reader.u8()?), 0x80)
+    };
+    Ok((raw & !essential_mask, raw & essential_mask != 0))
 }
 
 fn apply_property<'a>(
@@ -156,76 +184,21 @@ fn apply_property<'a>(
 ) -> DecodeResult<()> {
     match &kind {
         b"ispe" => {
-            let mut reader = Reader(bytes);
-            if reader.full_box()? != (0, 0) {
-                return Err("invalid AVIF spatial property".into());
-            }
-            let size = (reader.u32()?, reader.u32()?);
-            reader.end()?;
-            if output.spatial.replace(size).is_some() {
-                return Err("duplicate AVIF spatial property".into());
-            }
+            let size = read_spatial(bytes)?;
+            set_once(&mut output.spatial, size, "duplicate AVIF spatial property")?;
         }
-        b"irot" => {
-            if bytes.len() != 1 || bytes[0] > 3 {
-                return Err("invalid AVIF rotation property".into());
-            }
-            // HEIF irot is counter-clockwise in units of 90 degrees.
-            output.transforms.push(Transform::Orientation(Orientation(
-                [1, 8, 3, 6][bytes[0] as usize],
-            )));
-        }
-        b"imir" => {
-            if bytes.len() != 1 || bytes[0] > 1 {
-                return Err("invalid AVIF mirror property".into());
-            }
-            output
-                .transforms
-                .push(Transform::Orientation(Orientation(if bytes[0] == 0 {
-                    2
-                } else {
-                    4
-                })));
-        }
+        // HEIF irot is counter-clockwise in units of 90 degrees.
+        b"irot" => output
+            .transforms
+            .push(orientation(bytes, &[1, 8, 3, 6]).ok_or("invalid AVIF rotation property")?),
+        b"imir" => output
+            .transforms
+            .push(orientation(bytes, &[2, 4]).ok_or("invalid AVIF mirror property")?),
         b"clap" => output
             .transforms
             .push(Transform::Aperture(Aperture::parse(bytes)?)),
-        b"colr" => {
-            let mut reader = Reader(bytes);
-            match reader.take(4)? {
-                b"nclx" => {
-                    let value = Cicp {
-                        primaries: reader.u16()?,
-                        transfer: reader.u16()?,
-                        matrix: reader.u16()?,
-                        full_range: reader.u8()? & 0x80 != 0,
-                    };
-                    reader.end()?;
-                    if output.cicp.replace(value).is_some() {
-                        return Err("duplicate AVIF CICP property".into());
-                    }
-                }
-                b"prof" | b"rICC" => {
-                    if reader.0.len() > 4 * 1024 * 1024 {
-                        return Err("AVIF ICC profile exceeds the metadata budget".into());
-                    }
-                    if output.icc.replace(reader.0).is_some() {
-                        return Err("duplicate AVIF ICC property".into());
-                    }
-                }
-                _ if essential => return Err("unsupported essential AVIF color property".into()),
-                _ => (),
-            }
-        }
-        b"pasp" => {
-            let mut reader = Reader(bytes);
-            let horizontal = reader.u32()?;
-            let vertical = reader.u32()?;
-            reader.end()?;
-            if horizontal == 0 || horizontal != vertical {
-                return Err("non-square AVIF pixel aspect ratio is unsupported".into());
-            }
-        }
+        b"colr" => apply_color(output, bytes, essential)?,
+        b"pasp" => check_square_pixels(bytes)?,
         // Configuration, channel depths and content-light metadata are handled
         // by avif-parse/rav1d. Do not mistake them for display transforms.
         b"av1C" | b"pixi" | b"clli" | b"mdcv" | b"auxC" => (),
@@ -236,6 +209,77 @@ fn apply_property<'a>(
             ));
         }
         _ => (),
+    }
+    Ok(())
+}
+
+fn set_once<T>(slot: &mut Option<T>, value: T, duplicate: &str) -> DecodeResult<()> {
+    if slot.replace(value).is_some() {
+        return Err(duplicate.into());
+    }
+    Ok(())
+}
+
+fn read_spatial(bytes: &[u8]) -> DecodeResult<(u32, u32)> {
+    let mut reader = Reader(bytes);
+    if reader.full_box()? != (0, 0) {
+        return Err("invalid AVIF spatial property".into());
+    }
+    let size = (reader.u32()?, reader.u32()?);
+    reader.end()?;
+    Ok(size)
+}
+
+/// The Exif orientation that a one-byte property selects from `values`.
+fn orientation(bytes: &[u8], values: &[u8]) -> Option<Transform> {
+    let [index] = bytes else {
+        return None;
+    };
+    let value = values.get(usize::from(*index))?;
+    Some(Transform::Orientation(Orientation(*value)))
+}
+
+fn apply_color<'a>(
+    output: &mut Metadata<'a>,
+    bytes: &'a [u8],
+    essential: bool,
+) -> DecodeResult<()> {
+    let mut reader = Reader(bytes);
+    match reader.take(4)? {
+        b"nclx" => {
+            let value = read_cicp(reader)?;
+            set_once(&mut output.cicp, value, "duplicate AVIF CICP property")?;
+        }
+        b"prof" | b"rICC" => {
+            if reader.0.len() > 4 * 1024 * 1024 {
+                return Err("AVIF ICC profile exceeds the metadata budget".into());
+            }
+            set_once(&mut output.icc, reader.0, "duplicate AVIF ICC property")?;
+        }
+        _ if essential => return Err("unsupported essential AVIF color property".into()),
+        _ => (),
+    }
+    Ok(())
+}
+
+fn read_cicp(mut reader: Reader<'_>) -> DecodeResult<Cicp> {
+    let value = Cicp {
+        primaries: reader.u16()?,
+        transfer: reader.u16()?,
+        matrix: reader.u16()?,
+        full_range: reader.u8()? & 0x80 != 0,
+    };
+    reader.end()?;
+    Ok(value)
+}
+
+fn check_square_pixels(bytes: &[u8]) -> DecodeResult<()> {
+    let mut reader = Reader(bytes);
+    let horizontal = reader.u32()?;
+    let vertical = reader.u32()?;
+    reader.end()?;
+    if horizontal == 0 || horizontal != vertical {
+        return Err("non-square AVIF pixel aspect ratio is unsupported".into());
     }
     Ok(())
 }
