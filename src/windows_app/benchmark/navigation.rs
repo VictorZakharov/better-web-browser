@@ -84,13 +84,6 @@ impl BrowserState {
         });
         if let Some(target) = target {
             let result = match target {
-                BenchmarkNavigation::Browser(action) => {
-                    let result = self.run_hidden_browser_action(action);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
                 BenchmarkNavigation::Address(url) => {
                     self.begin_navigation(url, browser_navigation::HistoryMode::Push);
                     Ok(())
@@ -104,63 +97,6 @@ impl BrowserState {
                     }
                 }
                 BenchmarkNavigation::ActivateLink(url) => self.activate_benchmark_link(&url),
-                BenchmarkNavigation::ActivateSelector(selector) => {
-                    let result = self.activate_benchmark_selector(&selector);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::MovePoint { x, y } => {
-                    let result = self.move_benchmark_pointer(x as f32, y as f32);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::ClickPoint { x, y } => {
-                    let result = self.click_benchmark_point(x as f32, y as f32);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::Key { key, code } => {
-                    let result = self.press_benchmark_key(key, code);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::KeyState { key, code, down } => {
-                    let phase = if down { KeyPhase::Down } else { KeyPhase::Up };
-                    let result = self.send_benchmark_key(key, code, phase);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::SetControlValue { selector, value } => {
-                    let result = self.set_benchmark_control_value(&selector, value);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::ScrollTo { y } => {
-                    let result = self.scroll_benchmark_page(y);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
-                BenchmarkNavigation::Wheel { x, y, delta } => {
-                    let result = self.wheel_benchmark_page(x, y, delta);
-                    if result.is_ok() {
-                        self.continue_or_finish_benchmark_actions();
-                    }
-                    result
-                }
                 BenchmarkNavigation::Pause { milliseconds } => {
                     // A pause owns a delayed continuation, not a UI-thread sleep.
                     // Keep first-presentation callbacks from finishing or advancing
@@ -170,6 +106,13 @@ impl BrowserState {
                     }
                     post_navigation(self.window, Duration::from_millis(milliseconds));
                     Ok(())
+                }
+                action => {
+                    let result = self.perform_benchmark_input(action);
+                    if result.is_ok() {
+                        self.continue_or_finish_benchmark_actions();
+                    }
+                    result
                 }
             };
             if let Err(error) = result {
@@ -183,6 +126,39 @@ impl BrowserState {
             // A final Pause deliberately resumes with an empty action queue.
             // Complete only after that continuation, then retain normal settling.
             self.schedule_benchmark_finish();
+        }
+    }
+
+    /// Performs an action that settles at once, without waiting for a new document.
+    unsafe fn perform_benchmark_input(
+        &mut self,
+        action: BenchmarkNavigation,
+    ) -> Result<(), String> {
+        match action {
+            BenchmarkNavigation::Browser(action) => self.run_hidden_browser_action(action),
+            BenchmarkNavigation::ActivateSelector(selector) => {
+                self.activate_benchmark_selector(&selector)
+            }
+            BenchmarkNavigation::MovePoint { x, y } => {
+                self.move_benchmark_pointer(x as f32, y as f32)
+            }
+            BenchmarkNavigation::ClickPoint { x, y } => {
+                self.click_benchmark_point(x as f32, y as f32)
+            }
+            BenchmarkNavigation::Key { key, code } => self.press_benchmark_key(key, code),
+            BenchmarkNavigation::KeyState { key, code, down } => {
+                let phase = if down { KeyPhase::Down } else { KeyPhase::Up };
+                self.send_benchmark_key(key, code, phase)
+            }
+            BenchmarkNavigation::SetControlValue { selector, value } => {
+                self.set_benchmark_control_value(&selector, value)
+            }
+            BenchmarkNavigation::ScrollTo { y } => self.scroll_benchmark_page(y),
+            BenchmarkNavigation::Wheel { x, y, delta } => self.wheel_benchmark_page(x, y, delta),
+            BenchmarkNavigation::Address(_)
+            | BenchmarkNavigation::HistoryBack
+            | BenchmarkNavigation::ActivateLink(_)
+            | BenchmarkNavigation::Pause { .. } => unreachable!("waits for its own completion"),
         }
     }
 
