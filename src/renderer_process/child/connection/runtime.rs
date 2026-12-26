@@ -6,10 +6,10 @@ use crate::renderer_process::child::document::{
     AdvanceResult, DocumentRuntime, LoadResult, RendererTextSystem,
 };
 use crate::renderer_protocol::{
-    DocumentId, DocumentStart, FullscreenResponse, NavigationCause, NavigationDisposition,
-    PresentationAcknowledgement, RendererMessage, TransferAssembler, TransferChunk,
+    DocumentId, DocumentStart, DocumentState, FullscreenResponse, NavigationCause,
+    NavigationDisposition, PresentationAcknowledgement, RendererMessage, TransferAssembler,
+    TransferChunk,
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 impl ChildConnection {
@@ -17,10 +17,9 @@ impl ChildConnection {
         match update {
             AdvanceResult::EncodingRestart => Err("unsettled encoding restart".into()),
             AdvanceResult::Presentation(presentation) => self.send_presentation(presentation),
-            AdvanceResult::Runtime(update) => self
-                .writer
-                .send_renderer(&RendererMessage::RuntimeUpdate(update))
-                .map_err(|error| error.to_string()),
+            AdvanceResult::Runtime(update) => {
+                self.send_message(&RendererMessage::RuntimeUpdate(update))
+            }
         }
     }
     pub(super) fn complete_document_resource_preloads(&mut self) -> Result<(), String> {
@@ -28,27 +27,16 @@ impl ChildConnection {
             return Ok(());
         };
         let document = runtime.id();
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.finish_completed_resource_preloads(self)
-        }));
-        match result {
-            Ok(Ok(Some(update))) => self
-                .writer
-                .send_renderer(&RendererMessage::RuntimeUpdate(Box::new(update)))
-                .map_err(|error| error.to_string())?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                self.send_document_failure(document, error)?;
-                return Ok(());
-            }
-            Err(payload) => {
-                self.send_document_failure(document, panic_detail(payload))?;
-                return Ok(());
-            }
+        let finished = self.guard(document, |connection| {
+            runtime.finish_completed_resource_preloads(connection)
+        })?;
+        let Some(update) = finished else {
+            return Ok(());
+        };
+        if let Some(update) = update {
+            self.send_message(&RendererMessage::RuntimeUpdate(Box::new(update)))?;
         }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
+        self.keep_document(runtime);
         Ok(())
     }
 
@@ -57,41 +45,24 @@ impl ChildConnection {
         delivery: ScriptFetchDelivery,
     ) -> Result<(), String> {
         let document = delivery.document();
-        let Some(mut runtime) = self.document.take() else {
+        let Some(mut runtime) = self.take_document(document) else {
             return Ok(());
         };
-        if runtime.id() != document {
-            self.document = Some(runtime);
+        let delivered = self.guard(document, |connection| {
+            runtime.deliver_script_fetch(delivery, connection)
+        })?;
+        let Some(update) = delivered else {
             return Ok(());
-        }
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.deliver_script_fetch(delivery, self)
-        }));
-        match result {
-            Ok(Ok(Some(AdvanceResult::Presentation(presentation)))) => {
-                self.send_presentation(presentation)?;
-            }
-            Ok(Ok(Some(AdvanceResult::EncodingRestart))) => {
+        };
+        match update {
+            Some(AdvanceResult::EncodingRestart) => {
                 let result = runtime.restart_encoding(self);
                 return self.install_streamed_document(document, result);
             }
-            Ok(Ok(Some(AdvanceResult::Runtime(update)))) => self
-                .writer
-                .send_renderer(&RendererMessage::RuntimeUpdate(update))
-                .map_err(|error| error.to_string())?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                self.send_document_failure(document, error)?;
-                return Ok(());
-            }
-            Err(payload) => {
-                self.send_document_failure(document, panic_detail(payload))?;
-                return Ok(());
-            }
+            Some(update) => self.send_document_update(update)?,
+            None => {}
         }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
+        self.keep_document(runtime);
         Ok(())
     }
 
@@ -134,6 +105,38 @@ impl ChildConnection {
         if self.streaming_document.is_some() {
             return self.navigation_end(document);
         }
+        let (start, state, body) = self.take_incoming_document(document)?;
+        let text = self
+            .prepared_text
+            .take()
+            .unwrap_or_else(|| RendererTextSystem::new(start.viewport.dpi));
+        let loaded = self.guard(document, |connection| {
+            DocumentRuntime::load(start, state, body, connection, text)
+        })?;
+        match loaded {
+            Some(LoadResult::Ready(runtime, presentation)) => {
+                self.send_document_update(presentation)?;
+                self.document = Some(*runtime);
+            }
+            Some(LoadResult::Navigate(url, text)) => {
+                self.retire_graph_pcm(document);
+                self.prepared_text = Some(*text);
+                self.send_message(&RendererMessage::NavigationRequested {
+                    document,
+                    url,
+                    disposition: NavigationDisposition::CurrentTab,
+                    cause: NavigationCause::Redirect,
+                })?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn take_incoming_document(
+        &mut self,
+        document: DocumentId,
+    ) -> Result<(DocumentStart, DocumentState, Vec<u8>), String> {
         let incoming = self
             .incoming_document
             .take()
@@ -146,35 +149,7 @@ impl ChildConnection {
             .finish(document.get())
             .map_err(|error| error.to_string())?;
         let state = incoming.state.finish()?;
-        let start = incoming.start;
-        let text = self
-            .prepared_text
-            .take()
-            .unwrap_or_else(|| RendererTextSystem::new(start.viewport.dpi));
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            DocumentRuntime::load(start, state, body, self, text)
-        }));
-        match result {
-            Ok(Ok(LoadResult::Ready(runtime, presentation))) => {
-                self.send_document_update(presentation)?;
-                self.document = Some(*runtime);
-            }
-            Ok(Ok(LoadResult::Navigate(url, text))) => {
-                self.retire_graph_pcm(document);
-                self.prepared_text = Some(*text);
-                self.writer
-                    .send_renderer(&RendererMessage::NavigationRequested {
-                        document,
-                        url,
-                        disposition: NavigationDisposition::CurrentTab,
-                        cause: NavigationCause::Redirect,
-                    })
-                    .map_err(|error| error.to_string())?
-            }
-            Ok(Err(error)) => self.send_document_failure(document, error)?,
-            Err(payload) => self.send_document_failure(document, panic_detail(payload))?,
-        }
-        Ok(())
+        Ok((incoming.start, state, body))
     }
 
     pub(super) fn advance_document(
@@ -194,45 +169,29 @@ impl ChildConnection {
         max_callbacks: u32,
         clock_advanced: bool,
     ) -> Result<(), String> {
-        let Some(mut runtime) = self.document.take() else {
+        let Some(mut runtime) = self.take_document(document) else {
             return Ok(());
         };
-        if runtime.id() != document {
-            self.document = Some(runtime);
-            return Ok(());
-        }
         let elapsed = Duration::from_micros(elapsed_micros.min(60_000_000));
         let max_callbacks = max_callbacks.min(MAX_SCRIPT_LOOP_ITERATIONS as u32);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.advance(elapsed, max_callbacks, self)
-        }));
-        match result {
-            Ok(Ok(AdvanceResult::EncodingRestart)) => {
+        let advanced = self.guard(document, |connection| {
+            runtime.advance(elapsed, max_callbacks, connection)
+        })?;
+        let Some(mut advanced) = advanced else {
+            return Ok(());
+        };
+        match &mut advanced {
+            AdvanceResult::EncodingRestart => {
                 let result = runtime.restart_encoding(self);
                 return self.install_streamed_document(document, result);
             }
-            Ok(Ok(AdvanceResult::Presentation(mut presentation))) => {
+            AdvanceResult::Presentation(presentation) => {
                 presentation.clock_advanced = clock_advanced;
-                self.send_presentation(presentation)?
             }
-            Ok(Ok(AdvanceResult::Runtime(mut update))) => {
-                update.clock_advanced = clock_advanced;
-                self.writer
-                    .send_renderer(&RendererMessage::RuntimeUpdate(update))
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(Err(error)) => {
-                self.send_document_failure(document, error)?;
-                return Ok(());
-            }
-            Err(payload) => {
-                self.send_document_failure(document, panic_detail(payload))?;
-                return Ok(());
-            }
-        };
-        if !self.stopping {
-            self.document = Some(runtime);
+            AdvanceResult::Runtime(update) => update.clock_advanced = clock_advanced,
         }
+        self.send_document_update(advanced)?;
+        self.keep_document(runtime);
         Ok(())
     }
 
@@ -241,23 +200,14 @@ impl ChildConnection {
         document: DocumentId,
         viewport: crate::renderer_protocol::PresentedViewport,
     ) -> Result<(), String> {
-        let Some(mut runtime) = self.document.take() else {
+        let Some(mut runtime) = self.take_document(document) else {
             return Ok(());
         };
-        if runtime.id() == document {
-            match catch_unwind(AssertUnwindSafe(|| runtime.resize(viewport, self))) {
-                Ok(Ok(presentation)) => self.send_document_update(presentation)?,
-                Ok(Err(error)) => {
-                    self.send_document_failure(document, error)?;
-                    return Ok(());
-                }
-                Err(payload) => {
-                    self.send_document_failure(document, panic_detail(payload))?;
-                    return Ok(());
-                }
-            }
+        let resized = self.guard(document, |connection| runtime.resize(viewport, connection))?;
+        if let Some(presentation) = resized {
+            self.send_document_update(presentation)?;
+            self.document = Some(runtime);
         }
-        self.document = Some(runtime);
         Ok(())
     }
 
@@ -266,33 +216,9 @@ impl ChildConnection {
         response: FullscreenResponse,
     ) -> Result<(), String> {
         let response = response.validate().map_err(|error| error.to_string())?;
-        let document = response.document;
-        let Some(mut runtime) = self.document.take() else {
-            return Ok(());
-        };
-        if runtime.id() != document {
-            self.document = Some(runtime);
-            return Ok(());
-        }
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.apply_fullscreen_response(response, self)
-        }));
-        match result {
-            Ok(Ok(Some(presentation))) => self.send_document_update(presentation)?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                self.send_document_failure(document, error)?;
-                return Ok(());
-            }
-            Err(payload) => {
-                self.send_document_failure(document, panic_detail(payload))?;
-                return Ok(());
-            }
-        }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
-        Ok(())
+        self.deliver_to_document(response.document, |runtime, connection| {
+            runtime.apply_fullscreen_response(response, connection)
+        })
     }
 
     pub(super) fn pointer_lock_response(
@@ -300,33 +226,9 @@ impl ChildConnection {
         response: crate::renderer_protocol::PointerLockResponse,
     ) -> Result<(), String> {
         let response = response.validate().map_err(|error| error.to_string())?;
-        let document = response.document;
-        let Some(mut runtime) = self.document.take() else {
-            return Ok(());
-        };
-        if runtime.id() != document {
-            self.document = Some(runtime);
-            return Ok(());
-        }
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.apply_pointer_lock_response(response, self)
-        }));
-        match result {
-            Ok(Ok(Some(presentation))) => self.send_document_update(presentation)?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                self.send_document_failure(document, error)?;
-                return Ok(());
-            }
-            Err(payload) => {
-                self.send_document_failure(document, panic_detail(payload))?;
-                return Ok(());
-            }
-        }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
-        Ok(())
+        self.deliver_to_document(response.document, |runtime, connection| {
+            runtime.apply_pointer_lock_response(response, connection)
+        })
     }
 
     pub(super) fn acknowledge_presentation(

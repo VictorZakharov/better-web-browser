@@ -83,7 +83,12 @@ fn work(client: &Mutex<MediaClient>, job: PeerVideoJob, usable: &mut bool) -> Pe
         Err(_) => Err("the media client is poisoned".into()),
     };
     *usable = answer.is_ok();
-    result.outcome = match answer {
+    result.outcome = peer_outcome(answer);
+    result
+}
+
+fn peer_outcome(answer: Result<Result<LiveVideoAnswer, String>, String>) -> PeerVideoOutcome {
+    match answer {
         Ok(Ok(LiveVideoAnswer::Nothing)) => PeerVideoOutcome::Nothing,
         Ok(Ok(LiveVideoAnswer::Encoded(data))) => PeerVideoOutcome::Encoded(data),
         Ok(Ok(LiveVideoAnswer::Picture {
@@ -96,8 +101,7 @@ fn work(client: &Mutex<MediaClient>, job: PeerVideoJob, usable: &mut bool) -> Pe
             nv12,
         },
         Ok(Err(_)) | Err(_) => PeerVideoOutcome::Failed,
-    };
-    result
+    }
 }
 
 fn failed(job: &PeerVideoJob) -> PeerVideoResult {

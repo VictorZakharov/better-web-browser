@@ -169,41 +169,54 @@ impl FetchState {
             .get(&request_id)
             .ok_or_else(|| "unsolicited Fetch response chunk".to_string())?;
         match tracked.delivery {
-            Delivery::Buffered => {
-                let received = self.batch_bytes.entry(tracked.batch_id).or_default();
-                *received = received
-                    .checked_add(chunk.bytes.len())
-                    .ok_or_else(|| "Fetch response batch length overflow".to_string())?;
-                if *received > MAX_RENDERER_FETCH_BATCH_BODY_BYTES {
-                    return Err("Fetch response batch exceeded its body budget".into());
-                }
-                self.buffered
-                    .get_mut(&request_id)
-                    .ok_or_else(|| "unsolicited Fetch response chunk".to_string())?
-                    .body
-                    .push(chunk)
-                    .map_err(|error| error.to_string())?;
-                Ok(None)
-            }
-            Delivery::Streaming => {
-                let response = self
-                    .streaming
-                    .get_mut(&request_id)
-                    .ok_or_else(|| "unsolicited Fetch response chunk".to_string())?;
-                if chunk.offset != response.received {
-                    return Err("Fetch stream response offset mismatch".into());
-                }
-                response.received = response
-                    .received
-                    .checked_add(chunk.bytes.len() as u32)
-                    .ok_or_else(|| "Fetch stream response length overflow".to_string())?;
-                Ok(Some(ScriptFetchDelivery::Chunk {
-                    document: tracked.document,
-                    request_id,
-                    bytes: chunk.bytes,
-                }))
-            }
+            Delivery::Buffered => self.buffer_chunk(tracked, chunk),
+            Delivery::Streaming => self.stream_chunk(tracked, chunk),
         }
+    }
+
+    fn buffer_chunk(
+        &mut self,
+        tracked: TrackedRequest,
+        chunk: TransferChunk,
+    ) -> Result<Option<ScriptFetchDelivery>, String> {
+        let received = self.batch_bytes.entry(tracked.batch_id).or_default();
+        *received = received
+            .checked_add(chunk.bytes.len())
+            .ok_or_else(|| "Fetch response batch length overflow".to_string())?;
+        if *received > MAX_RENDERER_FETCH_BATCH_BODY_BYTES {
+            return Err("Fetch response batch exceeded its body budget".into());
+        }
+        self.buffered
+            .get_mut(&chunk.transfer_id)
+            .ok_or_else(|| "unsolicited Fetch response chunk".to_string())?
+            .body
+            .push(chunk)
+            .map_err(|error| error.to_string())?;
+        Ok(None)
+    }
+
+    fn stream_chunk(
+        &mut self,
+        tracked: TrackedRequest,
+        chunk: TransferChunk,
+    ) -> Result<Option<ScriptFetchDelivery>, String> {
+        let request_id = chunk.transfer_id;
+        let response = self
+            .streaming
+            .get_mut(&request_id)
+            .ok_or_else(|| "unsolicited Fetch response chunk".to_string())?;
+        if chunk.offset != response.received {
+            return Err("Fetch stream response offset mismatch".into());
+        }
+        response.received = response
+            .received
+            .checked_add(chunk.bytes.len() as u32)
+            .ok_or_else(|| "Fetch stream response length overflow".to_string())?;
+        Ok(Some(ScriptFetchDelivery::Chunk {
+            document: tracked.document,
+            request_id,
+            bytes: chunk.bytes,
+        }))
     }
 
     fn end(
@@ -215,47 +228,58 @@ impl FetchState {
             .get(&end.request_id)
             .ok_or_else(|| "unsolicited Fetch response completion".to_string())?;
         match tracked.delivery {
-            Delivery::Buffered => {
-                let response = self
-                    .buffered
-                    .remove(&end.request_id)
-                    .ok_or_else(|| "unsolicited Fetch response completion".to_string())?;
-                let body = response
-                    .body
-                    .finish(end.request_id, end.total_length as usize)
-                    .map_err(|error| error.to_string())?;
-                if self
-                    .completed
-                    .insert(
-                        end.request_id,
-                        BrowserFetchResponse {
-                            head: response.head,
-                            body,
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err("duplicate browser Fetch response".into());
-                }
-                self.completed_order.push_back(end.request_id);
-                Ok(None)
-            }
-            Delivery::Streaming => {
-                let response = self
-                    .streaming
-                    .remove(&end.request_id)
-                    .ok_or_else(|| "unsolicited Fetch response completion".to_string())?;
-                if response.received != end.total_length {
-                    return Err("Fetch stream response length mismatch".into());
-                }
-                self.requests.remove(&end.request_id);
-                self.cleanup_batch(tracked.batch_id);
-                Ok(Some(ScriptFetchDelivery::End {
-                    document: tracked.document,
-                    request_id: end.request_id,
-                }))
-            }
+            Delivery::Buffered => self.finish_buffered(end),
+            Delivery::Streaming => self.finish_streaming(tracked, end),
         }
+    }
+
+    fn finish_buffered(
+        &mut self,
+        end: crate::renderer_protocol::FetchResponseEnd,
+    ) -> Result<Option<ScriptFetchDelivery>, String> {
+        let response = self
+            .buffered
+            .remove(&end.request_id)
+            .ok_or_else(|| "unsolicited Fetch response completion".to_string())?;
+        let body = response
+            .body
+            .finish(end.request_id, end.total_length as usize)
+            .map_err(|error| error.to_string())?;
+        if self
+            .completed
+            .insert(
+                end.request_id,
+                BrowserFetchResponse {
+                    head: response.head,
+                    body,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate browser Fetch response".into());
+        }
+        self.completed_order.push_back(end.request_id);
+        Ok(None)
+    }
+
+    fn finish_streaming(
+        &mut self,
+        tracked: TrackedRequest,
+        end: crate::renderer_protocol::FetchResponseEnd,
+    ) -> Result<Option<ScriptFetchDelivery>, String> {
+        let response = self
+            .streaming
+            .remove(&end.request_id)
+            .ok_or_else(|| "unsolicited Fetch response completion".to_string())?;
+        if response.received != end.total_length {
+            return Err("Fetch stream response length mismatch".into());
+        }
+        self.requests.remove(&end.request_id);
+        self.cleanup_batch(tracked.batch_id);
+        Ok(Some(ScriptFetchDelivery::End {
+            document: tracked.document,
+            request_id: end.request_id,
+        }))
     }
 
     fn abort(

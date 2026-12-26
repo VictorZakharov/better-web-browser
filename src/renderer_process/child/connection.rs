@@ -8,6 +8,7 @@ mod device;
 mod fetch;
 mod file_picker;
 mod geolocation;
+mod guarded;
 mod interaction;
 mod media;
 mod media_capture;
@@ -147,30 +148,14 @@ impl ChildConnection {
                 self.acknowledge_processed_work()?;
                 continue;
             }
-            let message = match self.pending.pop_front() {
-                Some(message) => Ok(message),
-                None => self.reader.read_browser(),
-            };
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    self.send_protocol_diagnostic(&error);
-                    return Err(error.to_string());
-                }
-            };
+            let message = self.next_message()?;
             let acknowledge = !matches!(
                 message,
                 BrowserMessage::Ping(_)
                     | BrowserMessage::Shutdown
                     | BrowserMessage::ProtocolFailure(_)
             );
-            if let Some(task) = self.renderer_task_label(&message) {
-                let diagnostic = RendererDiagnostic::new(RENDERER_DIAGNOSTIC_TASK_STARTED, task)
-                    .map_err(|error| error.to_string())?;
-                self.writer
-                    .send_renderer(&RendererMessage::Diagnostic(diagnostic))
-                    .map_err(|error| error.to_string())?;
-            }
+            self.report_task(&message)?;
             let handled = self.handle(message);
             self.stages.finish();
             if let Err(error) = handled {
@@ -180,6 +165,25 @@ impl ChildConnection {
             if acknowledge {
                 self.acknowledge_processed_work()?;
             }
+        }
+        Ok(())
+    }
+
+    fn next_message(&mut self) -> Result<BrowserMessage, String> {
+        if let Some(message) = self.pending.pop_front() {
+            return Ok(message);
+        }
+        self.reader.read_browser().map_err(|error| {
+            self.send_protocol_diagnostic(&error);
+            error.to_string()
+        })
+    }
+
+    fn report_task(&mut self, message: &BrowserMessage) -> Result<(), String> {
+        if let Some(task) = self.renderer_task_label(message) {
+            let diagnostic = RendererDiagnostic::new(RENDERER_DIAGNOSTIC_TASK_STARTED, task)
+                .map_err(|error| error.to_string())?;
+            self.send_message(&RendererMessage::Diagnostic(diagnostic))?;
         }
         Ok(())
     }
@@ -204,27 +208,10 @@ impl ChildConnection {
                 self.gpu_canvas_policy(document, enabled)
             }
             BrowserMessage::AccessibilityPolicy { enabled } => self.accessibility_policy(enabled),
-            BrowserMessage::Ping(token) => self
-                .writer
-                .send_renderer(&RendererMessage::Pong(token))
-                .map_err(|error| error.to_string()),
+            BrowserMessage::Ping(token) => self.send_message(&RendererMessage::Pong(token)),
             BrowserMessage::Shutdown => self.shutdown(),
             BrowserMessage::ProtocolFailure(_) => Err("browser rejected renderer IPC".into()),
-            BrowserMessage::Test(TestCommand::DocumentError) if self.test_mode => {
-                let document =
-                    self.document
-                        .as_ref()
-                        .map(DocumentRuntime::id)
-                        .ok_or_else(|| {
-                            "document error injection requires an active document".to_string()
-                        })?;
-                self.send_document_failure(document, "injected document error".into())
-            }
-            BrowserMessage::Test(command) if self.test_mode => handle_test(
-                command,
-                &mut *self.writer.lock().map_err(|error| error.to_string())?,
-            ),
-            BrowserMessage::Test(_) => Err("test command rejected".into()),
+            BrowserMessage::Test(command) => self.run_test_command(command),
             BrowserMessage::BeginDocument(start) => self.begin_document(start),
             BrowserMessage::BeginStreamingDocument(start) => self.begin_streaming_document(start),
             BrowserMessage::AbortDocument { document, message } => {
@@ -273,21 +260,43 @@ impl ChildConnection {
             message @ (BrowserMessage::FetchResponseStart(_)
             | BrowserMessage::FetchResponseChunk(_)
             | BrowserMessage::FetchResponseEnd(_)
-            | BrowserMessage::FetchResponseAbort(_)) => {
-                let terminal = matches!(
-                    message,
-                    BrowserMessage::FetchResponseEnd(_) | BrowserMessage::FetchResponseAbort(_)
-                );
-                if let Some(delivery) = self.handle_fetch_message(message)? {
-                    self.deliver_script_fetch(delivery)?;
-                }
-                if terminal {
-                    self.complete_document_resource_preloads()?;
-                }
-                Ok(())
-            }
+            | BrowserMessage::FetchResponseAbort(_)) => self.fetch_response(message),
             BrowserMessage::Hello { .. } => Err("duplicate renderer Hello".into()),
         }
+    }
+
+    fn run_test_command(&mut self, command: TestCommand) -> Result<(), String> {
+        if !self.test_mode {
+            return Err("test command rejected".into());
+        }
+        if command == TestCommand::DocumentError {
+            let document = self
+                .document
+                .as_ref()
+                .map(DocumentRuntime::id)
+                .ok_or_else(|| {
+                    "document error injection requires an active document".to_string()
+                })?;
+            return self.send_document_failure(document, "injected document error".into());
+        }
+        handle_test(
+            command,
+            &mut *self.writer.lock().map_err(|error| error.to_string())?,
+        )
+    }
+
+    fn fetch_response(&mut self, message: BrowserMessage) -> Result<(), String> {
+        let terminal = matches!(
+            message,
+            BrowserMessage::FetchResponseEnd(_) | BrowserMessage::FetchResponseAbort(_)
+        );
+        if let Some(delivery) = self.handle_fetch_message(message)? {
+            self.deliver_script_fetch(delivery)?;
+        }
+        if terminal {
+            self.complete_document_resource_preloads()?;
+        }
+        Ok(())
     }
 
     fn send_presentation(&mut self, presentation: Box<RendererPresentation>) -> Result<(), String> {

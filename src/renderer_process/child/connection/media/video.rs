@@ -179,29 +179,7 @@ fn tick(
             current.end,
         )
     };
-    let result = (|| -> Result<_, String> {
-        let state = client.playback_state(source)?;
-        let mut latest = None;
-        let mut consumed = 0_u64;
-        if state.playing && !state.ended {
-            for _ in 0..4 {
-                if state.position_100ns < end {
-                    break;
-                }
-                let Some(mut frame) = client.next_frame(source)? else {
-                    break;
-                };
-                end = (frame.metadata.timestamp_100ns.max(0) as u64)
-                    .saturating_add(frame.metadata.duration_100ns);
-                // The shared snapshot needs only BGRA; don't retain a second NV12 copy.
-                frame.nv12.clear();
-                frame.nv12.shrink_to_fit();
-                latest = Some(frame);
-                consumed += 1;
-            }
-        }
-        Ok((state, latest, consumed))
-    })();
+    let result = decode_due_frame(&mut client, source, &mut end);
     drop(client);
     let mut registration = slot.lock().unwrap();
     let Some(current) = registration.as_mut().filter(|current| {
@@ -241,22 +219,57 @@ fn tick(
     });
     // Serialize a complete frame under one writer lock so frame chunks cannot interleave.
     // The slot lock keeps source retirement and scene revision changes ordered with delivery.
-    if let (Some(identity), Some(frame)) = (identity, latest) {
-        let send = (|| -> Result<(), ProtocolError> {
-            let mut writer = writer.lock()?;
-            for (index, bytes) in frame.bgra.chunks(1024 * 1024).enumerate() {
-                writer.send_renderer(&RendererMessage::VideoFrame(VideoFrameChunk {
-                    identity: identity.clone(),
-                    offset: (index * 1024 * 1024) as u32,
-                    bytes: bytes.to_vec(),
-                }))?;
+    if let (Some(identity), Some(frame)) = (identity, latest)
+        && let Err(error) = send_frame(writer, &identity, &frame.bgra)
+    {
+        current.failure = Some(error.to_string());
+    }
+}
+
+/// Advances the source to the audio clock. Returns its state, the newest frame that is due
+/// and how many were decoded to reach it; `end` becomes the end of that frame.
+fn decode_due_frame(
+    client: &mut crate::media_process::MediaClient,
+    source: u64,
+    end: &mut u64,
+) -> Result<(MediaPlaybackState, Option<DecodedMediaFrame>, u64), String> {
+    let state = client.playback_state(source)?;
+    let mut latest = None;
+    let mut consumed = 0_u64;
+    if state.playing && !state.ended {
+        for _ in 0..4 {
+            if state.position_100ns < *end {
+                break;
             }
-            Ok(())
-        })();
-        if let Err(error) = send {
-            current.failure = Some(error.to_string());
+            let Some(mut frame) = client.next_frame(source)? else {
+                break;
+            };
+            *end = (frame.metadata.timestamp_100ns.max(0) as u64)
+                .saturating_add(frame.metadata.duration_100ns);
+            // The shared snapshot needs only BGRA; don't retain a second NV12 copy.
+            frame.nv12.clear();
+            frame.nv12.shrink_to_fit();
+            latest = Some(frame);
+            consumed += 1;
         }
     }
+    Ok((state, latest, consumed))
+}
+
+fn send_frame(
+    writer: &super::super::writer::SharedWriter,
+    identity: &VideoFrameIdentity,
+    bgra: &[u8],
+) -> Result<(), ProtocolError> {
+    let mut writer = writer.lock()?;
+    for (index, bytes) in bgra.chunks(1024 * 1024).enumerate() {
+        writer.send_renderer(&RendererMessage::VideoFrame(VideoFrameChunk {
+            identity: identity.clone(),
+            offset: (index * 1024 * 1024) as u32,
+            bytes: bytes.to_vec(),
+        }))?;
+    }
+    Ok(())
 }
 
 impl ChildConnection {

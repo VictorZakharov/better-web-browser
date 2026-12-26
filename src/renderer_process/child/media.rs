@@ -1,5 +1,6 @@
 //! Bootstrap of the direct renderer-to-media-worker channels.
 
+use super::options::Arguments;
 use crate::limits::{MEDIA_COMMAND_TIMEOUT, MEDIA_STARTUP_TIMEOUT};
 use crate::media_process::{MediaClient, MediaClientEndpoints};
 use crate::media_protocol::{MediaSessionId, Nonce};
@@ -17,29 +18,21 @@ pub(super) struct ChildMediaOptions {
 }
 
 impl ChildMediaOptions {
-    pub(super) fn parse(arguments: &[String]) -> Result<Option<Self>, String> {
-        let enabled = arguments
-            .iter()
-            .any(|argument| argument == "--renderer-media-nonce");
-        if !enabled {
+    pub(super) fn parse(arguments: Arguments<'_>) -> Result<Option<Self>, String> {
+        if !arguments.given("--renderer-media-nonce") {
             return Ok(None);
         }
-        let value = |name: &str| {
-            arguments
-                .iter()
-                .position(|argument| argument == name)
-                .and_then(|index| arguments.get(index + 1))
-                .ok_or_else(|| format!("{name} requires a value"))
-        };
         let handle = |name: &str| {
-            value(name)?
+            arguments
+                .value(name)?
                 .parse::<usize>()
                 .map_err(|_| format!("{name} requires a handle value"))
         };
         Ok(Some(Self {
-            nonce: Nonce::from_hex(value("--renderer-media-nonce")?)
+            nonce: Nonce::from_hex(arguments.value("--renderer-media-nonce")?)
                 .map_err(|error| format!("parse renderer media nonce: {error}"))?,
-            session: value("--renderer-media-session")?
+            session: arguments
+                .value("--renderer-media-session")?
                 .parse::<u64>()
                 .map_err(|_| "--renderer-media-session requires an integer".to_string())
                 .and_then(|value| MediaSessionId::new(value).map_err(|error| error.to_string()))?,

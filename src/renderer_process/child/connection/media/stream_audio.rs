@@ -5,7 +5,7 @@ use super::*;
 use crate::media_process::MediaClient;
 use crate::media_protocol::{GraphPcmFormat, GraphPcmHealth, GraphPcmStatus};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Condvar;
+use std::sync::{Condvar, MutexGuard};
 use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
@@ -136,48 +136,55 @@ impl Drop for StreamAudio {
     }
 }
 
-/// Keeps the voice supplied while something plays, and gives it back when nothing does.
 fn run(client: &Mutex<MediaClient>, document: u64, shared: &Shared) {
-    let (mix, wake) = &**shared;
-    let lock = || mix.lock().unwrap_or_else(|poison| poison.into_inner());
-    loop {
-        let mut state = lock();
-        while !state.stopped && !state.is_playing() {
-            state = wake
-                .wait(state)
-                .unwrap_or_else(|poison| poison.into_inner());
-        }
-        if state.stopped {
-            return;
-        }
-        drop(state);
-        let mut heard = Instant::now();
-        let mut chunk = None;
-        loop {
-            let pcm = {
-                let mut state = lock();
-                if state.is_playing() {
-                    heard = Instant::now();
-                }
-                if state.stopped || heard.elapsed() > IDLE {
-                    break;
-                }
-                chunk.take().unwrap_or_else(|| state.chunk())
-            };
-            match queue(client, document, &pcm) {
-                Some((GraphPcmStatus::Accepted, health)) if ahead(health) < MAX_AHEAD_FRAMES => {}
-                Some((GraphPcmStatus::Accepted, _)) => std::thread::sleep(Duration::from_millis(5)),
-                Some((GraphPcmStatus::Backpressure, _)) => {
-                    chunk = Some(pcm);
-                    std::thread::sleep(Duration::from_millis(3));
-                }
-                // There is no device now. Another may come.
-                Some((GraphPcmStatus::Rejected, _)) => std::thread::sleep(IDLE),
-                None => return,
-            }
-        }
+    while wait_until_playing(shared) && feed(client, document, shared) {
         if let Ok(mut client) = client.lock() {
             let _ = client.close_stream_pcm(document);
+        }
+    }
+}
+
+fn lock_mix(mix: &Mutex<Mix>) -> MutexGuard<'_, Mix> {
+    mix.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Returns false once the document stopped.
+fn wait_until_playing(shared: &Shared) -> bool {
+    let (mix, wake) = &**shared;
+    let mut state = lock_mix(mix);
+    while !state.stopped && !state.is_playing() {
+        state = wake
+            .wait(state)
+            .unwrap_or_else(|poison| poison.into_inner());
+    }
+    !state.stopped
+}
+
+/// Supplies PCM until nothing was heard for a while. Returns false if the client is gone.
+fn feed(client: &Mutex<MediaClient>, document: u64, shared: &Shared) -> bool {
+    let mut heard = Instant::now();
+    let mut chunk = None;
+    loop {
+        let pcm = {
+            let mut state = lock_mix(&shared.0);
+            if state.is_playing() {
+                heard = Instant::now();
+            }
+            if state.stopped || heard.elapsed() > IDLE {
+                return true;
+            }
+            chunk.take().unwrap_or_else(|| state.chunk())
+        };
+        match queue(client, document, &pcm) {
+            Some((GraphPcmStatus::Accepted, health)) if ahead(health) < MAX_AHEAD_FRAMES => {}
+            Some((GraphPcmStatus::Accepted, _)) => std::thread::sleep(Duration::from_millis(5)),
+            Some((GraphPcmStatus::Backpressure, _)) => {
+                chunk = Some(pcm);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            // There is no device now. Another may come.
+            Some((GraphPcmStatus::Rejected, _)) => std::thread::sleep(IDLE),
+            None => return false,
         }
     }
 }

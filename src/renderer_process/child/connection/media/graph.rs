@@ -49,6 +49,22 @@ struct GraphState {
 }
 
 impl GraphState {
+    /// Whether PCM of this context may be queued: it is the open one, or newer than any before.
+    fn admits(&self, document_id: u64, context_id: u64) -> bool {
+        if document_id == 0
+            || context_id == 0
+            || self.generation == 0
+            || self.document_id != document_id
+        {
+            return false;
+        }
+        if self.context_id == 0 {
+            context_id > self.last_context_id
+        } else {
+            self.context_id == context_id
+        }
+    }
+
     fn advance(&mut self) {
         // Zero disables admission rather than allowing a wrapped epoch to reuse stale commands.
         self.generation = self.generation.checked_add(1).unwrap_or(0);
@@ -165,14 +181,7 @@ impl GraphPcmPump {
         if state.document_id != document_id || state.context_id != context_id {
             return Err("graph PCM stream was retired before output started".into());
         }
-        if let Some(error) = self
-            .fault
-            .lock()
-            .map_err(|_| "graph PCM status lock was poisoned")?
-            .as_ref()
-        {
-            return Err(error.clone());
-        }
+        self.check_fault()?;
         Ok((state.worker_accepted_generation == state.generation).then_some(()))
     }
 
@@ -190,27 +199,11 @@ impl GraphPcmPump {
             .state
             .lock()
             .map_err(|_| "graph PCM state lock was poisoned")?;
-        if document_id == 0
-            || context_id == 0
-            || state.generation == 0
-            || state.document_id != document_id
-        {
+        if !state.admits(document_id, context_id) {
             return Ok(false);
         }
         let first_chunk = state.context_id == 0;
-        if (first_chunk && context_id <= state.last_context_id)
-            || (!first_chunk && state.context_id != context_id)
-        {
-            return Ok(false);
-        }
-        if let Some(error) = self
-            .fault
-            .lock()
-            .map_err(|_| "graph PCM status lock was poisoned")?
-            .as_ref()
-        {
-            return Err(error.clone());
-        }
+        self.check_fault()?;
         match self.commands.try_send(GraphCommand::Queue {
             document_id,
             context_id,
@@ -229,6 +222,18 @@ impl GraphPcmPump {
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 Err("graph PCM transport disconnected".into())
             }
+        }
+    }
+
+    fn check_fault(&self) -> Result<(), String> {
+        match self
+            .fault
+            .lock()
+            .map_err(|_| "graph PCM status lock was poisoned")?
+            .as_ref()
+        {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
         }
     }
 }
