@@ -10,6 +10,7 @@ mod resources;
 mod script_fetches;
 mod streaming;
 mod styles;
+mod turns;
 mod xml_documents;
 use crate::engine::script::engine::frames::FrameNavigation;
 use documents::FrameDocument;
@@ -210,75 +211,6 @@ impl ScriptRuntime {
                 child.elapse_time(advance);
             }
         }
-    }
-
-    pub(super) fn advance_child_task(&mut self) -> Option<ScriptOutcome> {
-        if self.frames.as_ref()?.navigations.front().is_some() {
-            return Some(self.advance_frame_navigation());
-        }
-        if let Some((parent, target)) = self.context.as_ref()?.frame_load(true) {
-            let event = UserInputEvent::Simple {
-                target,
-                event_type: "load",
-                bubbles: false,
-                cancelable: false,
-            };
-            if parent == self.host.borrow().document.id() {
-                return Some(self.dispatch_user_input(event).outcome);
-            }
-            let outcome = self
-                .frames
-                .as_mut()?
-                .children
-                .get_mut(&parent)?
-                .dispatch_user_input(event)
-                .outcome;
-            return Some(self.collect_frame_result(parent, outcome));
-        }
-        let frames = self.frames.as_mut()?;
-        frames.prefer_child = !frames.prefer_child;
-        if !frames.prefer_child {
-            return None;
-        }
-        let mut ready: Vec<_> = frames
-            .children
-            .iter_mut()
-            .filter_map(|(id, child)| {
-                (child.next_timer_delay() == Some(Duration::ZERO)
-                    || child.has_ready_dynamic_scripts()
-                    || frames
-                        .documents
-                        .get(id)
-                        .is_some_and(FrameDocument::runnable))
-                .then_some(*id)
-            })
-            .collect();
-        ready.sort();
-        let id = ready
-            .iter()
-            .copied()
-            .find(|id| Some(*id) > frames.last_child)
-            .or_else(|| ready.first().copied())?;
-        frames.last_child = Some(id);
-        let child = frames.children.get_mut(&id)?;
-        let outcome = if let Some(document) = frames
-            .documents
-            .get_mut(&id)
-            .filter(|document| document.runnable())
-        {
-            document.advance(child)
-        } else {
-            child.advance_time(Duration::ZERO, 1)
-        };
-        let size =
-            (frames.documents.get_mut(&id)).and_then(|document| document.natural_size.take());
-        if let (Some(size), Some(context)) = (size, self.context.as_ref()) {
-            context.size_frame_object(id, size);
-        }
-        if let Err(error) = self.restart_frame_encoding(id) {
-            self.host.borrow_mut().diagnose(error);
-        }
-        Some(self.collect_frame_result(id, outcome))
     }
 
     pub(super) fn collect_child_outcomes(&mut self, mut outcome: ScriptOutcome) -> ScriptOutcome {

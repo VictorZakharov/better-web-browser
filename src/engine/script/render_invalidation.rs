@@ -76,6 +76,12 @@ impl PendingInvalidation {
         record(&mut self.attribute_changes);
     }
 
+    fn record_bounded_attribute(&mut self, document: &NodeRef, target: &NodeRef, name: &str) {
+        self.record_bounded_change(document, target, |changes| {
+            crate::engine::invalidation::record_attribute_change(changes, target, name);
+        });
+    }
+
     pub(super) fn record_selector_independent_style(
         &mut self,
         document: &NodeRef,
@@ -118,10 +124,7 @@ impl PendingInvalidation {
                         .parent()
                         .is_some_and(|parent| parent.id() == document.id()) =>
             {
-                self.record_bounded_change(document, target, |changes| {
-                    crate::engine::invalidation::record_attribute_change(changes, target, "style");
-                });
-                return;
+                return self.record_bounded_attribute(document, target, "style");
             }
             MutationKind::Attribute("style") if selector_independent_style => target.clone(),
             // A stylesheet's text replacement keeps the old child-list scope;
@@ -136,33 +139,24 @@ impl PendingInvalidation {
                 if crate::engine::invalidation::selector_only_attribute(name)
                     || name.eq_ignore_ascii_case("hidden") =>
             {
-                self.record_bounded_change(document, target, |changes| {
-                    crate::engine::invalidation::record_attribute_change(changes, target, name);
-                });
-                return;
+                return self.record_bounded_attribute(document, target, name);
             }
             // Designation flips only `:hover` matching, which the cascade bounds like a
             // selector-only attribute; the parent-subtree scope made `<html>` entering the
             // hover chain restyle the whole document.
             MutationKind::PointerDesignation => {
-                self.record_bounded_change(document, target, |changes| {
-                    crate::engine::invalidation::record_attribute_change(
-                        changes,
-                        target,
-                        crate::engine::invalidation::HOVER_STATE,
-                    );
-                });
-                return;
+                return self.record_bounded_attribute(
+                    document,
+                    target,
+                    crate::engine::invalidation::HOVER_STATE,
+                );
             }
             MutationKind::Fullscreen => {
-                self.record_bounded_change(document, target, |changes| {
-                    crate::engine::invalidation::record_attribute_change(
-                        changes,
-                        target,
-                        crate::engine::invalidation::FULLSCREEN_STATE,
-                    );
-                });
-                return;
+                return self.record_bounded_attribute(
+                    document,
+                    target,
+                    crate::engine::invalidation::FULLSCREEN_STATE,
+                );
             }
             MutationKind::Attribute(_) if target.shadow_including_parent().is_some() => {
                 self.extend_attribute_target(document, target);

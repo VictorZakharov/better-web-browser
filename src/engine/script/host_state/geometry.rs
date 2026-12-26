@@ -78,18 +78,16 @@ impl HostState {
         let scroll_changed = !self.sticky_offsets.is_empty()
             && (self.geometry_scroll_dirty
                 || self.geometry_scroll_offset != self.document.scroll_offset.get());
-        if self.layout_geometry_initialized
-            && self.layout_geometry_version == version
+        if self.has_current_layout(version, hit_test_requested)
             && !scroll_changed
             && wanted_contents.is_none()
-            && (!hit_test_requested || self.hit_test_geometry_version == Some(version))
         {
             return;
         }
-        let Some(flush) = self.layout_flush.as_mut() else {
+        if self.layout_flush.is_none() {
             self.flush_frame_layout(hit_test_requested);
             return;
-        };
+        }
         let invalidation = self.pending_layout_invalidation.take(self.mutation_count);
         let mut metrics = LayoutFlushMetrics {
             scroll_changed,
@@ -103,22 +101,44 @@ impl HostState {
             && wanted_contents.is_none()
             && self.sticky_offsets.is_empty()
         {
-            metrics.retained = Some(
-                crate::engine::layout::engine::detached_box::RetainedGeometry {
-                    node_bounds: std::mem::take(&mut self.layout_geometry),
-                    resize_boxes: std::mem::take(&mut self.resize_boxes),
-                    scroll_boxes: std::mem::take(&mut self.scroll_boxes),
-                    fragments: std::mem::take(&mut self.layout_fragments),
-                },
-            );
+            metrics.retained = Some(self.lend_geometry());
         }
-        let geometry = flush(&invalidation, &mut metrics);
+        let geometry = self
+            .layout_flush
+            .as_mut()
+            .and_then(|flush| flush(&invalidation, &mut metrics));
         if let Some(retained) = metrics.retained.take() {
             self.layout_geometry = retained.node_bounds;
             self.resize_boxes = retained.resize_boxes;
             self.scroll_boxes = retained.scroll_boxes;
             self.layout_fragments = retained.fragments;
         }
+        self.record_layout_profile(&metrics);
+        self.install_layout(geometry, metrics, version);
+    }
+
+    #[inline]
+    fn has_current_layout(&self, version: u64, hit_test_requested: bool) -> bool {
+        self.layout_geometry_initialized
+            && self.layout_geometry_version == version
+            && (!hit_test_requested || self.hit_test_geometry_version == Some(version))
+    }
+
+    fn lend_geometry(&mut self) -> crate::engine::layout::engine::detached_box::RetainedGeometry {
+        crate::engine::layout::engine::detached_box::RetainedGeometry {
+            node_bounds: std::mem::take(&mut self.layout_geometry),
+            resize_boxes: std::mem::take(&mut self.resize_boxes),
+            scroll_boxes: std::mem::take(&mut self.scroll_boxes),
+            fragments: std::mem::take(&mut self.layout_fragments),
+        }
+    }
+
+    fn install_layout(
+        &mut self,
+        geometry: Option<crate::engine::dom::node::NodeMap<NodeId, RectF>>,
+        mut metrics: LayoutFlushMetrics,
+        version: u64,
+    ) {
         if let Some(geometry) = geometry {
             self.layout_geometry = geometry;
             self.omitted_contents = std::mem::take(&mut metrics.omitted_contents);
@@ -142,6 +162,12 @@ impl HostState {
         if let Some(height) = metrics.content_height {
             self.layout_content_height = height;
         }
+        self.layout_geometry_version = version;
+        self.layout_geometry_initialized = true;
+        self.acknowledge_font_layout();
+    }
+
+    fn record_layout_profile(&mut self, metrics: &LayoutFlushMetrics) {
         self.host_call_profile
             .record_elapsed("layoutFlush::style", metrics.style);
         self.host_call_profile.record_elapsed(
@@ -168,8 +194,5 @@ impl HostState {
             .record_elapsed("layoutFlush::elements", metrics.elements);
         self.host_call_profile
             .record_elapsed("layoutFlush::pseudos", metrics.pseudos);
-        self.layout_geometry_version = version;
-        self.layout_geometry_initialized = true;
-        self.acknowledge_font_layout();
     }
 }
