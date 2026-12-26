@@ -1,6 +1,7 @@
 use crate::capture_protocol::{
     BrowserCaptureMessage, CaptureContainmentReport, CaptureDevices, CaptureFailure,
-    CaptureFrameReader, CaptureFrameWriter, CaptureSample, CaptureSessionId, WorkerCaptureMessage,
+    CaptureFrameReader, CaptureFrameWriter, CaptureSample, CaptureSampleKind, CaptureSessionId,
+    WorkerCaptureMessage,
 };
 use crate::renderer_protocol::Nonce;
 use std::fs::File;
@@ -80,96 +81,147 @@ fn run_protocol<
     samples: S,
     options: ChildOptions,
     containment: CaptureContainmentReport,
-    mut provider: P,
+    provider: P,
 ) -> Result<(), String> {
     let mut reader = CaptureFrameReader::new(input, options.session);
-    let mut control = CaptureFrameWriter::new(control, options.session);
-    let sample_writer = SampleQueue::new(samples, options.session)?;
-    match reader.read_browser().map_err(|error| error.to_string())? {
-        BrowserCaptureMessage::Hello { nonce, devices }
-            if nonce == options.nonce && devices == options.devices => {}
-        _ => return Err("capture child received a stale or mismatched browser grant".into()),
-    }
-    control
-        .send_worker(&WorkerCaptureMessage::Ready {
-            nonce: options.nonce,
-            containment,
-        })
-        .map_err(|error| error.to_string())?;
+    let mut worker = Worker {
+        control: CaptureFrameWriter::new(control, options.session),
+        provider,
+        options,
+        active: None,
+        used: false,
+    };
+    let sample_writer = SampleQueue::new(samples, worker.options.session)?;
+    worker.handshake(&mut reader, containment)?;
     let commands = spawn_command_reader(reader)?;
-    let mut active = None;
-    let mut used = false;
     loop {
-        let command = if active.is_some() {
+        let command = if worker.active.is_some() {
             commands.recv_timeout(SAMPLE_POLL)
         } else {
             commands
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
-        match command {
-            Ok(Ok(BrowserCaptureMessage::Start { capture_id })) if !used && active.is_none() => {
-                used = true;
-                match provider.start(options.devices, capture_id) {
-                    Ok(()) => {
-                        active = Some(capture_id);
-                        control
-                            .send_worker(&WorkerCaptureMessage::Started { capture_id })
-                            .map_err(|error| error.to_string())?;
-                    }
-                    Err(reason) => {
-                        control
-                            .send_worker(&WorkerCaptureMessage::Failed { capture_id, reason })
-                            .map_err(|error| error.to_string())?;
-                        return Ok(());
-                    }
-                }
-            }
-            Ok(Ok(BrowserCaptureMessage::Stop { capture_id })) if active == Some(capture_id) => {
-                provider.stop();
-                control
-                    .send_worker(&WorkerCaptureMessage::Stopped { capture_id })
-                    .map_err(|error| error.to_string())?;
-                return Ok(());
-            }
-            Ok(Ok(BrowserCaptureMessage::Shutdown)) => {
-                provider.stop();
-                control
-                    .send_worker(&WorkerCaptureMessage::ShutdownComplete)
-                    .map_err(|error| error.to_string())?;
-                return Ok(());
-            }
-            Ok(Ok(_)) => return Err("capture child received an invalid lifecycle command".into()),
-            Ok(Err(error)) => return Err(format!("capture child control protocol: {error}")),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("capture browser control pipe closed".into());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        if worker.handle(command)? == Step::Finish {
+            return Ok(());
         }
-        let Some(capture_id) = active else { continue };
+        let Some(capture_id) = worker.active else {
+            continue;
+        };
         if sample_writer.failed() {
             return Err("capture sample pipe failed".into());
         }
-        match provider.next_sample(capture_id) {
+        if worker.forward_sample(capture_id, &sample_writer)? == Step::Finish {
+            return Ok(());
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Step {
+    Continue,
+    Finish,
+}
+
+type Command = Result<Result<BrowserCaptureMessage, String>, mpsc::RecvTimeoutError>;
+
+struct Worker<C: Write, P> {
+    control: CaptureFrameWriter<C>,
+    provider: P,
+    options: ChildOptions,
+    active: Option<u64>,
+    /// One worker captures once.
+    used: bool,
+}
+
+impl<C: Write, P: CaptureProvider> Worker<C, P> {
+    fn send(&mut self, message: &WorkerCaptureMessage) -> Result<(), String> {
+        self.control
+            .send_worker(message)
+            .map_err(|error| error.to_string())
+    }
+
+    fn handshake<R: Read>(
+        &mut self,
+        reader: &mut CaptureFrameReader<R>,
+        containment: CaptureContainmentReport,
+    ) -> Result<(), String> {
+        match reader.read_browser().map_err(|error| error.to_string())? {
+            BrowserCaptureMessage::Hello { nonce, devices }
+                if nonce == self.options.nonce && devices == self.options.devices => {}
+            _ => return Err("capture child received a stale or mismatched browser grant".into()),
+        }
+        self.send(&WorkerCaptureMessage::Ready {
+            nonce: self.options.nonce,
+            containment,
+        })
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Step, String> {
+        match command {
+            Ok(Ok(BrowserCaptureMessage::Start { capture_id }))
+                if !self.used && self.active.is_none() =>
+            {
+                self.start(capture_id)
+            }
+            Ok(Ok(BrowserCaptureMessage::Stop { capture_id }))
+                if self.active == Some(capture_id) =>
+            {
+                self.provider.stop();
+                self.send(&WorkerCaptureMessage::Stopped { capture_id })?;
+                Ok(Step::Finish)
+            }
+            Ok(Ok(BrowserCaptureMessage::Shutdown)) => {
+                self.provider.stop();
+                self.send(&WorkerCaptureMessage::ShutdownComplete)?;
+                Ok(Step::Finish)
+            }
+            Ok(Ok(_)) => Err("capture child received an invalid lifecycle command".into()),
+            Ok(Err(error)) => Err(format!("capture child control protocol: {error}")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("capture browser control pipe closed".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(Step::Continue),
+        }
+    }
+
+    fn start(&mut self, capture_id: u64) -> Result<Step, String> {
+        self.used = true;
+        match self.provider.start(self.options.devices, capture_id) {
+            Ok(()) => {
+                self.active = Some(capture_id);
+                self.send(&WorkerCaptureMessage::Started { capture_id })?;
+                Ok(Step::Continue)
+            }
+            Err(reason) => {
+                self.send(&WorkerCaptureMessage::Failed { capture_id, reason })?;
+                Ok(Step::Finish)
+            }
+        }
+    }
+
+    fn forward_sample(&mut self, capture_id: u64, samples: &SampleQueue) -> Result<Step, String> {
+        match self.provider.next_sample(capture_id) {
             Ok(Some(sample)) => {
-                if sample.capture_id != capture_id
-                    || (sample.kind == crate::capture_protocol::CaptureSampleKind::VideoNv12
-                        && !options.devices.camera)
-                    || (sample.kind == crate::capture_protocol::CaptureSampleKind::AudioPcm16
-                        && !options.devices.microphone)
-                {
+                if sample.capture_id != capture_id || !self.grants(sample.kind) {
                     return Err("capture provider produced a sample outside its grant".into());
                 }
-                sample_writer.enqueue(sample)?;
+                samples.enqueue(sample)?;
+                Ok(Step::Continue)
             }
-            Ok(None) => {}
+            Ok(None) => Ok(Step::Continue),
             Err(reason) => {
-                provider.stop();
-                control
-                    .send_worker(&WorkerCaptureMessage::Failed { capture_id, reason })
-                    .map_err(|error| error.to_string())?;
-                return Ok(());
+                self.provider.stop();
+                self.send(&WorkerCaptureMessage::Failed { capture_id, reason })?;
+                Ok(Step::Finish)
             }
+        }
+    }
+
+    fn grants(&self, kind: CaptureSampleKind) -> bool {
+        match kind {
+            CaptureSampleKind::VideoNv12 => self.options.devices.camera,
+            CaptureSampleKind::AudioPcm16 => self.options.devices.microphone,
         }
     }
 }
