@@ -18,6 +18,7 @@ pub(crate) use breeze_platform::process_memory;
 pub mod protocol_handlers;
 pub use breeze_platform::renderer_budget;
 pub mod renderer_protocol;
+pub mod service_worker;
 pub mod storage;
 pub mod storage_manager;
 pub(crate) mod text_decode;

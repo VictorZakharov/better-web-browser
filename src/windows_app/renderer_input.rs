@@ -274,6 +274,9 @@ impl BrowserState {
     }
 
     pub(super) fn route_renderer_lifecycle(&mut self, state: DocumentLifecycle) {
+        self.app
+            .worker_services
+            .set_tab_visible(self.id, state == DocumentLifecycle::Active);
         let Some((document, sequence)) = self.next_renderer_input() else {
             return;
         };

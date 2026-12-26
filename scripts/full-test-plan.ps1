@@ -111,7 +111,7 @@ function Get-BrowserTestPlan {
         'indexed_db', 'inline_handlers', 'inserted_scripts', 'keepalive',
         'intersection_observers', 'navigation', 'network', 'parser_notifications',
         'parser_writes', 'parsing', 'prefetch', 'reload', 'resize_observers',
-        'stacking', 'storage_manager', 'stylesheets', 'table_scrolling', 'websocket')
+        'service_workers', 'stacking', 'storage_manager', 'stylesheets', 'table_scrolling', 'websocket')
     if ($Target -eq 'renderer_process') {
         $functionalRoots = @('accessibility', 'async_scripts', 'checkable', 'color_paint',
             'crypto', 'csp_ordering', 'drag_drop', 'event_notifications', 'form_review',

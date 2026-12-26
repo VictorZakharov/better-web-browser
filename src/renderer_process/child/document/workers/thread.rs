@@ -8,9 +8,12 @@ const IDLE_RELEASE_DELAY: Duration = Duration::from_secs(1);
 /// Runs the worker and reports its end even if its thread panics, so that the page never waits
 /// for a worker that no longer exists.
 pub(super) fn run_worker(config: WorkerConfig) {
-    let (id, events) = (config.id, config.events.clone());
+    let (id, events, service) = (config.id, config.events.clone(), config.service.clone());
     let run = std::panic::AssertUnwindSafe(|| run_worker_loop(config));
     if std::panic::catch_unwind(run).is_err() {
+        if let Some(service) = service {
+            service.send_ended(Some("the worker's thread stopped unexpectedly"));
+        }
         let _ = events.send(failed_event(
             id,
             "worker thread stopped unexpectedly".into(),
@@ -26,6 +29,7 @@ fn run_worker_loop(config: WorkerConfig) {
         credentials: config.credentials,
         creator_client: config.client,
         worker_client: config.worker_client,
+        service: config.service.clone(),
     };
     let response = worker_source_request(&source_request, &config.url, config.kind, true);
     let response = match response {
@@ -97,6 +101,11 @@ fn run_worker_loop(config: WorkerConfig) {
             policy,
             creator_secure_context: config.creator_secure_context,
             cancellation: config.execution.clone(),
+            service_info: config
+                .service
+                .as_ref()
+                .map(|service| service.info.clone())
+                .unwrap_or_default(),
         },
     );
     let Some(mut runtime) = runtime else {
@@ -107,9 +116,14 @@ fn run_worker_loop(config: WorkerConfig) {
     if drive_worker_outcome(&config, initial) {
         return;
     }
+    let mut starting = config.service.is_some();
     let mut last_tick = Instant::now();
     let mut idle_since = Some(Instant::now());
     loop {
+        if starting && !runtime.is_starting() {
+            starting = false;
+            config.report_started();
+        }
         let timeout = runtime
             .next_timer_delay()
             .unwrap_or(Duration::from_millis(100))
@@ -150,6 +164,12 @@ fn run_worker_loop(config: WorkerConfig) {
                     break;
                 }
             }
+            Ok(WorkerCommand::Service(payload)) => {
+                let result = runtime.dispatch_service_message(payload);
+                if drive_worker_outcome(&config, result) {
+                    break;
+                }
+            }
             Ok(WorkerCommand::WebSocket(event)) => {
                 let result = runtime.deliver_websocket_event(event);
                 if drive_worker_outcome(&config, result) {
@@ -185,7 +205,7 @@ fn run_worker_loop(config: WorkerConfig) {
 }
 
 fn drive_worker_outcome(config: &WorkerConfig, outcome: WorkerRuntimeOutcome) -> bool {
-    let closed = outcome.closed || !outcome.errors.is_empty();
+    let closed = config.ends_with(&outcome);
     emit(config, outcome);
     closed
 }
@@ -194,6 +214,10 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
     if config.cancelled.load(Ordering::Acquire) {
         return;
     }
+    if let Some(service) = &config.service {
+        service.send(std::mem::take(&mut outcome.service_messages));
+    }
+    let closed = config.ends_with(&outcome);
     for action in &mut outcome.fetch_actions {
         if let ScriptFetchAction::Start { request, .. } = action {
             request.client = config.worker_client;
@@ -211,7 +235,14 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
         .map(Ok)
         .chain(outcome.errors.iter().cloned().map(Err))
         .collect();
-    let _ = config.events.send(WorkerEvent {
+    if closed {
+        config.report_ended(outcome.errors.first());
+    }
+    let work = !outcome.fetch_actions.is_empty()
+        || !outcome.database_actions.is_empty()
+        || !outcome.websocket_actions.is_empty()
+        || closed;
+    let sent = config.events.send(WorkerEvent {
         id: config.id,
         fetch_actions: outcome.fetch_actions,
         database_actions: outcome.database_actions,
@@ -219,17 +250,22 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
         messages,
         port_events: outcome.port_events,
         console: outcome.console,
-        closed: outcome.closed || !outcome.errors.is_empty(),
+        closed,
         errors: outcome.errors,
         diagnostics: outcome.diagnostics,
     });
+    if sent.is_ok() && work {
+        config.wake_host();
+    }
 }
 
 fn emit_error(config: &WorkerConfig, error: String) {
     if config.cancelled.load(Ordering::Acquire) {
         return;
     }
+    config.report_ended(Some(&error));
     let _ = config.events.send(failed_event(config.id, error));
+    config.wake_host();
 }
 
 fn failed_event(id: u32, error: String) -> WorkerEvent {

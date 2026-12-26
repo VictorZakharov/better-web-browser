@@ -1,0 +1,42 @@
+<!doctype html><title>pending</title><script src="/checks.js"></script><body><script>
+run('shared', async () => {
+    const reply = port => within(once(port, 'message'), 'shared worker reply').then(event => event.data);
+    const first = new SharedWorker('/shared.js', 'counter');
+    first.port.start();
+    check('first page', await reply(first.port), {name: 'counter', visitors: 1, scope: 'SharedWorkerGlobalScope'});
+    const second = new SharedWorker('/shared.js', {name: 'counter'});
+    second.port.start();
+    check('same worker', (await reply(second.port)).visitors, 2);
+    const other = new SharedWorker('/shared.js', 'other');
+    other.port.start();
+    check('another name is another worker', (await reply(other.port)).visitors, 1);
+
+    const frame = document.createElement('iframe');
+    frame.src = '/shared-frame.html';
+    const fromFrame = within(once(window, 'message'), 'frame');
+    document.body.append(frame);
+    check('a frame shares the worker', (await fromFrame).data, 3);
+
+    first.port.postMessage({echo: new Uint8Array([1, 2, 3])});
+    check('structured data', [...(await reply(first.port)).echo], [1, 2, 3]);
+    const channel = new MessageChannel();
+    channel.port1.start();
+    first.port.postMessage({usePort: true}, [channel.port2]);
+    check('port sent to the worker', await reply(channel.port1), 'hello through the port');
+    channel.port1.postMessage('ping');
+    check('port answers', await reply(channel.port1), 'pong');
+    const made = within(once(first.port, 'message'), 'port from the worker');
+    first.port.postMessage({makePort: true});
+    const [port] = (await made).ports;
+    port.start();
+    port.postMessage('ping');
+    check('port made by the worker', await reply(port), 'pong');
+
+    const missing = new SharedWorker('/missing.js');
+    check('missing script', (await within(once(missing, 'error'), 'error event')).type, 'error');
+    const conflict = new SharedWorker('/shared.js', {name: 'counter', type: 'module'});
+    check('conflicting type', (await within(once(conflict, 'error'), 'conflict event')).type, 'error');
+    try { new SharedWorker('https://other.test/a.js'); check('cross-origin', false); }
+    catch (error) { check('cross-origin', error.name, 'SecurityError'); }
+});
+</script>

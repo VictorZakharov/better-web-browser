@@ -3,6 +3,7 @@
 mod database;
 mod mailbox;
 mod network;
+mod service;
 mod streaming;
 mod thread;
 mod websocket;
@@ -23,7 +24,7 @@ use crate::engine::{
 };
 use crate::fetch::CredentialsMode;
 use crate::renderer_process::child::connection::ChildConnection;
-use crate::renderer_protocol::DocumentId;
+use crate::renderer_protocol::{DocumentId, WorkerServiceRequest};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -216,11 +217,9 @@ impl RendererWorkers {
                         cancelled: cancelled.clone(),
                         execution: execution.clone(),
                         execution_diagnostics: self.execution_diagnostics,
+                        service: None,
                     };
-                    std::thread::Builder::new()
-                        .name(format!("breeze-renderer-worker-{id}"))
-                        .spawn(move || run_worker(config))
-                        .map_err(|error| format!("start dedicated Worker: {error}"))?;
+                    spawn_worker(config)?;
                     self.handles.insert(
                         id,
                         WorkerHandle {
@@ -254,6 +253,16 @@ impl RendererWorkers {
                 ScriptWorkerAction::Terminate { id } => {
                     self.retire_worker(id, None, connection, document)?;
                 }
+                ScriptWorkerAction::Service {
+                    channel,
+                    client,
+                    payload,
+                } => connection.send_worker_service_request(WorkerServiceRequest {
+                    document,
+                    source: channel,
+                    client,
+                    payload,
+                })?,
             }
         }
         Ok(())
@@ -367,6 +376,7 @@ enum WorkerCommand {
     PortClose(u32),
     Fetch { id: u32, event: ScriptFetchEvent },
     Database { id: u32, payload: String },
+    Service(String),
     WebSocket(crate::renderer_protocol::WebSocketEvent),
     Terminate,
 }
@@ -400,4 +410,14 @@ struct WorkerConfig {
     cancelled: Arc<AtomicBool>,
     execution: ScriptCancellation,
     execution_diagnostics: bool,
+    /// Set for a shared or service worker, which answers the browser instead of a page.
+    service: Option<service::WorkerService>,
+}
+
+fn spawn_worker(config: WorkerConfig) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name(format!("breeze-renderer-worker-{}", config.id))
+        .spawn(move || run_worker(config))
+        .map(|_| ())
+        .map_err(|error| format!("start Worker: {error}"))
 }

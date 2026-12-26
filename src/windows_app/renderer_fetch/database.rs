@@ -114,54 +114,69 @@ impl BrowserState {
                 })
                 .flatten()
         });
-        let Some((document_url, clients, sink)) = context else {
-            return;
-        };
-        let Ok(owner) = clients.resolve_client(command.document, &document_url, command.client)
-        else {
-            let _ = sink.try_send(DatabaseEvent {
-                document: command.document,
-                request_id: command.request_id,
-                payload: error_payload(
-                    "SecurityError",
-                    "Storage client is not owned by this document",
-                ),
-            });
-            return;
-        };
-        if command.payload == DATABASE_RETIRE_CLIENT_PAYLOAD {
-            // Only a committed Worker client may retire its own sessions. The
-            // control remains ordered after its earlier Step requests.
-            if command.client.id & (1_u64 << 63) != 0 && command.request_id & (1_u64 << 63) != 0 {
-                self.app
-                    .database_worker
-                    .retire_client(tab_id, command.document, command.client.id);
-            }
-            return;
+        if let Some((document_url, clients, sink)) = context {
+            submit_database_command(
+                &self.app.database_worker,
+                tab_id,
+                &document_url,
+                &clients,
+                sink,
+                command,
+            );
         }
-        // The committed client origin is authoritative. Its URL can remain a
-        // non-opaque response URL even when sandboxing narrows the client origin.
-        let Some(origin) = database_origin(&owner) else {
-            let _ = sink.try_send(DatabaseEvent {
-                document: command.document,
-                request_id: command.request_id,
-                payload: error_payload(
-                    "SecurityError",
-                    "Storage is unavailable for an opaque origin",
-                ),
-            });
-            return;
-        };
-        self.app.database_worker.submit(Job {
-            tab_id,
-            document: command.document,
-            client_id: command.client.id,
-            request_id: command.request_id,
-            origin_url: origin,
-            payload: command.payload,
-            sink,
-        });
     }
+}
+
+/// Runs a storage command for the client that the browser knows under its number.
+pub(in crate::windows_app) fn submit_database_command(
+    worker: &DatabaseWorker,
+    tab_id: TabId,
+    document_url: &str,
+    clients: &super::RendererFetchRegistry,
+    sink: DatabaseEventSink,
+    command: DatabaseCommand,
+) {
+    let Ok(owner) = clients.resolve_client(command.document, document_url, command.client) else {
+        let _ = sink.try_send(DatabaseEvent {
+            document: command.document,
+            request_id: command.request_id,
+            payload: error_payload(
+                "SecurityError",
+                "Storage client is not owned by this document",
+            ),
+        });
+        return;
+    };
+    if command.payload == DATABASE_RETIRE_CLIENT_PAYLOAD {
+        // Only a committed Worker client may retire its own sessions. The
+        // control remains ordered after its earlier Step requests.
+        if command.client.id & (1_u64 << 63) != 0 && command.request_id & (1_u64 << 63) != 0 {
+            worker.retire_client(tab_id, command.document, command.client.id);
+        }
+        return;
+    }
+    // The committed client origin is authoritative. Its URL can remain a
+    // non-opaque response URL even when sandboxing narrows the client origin.
+    let Some(origin) = database_origin(&owner) else {
+        let _ = sink.try_send(DatabaseEvent {
+            document: command.document,
+            request_id: command.request_id,
+            payload: error_payload(
+                "SecurityError",
+                "Storage is unavailable for an opaque origin",
+            ),
+        });
+        return;
+    };
+    worker.submit(Job {
+        tab_id,
+        document: command.document,
+        client_id: command.client.id,
+        request_id: command.request_id,
+        origin_url: origin,
+        payload: command.payload,
+        sink,
+    });
 }
 
 impl BrowserState {

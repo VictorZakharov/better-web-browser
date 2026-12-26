@@ -85,6 +85,8 @@ impl PresentedViewport {
     }
 }
 
+pub(super) const MAX_SERVICE_WORKER_CONTROLLER_BYTES: usize = 2 * MAX_URL_BYTES;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentStart {
     pub document: DocumentId,
@@ -103,6 +105,8 @@ pub struct DocumentStart {
     pub prefers_dark_color_scheme: bool,
     /// Browser-authoritative notification decision for this document's origin.
     pub notification_permission: super::NotificationPermission,
+    /// The active service worker that controls this document, as JSON, or empty.
+    pub service_worker_controller: String,
 }
 
 impl DocumentStart {
@@ -110,7 +114,9 @@ impl DocumentStart {
         if self.url.is_empty() || self.url.len() > MAX_URL_BYTES {
             return Err(ProtocolError::InvalidPayload("document URL"));
         }
-        if self.content_type.len() > 16 * 1024 {
+        if self.content_type.len() > 16 * 1024
+            || self.service_worker_controller.len() > MAX_SERVICE_WORKER_CONTROLLER_BYTES
+        {
             return Err(ProtocolError::InvalidPayload("document metadata"));
         }
         if self.csp_policies.len() > 32

@@ -83,6 +83,7 @@ impl WorkerRuntime {
         let mut host = self.host.borrow_mut();
         outcome.messages.append(&mut host.messages);
         outcome.port_events.append(&mut host.port_events);
+        outcome.service_messages.append(&mut host.service_messages);
         outcome.fetch_actions.append(&mut host.fetch_actions);
         outcome.database_actions.append(&mut host.database_actions);
         outcome

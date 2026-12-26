@@ -126,7 +126,11 @@
             if (hasCredentials(url)) throw new TypeError('Request URL cannot include credentials');
             this.__url = url;
             this.__method = normalizedMethod(optionValue(init, 'method', source?.__method ?? 'GET'));
-            this.__mode = enumValue(optionValue(init, 'mode', source?.__mode ?? 'cors'), modes, 'mode');
+            // A fetch event's navigation request can be fetched as it is. Changing it, like naming
+            // the mode, is not allowed to produce another navigation.
+            if (source?.__mode === 'navigate' && init.mode === undefined)
+                this.__mode = initNotEmpty ? 'same-origin' : 'navigate';
+            else this.__mode = enumValue(optionValue(init, 'mode', source?.__mode ?? 'cors'), modes, 'mode');
             if (this.__mode === 'no-cors' && !['GET', 'HEAD', 'POST'].includes(this.__method))
                 throw new TypeError('no-cors requests require a CORS-safelisted method');
             this.__credentials = enumValue(optionValue(init, 'credentials', source?.__credentials ?? 'same-origin'), credentialsModes, 'credentials');
@@ -171,7 +175,7 @@
         get url() { return this.__url; }
         get method() { return this.__method; }
         get headers() { return this.__headers; }
-        get destination() { return ''; }
+        get destination() { return this.__destination ?? ''; }
         get referrer() { return this.__referrer; }
         get referrerPolicy() { return this.__referrerPolicy; }
         get mode() { return this.__mode; }
@@ -182,13 +186,13 @@
         get keepalive() { return this.__keepalive; }
         get signal() { return this.__signal; }
         get duplex() { return 'half'; }
-        get isReloadNavigation() { return false; }
+        get isReloadNavigation() { return !!this.__reload; }
         get isHistoryNavigation() { return false; }
         clone() {
             if (bodyUnusable(this)) throw new TypeError('Body has already been consumed');
             const clone = Object.create(Request.prototype);
             for (const name of ['url', 'method', 'mode', 'credentials', 'redirect', 'cache',
-                'referrerPolicy', 'referrer', 'integrity', 'keepalive'])
+                'referrerPolicy', 'referrer', 'integrity', 'keepalive', 'destination', 'reload'])
                 clone['__' + name] = this['__' + name];
             clone.__signal = AbortSignal.__follow(this.__signal);
             clone.__headers = new Headers(this.__headers.__entries)
@@ -202,7 +206,7 @@
                 return {
                     url: this.__url, method: this.__method, headers: this.__headers.__sortedAndCombined(),
                     bodyBase64: this.__bodyStream === null ? null : data.bytesToBase64(bytes),
-                    mode: this.__mode, credentials: this.__credentials, redirect: this.__redirect,
+                    mode: this.__mode === 'navigate' ? 'same-origin' : this.__mode, credentials: this.__credentials, redirect: this.__redirect,
                     cache: this.__cache, referrer: this.__referrer, referrerPolicy: this.__referrerPolicy,
                     integrity: this.__integrity, keepalive: this.__keepalive
                 };
@@ -210,6 +214,21 @@
         }
     }
     installBody(Request.prototype);
+    // The request of a fetch event, as the browser process describes it.
+    const requestFromBrowser = record => {
+        const request = Object.create(Request.prototype);
+        for (const name of ['url', 'method', 'mode', 'credentials', 'redirect', 'cache',
+            'referrerPolicy', 'referrer', 'integrity', 'keepalive', 'destination', 'reload'])
+            request['__' + name] = record[name];
+        const controller = new AbortController();
+        request.__signal = controller.signal;
+        request.__headers = new Headers(record.headers).__setGuard('immutable');
+        initializeBody(request, {bytes: record.body, stream: null, type: ''});
+        return {request, controller};
+    };
+    // The browser process keeps the content of a response script may not read. A service worker
+    // names it by this token to answer a request with it.
+    const opaqueTokens = new WeakMap(), OPAQUE_TOKEN = 'x-breeze-opaque-response';
 
     class Response {
         constructor(body = null, init = {}) {
@@ -246,6 +265,7 @@
             response.__type = this.type; response.__url = this.url; response.__redirected = this.redirected;
             response.__headers = new Headers(this.headers).__setGuard(this.headers.__guard);
             initializeBody(response, cloneBody(this));
+            if (opaqueTokens.has(this)) opaqueTokens.set(response, opaqueTokens.get(this));
             return response;
         }
         static error() { return Response.__fromNetwork({ status: 0, statusText: '', responseType: 'error', url: '', redirected: false, headers: [] }, null, true); }
@@ -269,7 +289,10 @@
             response.__status = metadata.status; response.__statusText = metadata.statusText;
             response.__type = metadata.responseType; response.__url = metadata.url;
             response.__redirected = metadata.redirected;
-            response.__headers = new Headers(metadata.headers
+            const opaque = metadata.responseType === 'opaque';
+            const token = opaque && metadata.headers.find(([name]) => name === OPAQUE_TOKEN);
+            if (token) opaqueTokens.set(response, token[1]);
+            response.__headers = new Headers((opaque ? [] : metadata.headers)
                 .filter(([name]) => !['set-cookie', 'set-cookie2'].includes(String(name).toLowerCase())))
                 .__setGuard('immutable');
             initializeBody(response, nullBody ? data.extractBody(null) :
@@ -280,6 +303,9 @@
     installBody(Response.prototype);
 
     Object.assign(globalThis, { Request, Response, AbortSignal, AbortController });
+    globalThis.__serviceWorkerFetch = {
+        requestFromBrowser, opaqueToken: response => opaqueTokens.get(response) ?? null
+    };
     delete globalThis.__networkBody;
     delete globalThis.__networkData;
 })();

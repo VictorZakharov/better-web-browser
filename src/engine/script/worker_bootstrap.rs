@@ -138,6 +138,9 @@ pub(super) const WORKER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/user_timing.js"),
     include_str!("bootstrap/performance_observer.js"),
     include_str!("bootstrap/worker_scope.js"),
+    include_str!("bootstrap/service_worker_objects.js"),
+    include_str!("bootstrap/service_worker_events.js"),
+    include_str!("bootstrap/service_worker_scope.js"),
     include_str!("bootstrap/url_cleanup.js"),
     include_str!("bootstrap/module_promise.js"),
     r#"

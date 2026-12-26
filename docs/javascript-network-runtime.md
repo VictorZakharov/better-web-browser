@@ -92,8 +92,8 @@ This is a usable core, not the entire browser API surface:
   XML/HTML `DOMParser` path exists;
 - static and dynamic document JavaScript modules are supported within the documented HTTP(S)
   slice; import maps/attributes, other module types, and dynamic worker imports remain future work; and
-- dedicated workers are implemented; shared workers, service workers, worklets, and their storage,
-  lifecycle, interception, and registration models are not.
+- dedicated, shared and [service workers](service-workers.md) are implemented;
+  worklets are not.
 
 Resource ceilings remain part of the contract: request/response bodies, aggregate page resources,
 script bytes, dynamic script count, worker lifetimes, and execution budgets are bounded. See

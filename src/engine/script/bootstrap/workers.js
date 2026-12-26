@@ -4,7 +4,7 @@
     const urlApi = globalThis.__urlInternals;
     const markTrusted = globalThis.__markTrustedEvent;
     const decodeMessage = globalThis.__deserializeWorkerPacketWithPorts;
-    const workers = new Map();
+    const workers = new Map(), clonePorts = globalThis.__clonePortBindings;
     const defineHandler = (prototype, type) => Object.defineProperty(prototype, 'on' + type, {
         configurable: true, enumerable: true,
         get() { return this['__on' + type] || null; },
@@ -38,13 +38,15 @@
         }
         postMessage(message, transfer = undefined) {
             if (this.__terminated) return;
-            const transfers = __cloneTransferList(transfer);
+            const transfers = clonePorts.sendingTo(this.__id, () => __cloneTransferList(transfer));
             for (const port of transfers) {
-                if (globalThis.__clonePortBindings?.isPort(port) &&
-                    globalThis.__clonePortBindings.describe(port).worker !== this.__id)
+                if (!clonePorts.isPort(port)) continue;
+                const {worker} = clonePorts.sendingTo(this.__id, () => clonePorts.describe(port));
+                if (worker !== undefined && worker !== this.__id)
                     throw new DOMException('Ports belong to a different Worker', 'DataCloneError');
             }
-            host('workerPostMessageValue', this.__id, message, transfers);
+            clonePorts.sendingTo(this.__id,
+                () => host('workerPostMessageValue', this.__id, message, transfers));
         }
         terminate() {
             if (this.__terminated) return;

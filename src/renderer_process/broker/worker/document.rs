@@ -257,6 +257,12 @@ impl Broker {
                     self.emit_event(RendererEvent::ClipboardRequest(request))?;
                 }
             }
+            RendererMessage::WorkerServiceRequest(request) => {
+                request.validate()?;
+                if self.active_document == Some(request.document) {
+                    self.emit_event(RendererEvent::WorkerServiceRequest(request))?;
+                }
+            }
             RendererMessage::CredentialRequest(request) => {
                 request.validate()?;
                 if self.active_document == Some(request.document) {

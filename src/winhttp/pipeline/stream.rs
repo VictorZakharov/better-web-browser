@@ -26,9 +26,17 @@ pub struct StreamingFetchResponse {
 
 enum StreamingBody {
     Network(Box<NetworkBodyState>),
-    Memory { bytes: Vec<u8>, cursor: usize },
+    Memory {
+        bytes: Vec<u8>,
+        cursor: usize,
+    },
+    /// Chunks from somewhere other than the network, each within the fetch chunk limit.
+    Supplied(BodySource),
     Empty,
 }
+
+/// Returns the next chunk, or `None` at the end.
+pub type BodySource = Box<dyn FnMut() -> Result<Option<Vec<u8>>, FetchError> + Send>;
 
 struct NetworkBodyState {
     body: TransportBodyStream,
@@ -67,7 +75,26 @@ impl StreamingFetchResponse {
                 *cursor = end;
                 Ok(Some(chunk))
             }
+            StreamingBody::Supplied(next) => next(),
             StreamingBody::Empty => Ok(None),
+        }
+    }
+
+    /// A response that a service worker made, or one the browser kept for it.
+    pub fn supplied(
+        response_type: ResponseType,
+        url_list: Vec<FetchUrl>,
+        status: u16,
+        headers: HeaderList,
+        body: Option<BodySource>,
+    ) -> Self {
+        Self {
+            response_type,
+            url_list,
+            status,
+            headers,
+            body: body.map_or(StreamingBody::Empty, StreamingBody::Supplied),
+            body_limit: crate::limits::MAX_RESPONSE_BODY_BYTES,
         }
     }
 
@@ -85,7 +112,7 @@ impl StreamingFetchResponse {
         })
     }
 
-    fn from_buffered(response: FetchResponse, body_limit: usize) -> Self {
+    pub fn from_buffered(response: FetchResponse, body_limit: usize) -> Self {
         Self {
             response_type: response.response_type,
             url_list: response.url_list,

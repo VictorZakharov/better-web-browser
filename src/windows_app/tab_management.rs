@@ -91,6 +91,7 @@ impl BrowserState {
             .borrow_mut()
             .retire_tab(id.get());
         self.app.database_worker.retire_tab(id);
+        self.app.worker_services.retire_tab(id);
         self.retire_speech_for_tab(id);
         self.retire_notifications_for_tab(id);
         self.retire_permissions_for_tab(id);

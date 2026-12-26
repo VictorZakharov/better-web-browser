@@ -14,7 +14,7 @@ use crate::fetch::{
 use crate::limits::MAX_PREFLIGHT_BODY_BYTES;
 use data_url::DataUrl;
 
-pub use stream::StreamingFetchResponse;
+pub use stream::{BodySource, StreamingFetchResponse};
 
 impl HttpClient {
     pub fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {

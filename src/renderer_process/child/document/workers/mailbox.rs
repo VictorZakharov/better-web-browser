@@ -102,6 +102,7 @@ impl WorkerCommand {
             Self::Message(serialized) => serialized.capacity(),
             Self::PortMessage { serialized, .. } => serialized.capacity(),
             Self::Database { payload, .. } => payload.capacity(),
+            Self::Service(payload) => payload.capacity(),
             Self::Fetch { event, .. } => match event {
                 ScriptFetchEvent::Chunk(bytes) => bytes.capacity(),
                 ScriptFetchEvent::Head(Ok(response)) => {

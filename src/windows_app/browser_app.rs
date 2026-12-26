@@ -54,7 +54,8 @@ pub(super) struct BrowserApplication {
     pub(super) storage_coordinator: better_web_browser::storage::StorageCoordinator,
     pub(super) broadcast_channels:
         RefCell<better_web_browser::broadcast_channel::BroadcastRegistry>,
-    pub(super) database_worker: super::renderer_fetch::DatabaseWorker,
+    pub(super) database_worker: Arc<super::renderer_fetch::DatabaseWorker>,
+    pub(super) worker_services: super::worker_services::WorkerServices,
     pub(super) speech_service: super::speech_synthesis::SpeechSynthesisService,
     pub(super) sensor_service: super::sensors::SensorService,
     pub(super) notifications: RefCell<super::notifications::NotificationService>,
@@ -101,11 +102,11 @@ impl BrowserApplication {
             )
             .map_err(|error| error.to_string())?,
         );
-        let database_worker = super::renderer_fetch::DatabaseWorker::new(
+        let database_worker = Arc::new(super::renderer_fetch::DatabaseWorker::new(
             indexed_db,
             cache_storage,
             Arc::clone(&local_storage),
-        )?;
+        )?);
         let speech_service = super::speech_synthesis::SpeechSynthesisService::spawn()?;
         let sensor_service = super::sensors::SensorService::spawn()?;
         let protocol_handlers = better_web_browser::protocol_handlers::Registry::open(&profile)?;
@@ -114,7 +115,20 @@ impl BrowserApplication {
             std::env::current_exe().map_err(|error| error.to_string())?,
             tab_router.clone(),
         );
+        let http_client = Arc::new(winhttp::HttpClient::with_profile_user_agent(
+            &profile,
+            user_agent_mode,
+        )?);
+        let worker_services = super::worker_services::WorkerServices::open(
+            &profile,
+            Arc::clone(&http_client),
+            Arc::clone(&database_worker),
+            tab_router.clone(),
+            user_agent_mode,
+            memory_budget,
+        );
         Ok(Rc::new(Self {
+            worker_services,
             instance,
             profile: profile.clone(),
             active_user_agent_mode: user_agent_mode,
@@ -122,10 +136,7 @@ impl BrowserApplication {
             active_memory_budget: memory_budget,
             selected_memory_budget: Cell::new(memory_budget),
             metrics,
-            http_client: Arc::new(winhttp::HttpClient::with_profile_user_agent(
-                &profile,
-                user_agent_mode,
-            )?),
+            http_client,
             storage_coordinator: better_web_browser::storage::StorageCoordinator::new(
                 local_storage,
             ),

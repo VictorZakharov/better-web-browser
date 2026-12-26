@@ -80,7 +80,8 @@ fn start(
     if request.head.initiator == FetchInitiator::NetworkHint {
         return hints::resolve_network_hint(request, signal, client, sink, document, registry);
     }
-    let target = request.head.resulting_client;
+    let (source, target) = (request.head.client, request.head.resulting_client);
+    let child_navigation = request.head.initiator == FetchInitiator::ChildNavigation;
     let result = (|| {
         request
             .validate()
@@ -107,7 +108,13 @@ fn start(
         let worker_entry = request.destination == RequestDestination::Worker;
         request.origin = Some(owner.origin);
         request.policy = policy;
-        let response = client.fetch_stream(request.with_signal(signal))?;
+        let answer = registry.interceptor.as_ref().and_then(|interceptor| {
+            interceptor.answer(document, source, target, &request, &signal)
+        });
+        let response = match answer {
+            Some(answer) => answer?,
+            None => client.fetch_stream(request.with_signal(signal))?,
+        };
         if worker_entry
             && !response
                 .url_list
@@ -131,23 +138,22 @@ fn start(
     // A final response head establishes the child client before streamed parser
     // scripts can request subresources. Waiting for body EOF would race those requests.
     if target.id != 0 {
+        let url = response
+            .url_list
+            .last()
+            .expect("Fetch response URL")
+            .as_str();
         let result = registry
             .clients
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .commit(
-                document,
-                target,
-                response
-                    .url_list
-                    .last()
-                    .expect("Fetch response URL")
-                    .as_str(),
-                &response.headers,
-            );
+            .commit(document, target, url, &response.headers);
         if let Err(error) = result {
             let _ = send_failure(sink, id, &error);
             return Step::Done(0);
+        }
+        if let Some(interceptor) = &registry.interceptor {
+            interceptor.client_created(document, target, url, child_navigation);
         }
     }
     begin_body(id, response, sink, None)

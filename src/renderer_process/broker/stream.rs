@@ -15,6 +15,7 @@ pub(super) mod database;
 mod file_picker;
 pub(super) mod responses;
 mod sensor;
+mod worker_service;
 pub use control_updates::{
     ClipboardUpdateSink, CredentialUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink,
     PermissionUpdateSink,
@@ -22,6 +23,8 @@ pub use control_updates::{
 pub use file_picker::FilePickerUpdateSink;
 pub(crate) use sensor::QueuedSensorUpdate;
 pub use sensor::{SensorDeliveryGate, SensorSinkError, SensorUpdateSink};
+pub(super) use worker_service::MAX_QUEUED_WORKER_SERVICE_UPDATES;
+pub use worker_service::WorkerServiceSink;
 
 pub(super) const MAX_QUEUED_DATABASE_RESPONSE_BYTES: usize =
     4 * crate::limits::MAX_INDEXED_DB_IPC_BYTES;

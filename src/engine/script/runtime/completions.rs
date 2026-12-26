@@ -3,6 +3,7 @@ mod clipboard;
 mod credential;
 mod file_picker;
 mod worker_events;
+mod worker_service;
 
 use super::*;
 use crate::renderer_protocol::{

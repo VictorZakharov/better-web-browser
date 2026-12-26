@@ -264,6 +264,7 @@ impl BrowserState {
         let tab_router = self.app.tab_router.clone();
         let metrics = Arc::clone(&self.metrics);
         let http_client = Arc::clone(&self.http_client);
+        let services = self.app.worker_services.clone();
         let navigation_thread = std::thread::Builder::new()
             .name("breeze-navigation".into())
             .stack_size(16 * 1024 * 1024)
@@ -293,6 +294,7 @@ impl BrowserState {
                         let client = http_client;
                         let mut response = fetch_navigation(
                             &client,
+                            (&services, id),
                             &url,
                             &fetch_signal,
                             referrer.as_deref(),

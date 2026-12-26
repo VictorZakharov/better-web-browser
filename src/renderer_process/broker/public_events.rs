@@ -57,6 +57,7 @@ pub enum RendererEvent {
     SensorRequest(crate::renderer_protocol::SensorRequest),
     ClipboardRequest(crate::renderer_protocol::ClipboardRequest),
     CredentialRequest(crate::renderer_protocol::CredentialRequest),
+    WorkerServiceRequest(crate::renderer_protocol::WorkerServiceRequest),
     FilePickerRequest(crate::renderer_protocol::FilePickerRequest),
     Unresponsive,
     Exited(RendererExit),

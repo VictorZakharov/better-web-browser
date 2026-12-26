@@ -14,6 +14,7 @@ mod fetch;
 mod file_picker;
 mod geolocation;
 mod gpu;
+mod worker_service;
 pub use gpu::PresentedGpuCanvas;
 mod input;
 mod media_capture;
@@ -68,6 +69,10 @@ pub use speech::{
 pub use video::{VideoFrameAssembler, VideoFrameChunk, VideoFrameIdentity, VideoFrameUpdate};
 pub use wake_lock::{WakeLockAction, WakeLockDisposition, WakeLockRequest, WakeLockUpdate};
 pub use websocket::{WebSocketCommand, WebSocketEvent, WebSocketEventKind, WebSocketOperation};
+pub use worker_service::{
+    MAX_WORKER_SERVICE_PAYLOAD_BYTES, WORKER_THREAD_TARGET, WorkerServiceRequest,
+    WorkerServiceUpdate,
+};
 
 pub use accessibility::{
     AccessibilityUpdate, SemanticActions, SemanticChecked, SemanticNode, SemanticRole,

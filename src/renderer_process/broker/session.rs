@@ -208,6 +208,14 @@ impl RendererSession {
         )
     }
 
+    pub fn worker_service_sink(&self, document: DocumentId) -> super::WorkerServiceSink {
+        super::WorkerServiceSink::new(
+            document,
+            self.worker_service_updates.clone(),
+            self.wake.clone(),
+        )
+    }
+
     pub fn file_picker_update_sink(&self, document: DocumentId) -> super::FilePickerUpdateSink {
         super::FilePickerUpdateSink::new(
             document,

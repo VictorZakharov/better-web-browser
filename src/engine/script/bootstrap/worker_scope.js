@@ -32,5 +32,4 @@
             target.dispatchEvent(event); messageErrorHandler?.call(self, event);
         }
     };
-    delete globalThis.__markTrustedEvent;
 })();

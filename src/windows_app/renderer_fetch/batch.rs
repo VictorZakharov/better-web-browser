@@ -12,10 +12,14 @@ pub(in crate::windows_app) fn spawn_fetch_batch(batch: RendererFetchBatch) -> Re
         requests,
         client,
         signal,
-        registry,
+        mut registry,
         sink,
         tab_router,
+        services,
     } = batch;
+    registry.interceptor = Some(crate::windows_app::worker_services::Interceptor::new(
+        services, tab_id,
+    ));
     registry
         .clients
         .lock()

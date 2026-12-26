@@ -24,6 +24,7 @@ impl BrowserState {
         self.retire_database_for_tab(id);
         self.retire_permissions_for_tab(id);
         self.retire_credentials_for_tab(id);
+        self.app.worker_services.retire_tab(id);
         self.retire_capture_for_document(id);
         self.retire_sensors_for_tab(id);
         self.retire_wake_locks_for_tab(id);

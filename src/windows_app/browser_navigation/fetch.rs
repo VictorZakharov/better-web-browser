@@ -22,6 +22,7 @@ pub(super) fn response_document_url(
 
 pub(super) fn fetch_navigation(
     client: &winhttp::HttpClient,
+    services: (&super::worker_services::WorkerServices, TabId),
     url: &str,
     signal: &FetchSignal,
     referrer: Option<&str>,
@@ -46,8 +47,10 @@ pub(super) fn fetch_navigation(
         request.body = Some(better_web_browser::fetch::Body::from_bytes(post.body));
     }
     let request = request.with_signal(signal.clone());
-    client
-        .fetch_stream(request)
+    let (services, tab) = services;
+    services
+        .navigate(tab, &request, client)
+        .unwrap_or_else(|| client.fetch_stream(request))
         .map_err(|error| error.to_string())
 }
 

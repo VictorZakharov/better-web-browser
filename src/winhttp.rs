@@ -12,7 +12,7 @@ pub(crate) use crate::text_decode::DocumentDecoder;
 pub use crate::text_decode::{DecodedText, decode_document, decode_text};
 pub use client::{HttpClient, HttpResponse, get};
 pub use cookies::CookieSnapshot;
-pub use pipeline::StreamingFetchResponse;
+pub use pipeline::{BodySource, StreamingFetchResponse};
 pub use websocket::{WebSocketConnection, WebSocketFrame, WebSocketOpenResult};
 #[cfg(test)]
 mod tests;
