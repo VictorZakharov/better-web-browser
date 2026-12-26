@@ -70,15 +70,7 @@ fn default_action_decisions_include_quiet_cancelled_nested_and_reversed_wheels()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("hidden renderer");
-    let initial = load_html_document(&session, 290, HTML);
-    session
-        .acknowledge_presentation(PresentationAcknowledgement {
-            document: initial.document,
-            revision: initial.revision,
-            presented: true,
-            controls_applied: true,
-        })
-        .unwrap();
+    let initial = load_scripted_html_document(&session, 290, HTML);
     for (sequence, x, delta) in [
         (1, 300.0, 126.0),
         (2, 50.0, 75.0),
@@ -137,15 +129,7 @@ fn stale_document_and_duplicate_sequence_never_acknowledge_a_replacement_input()
         })
         .unwrap();
     session.cancel_document(old.document).unwrap();
-    let new = load_html_document(&session, 292, HTML);
-    session
-        .acknowledge_presentation(PresentationAcknowledgement {
-            document: new.document,
-            revision: new.revision,
-            presented: true,
-            controls_applied: true,
-        })
-        .unwrap();
+    let new = load_scripted_html_document(&session, 292, HTML);
     session
         .send_input(wheel(old.document, 99, 550.0, 126.0))
         .unwrap();
@@ -173,19 +157,11 @@ fn asynchronous_scroll_reset_keeps_the_owning_motion_snapshot_and_verdict_separa
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("hidden renderer");
-    let initial = load_html_document(
+    let initial = load_scripted_html_document(
         &session,
         293,
         include_str!("../../fixtures/wheel-timing-reset.html"),
     );
-    session
-        .acknowledge_presentation(PresentationAcknowledgement {
-            document: initial.document,
-            revision: initial.revision,
-            presented: true,
-            controls_applied: true,
-        })
-        .unwrap();
     session
         .send_input(wheel(initial.document, 1, 50.0, 75.0))
         .unwrap();

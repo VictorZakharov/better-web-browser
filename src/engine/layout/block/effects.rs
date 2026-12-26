@@ -18,7 +18,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         } else {
             rect
         };
-        let transform = style.transform_from_reference(reference);
+        let transform = match self.foreign_transform {
+            Some((foreign, matrix)) if foreign == node.id() => {
+                super::super::transforms::UsedTransform::fixed(matrix)
+            }
+            _ => style.transform_from_reference(reference),
+        };
         if node.is_generated_pseudo() {
             self.apply_generated_matrix(transform, start);
         } else {

@@ -88,6 +88,14 @@ impl Agent {
         self.pressure_profile.take()
     }
 
+    /// Last native cleanup before the isolate is disposed. It runs no script, so a page whose
+    /// script was stopped is cleaned up like any other.
+    pub(super) fn retire(&mut self, work: impl FnOnce(&mut v8::OwnedIsolate)) {
+        unsafe { self.isolate.enter() };
+        work(&mut self.isolate);
+        unsafe { self.isolate.exit() };
+    }
+
     pub(super) fn run<T>(
         &mut self,
         work: impl FnOnce(&mut v8::OwnedIsolate) -> JsResult<T>,

@@ -46,9 +46,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 pub use stream::{
-    ClipboardUpdateSink, DatabaseEventSink, FetchResponseSink, FilePickerUpdateSink,
-    GeolocationUpdateSink, MediaDeviceUpdateSink, NotificationUpdateSink, PermissionUpdateSink,
-    SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
+    ClipboardUpdateSink, CredentialUpdateSink, DatabaseEventSink, FetchResponseSink,
+    FilePickerUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink, NotificationUpdateSink,
+    PermissionUpdateSink, SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
 };
 
 pub struct RendererSession {
@@ -79,7 +79,9 @@ pub struct RendererSession {
     sensor_updates: mpsc::SyncSender<stream::QueuedSensorUpdate>,
     sensor_overflow: Arc<std::sync::atomic::AtomicBool>,
     clipboard_updates: mpsc::SyncSender<crate::renderer_protocol::ClipboardUpdate>,
+    credential_updates: mpsc::SyncSender<crate::renderer_protocol::CredentialUpdate>,
     clipboard_overflow: Arc<std::sync::atomic::AtomicBool>,
+    credential_overflow: Arc<std::sync::atomic::AtomicBool>,
     file_picker_updates: mpsc::SyncSender<crate::renderer_protocol::FilePickerUpdate>,
     file_picker_overflow: Arc<std::sync::atomic::AtomicBool>,
     fetch_flow: Arc<flow::FetchFlow>,
@@ -216,7 +218,9 @@ impl RendererSession {
         let (sensor_updates_tx, sensor_updates_rx) = mpsc::sync_channel(256);
         let sensor_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (clipboard_updates_tx, clipboard_updates_rx) = mpsc::sync_channel(256);
+        let (credential_updates_tx, credential_updates_rx) = mpsc::sync_channel(256);
         let clipboard_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let credential_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Eight partial files can need 71 chunks at the 4 MiB/64 KiB limits,
         // plus Start and End. Keep one whole selection bounded in this lane.
         let (file_picker_updates_tx, file_picker_updates_rx) = mpsc::sync_channel(80);
@@ -237,6 +241,7 @@ impl RendererSession {
         let worker_media_capture_frames = Arc::clone(&media_capture_frames);
         let worker_sensor_overflow = Arc::clone(&sensor_overflow);
         let worker_clipboard_overflow = Arc::clone(&clipboard_overflow);
+        let worker_credential_overflow = Arc::clone(&credential_overflow);
         let worker_file_picker_overflow = Arc::clone(&file_picker_overflow);
         let worker_database_overflow = Arc::clone(&database_overflow);
         let worker_database_queued_bytes = Arc::clone(&database_queued_bytes);
@@ -280,7 +285,9 @@ impl RendererSession {
                     sensor_updates: sensor_updates_rx,
                     sensor_overflow: worker_sensor_overflow,
                     clipboard_updates: clipboard_updates_rx,
+                    credential_updates: credential_updates_rx,
                     clipboard_overflow: worker_clipboard_overflow,
+                    credential_overflow: worker_credential_overflow,
                     file_picker_updates: file_picker_updates_rx,
                     file_picker_overflow: worker_file_picker_overflow,
                     fetch_flow: worker_fetch_flow,
@@ -319,7 +326,9 @@ impl RendererSession {
             sensor_updates: sensor_updates_tx,
             sensor_overflow,
             clipboard_updates: clipboard_updates_tx,
+            credential_updates: credential_updates_tx,
             clipboard_overflow,
+            credential_overflow,
             file_picker_updates: file_picker_updates_tx,
             file_picker_overflow,
             fetch_flow,

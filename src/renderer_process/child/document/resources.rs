@@ -2,6 +2,7 @@
 
 mod broadcast_channel;
 mod clipboard;
+mod credential;
 pub(super) mod events;
 mod geolocation;
 mod image_decodes;

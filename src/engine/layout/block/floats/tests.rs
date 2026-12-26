@@ -1,5 +1,6 @@
 use super::*;
 mod flow_root;
+mod shrink_to_fit;
 use crate::engine::layout::test_support::FixedMeasurer;
 
 fn boxes(source: &str) -> (Page, LayoutOutput) {

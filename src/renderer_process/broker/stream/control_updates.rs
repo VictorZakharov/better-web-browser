@@ -1,7 +1,8 @@
 //! Lossless, bounded control replies from browser services into the renderer.
 
 use crate::renderer_protocol::{
-    ClipboardUpdate, DocumentId, GeolocationUpdate, MediaDeviceUpdate, PermissionUpdate,
+    ClipboardUpdate, CredentialUpdate, DocumentId, GeolocationUpdate, MediaDeviceUpdate,
+    PermissionUpdate,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,14 @@ pub struct MediaDeviceUpdateSink {
 pub struct ClipboardUpdateSink {
     document: DocumentId,
     required: mpsc::SyncSender<ClipboardUpdate>,
+    overflow: Arc<AtomicBool>,
+    wake: super::super::wake::BrokerWake,
+}
+
+#[derive(Clone)]
+pub struct CredentialUpdateSink {
+    document: DocumentId,
+    required: mpsc::SyncSender<CredentialUpdate>,
     overflow: Arc<AtomicBool>,
     wake: super::super::wake::BrokerWake,
 }
@@ -71,6 +80,43 @@ impl ClipboardUpdateSink {
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 Err("renderer clipboard control mailbox is closed".into())
+            }
+        }
+    }
+}
+
+impl CredentialUpdateSink {
+    pub(in crate::renderer_process::broker) fn new(
+        document: DocumentId,
+        required: mpsc::SyncSender<CredentialUpdate>,
+        overflow: Arc<AtomicBool>,
+        wake: super::super::wake::BrokerWake,
+    ) -> Self {
+        Self {
+            document,
+            required,
+            overflow,
+            wake,
+        }
+    }
+
+    pub fn try_send(&self, update: CredentialUpdate) -> Result<(), String> {
+        update.validate().map_err(|error| error.to_string())?;
+        if update.document != self.document {
+            return Err("credential update document mismatch".into());
+        }
+        match self.required.try_send(update) {
+            Ok(()) => {
+                self.wake.notify();
+                Ok(())
+            }
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.overflow.store(true, Ordering::Release);
+                self.wake.notify();
+                Err("renderer credential control mailbox is full".into())
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err("renderer credential control mailbox is closed".into())
             }
         }
     }

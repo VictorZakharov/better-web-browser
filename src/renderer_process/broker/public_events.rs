@@ -56,6 +56,7 @@ pub enum RendererEvent {
     MediaCaptureRequest(crate::renderer_protocol::MediaCaptureRequest),
     SensorRequest(crate::renderer_protocol::SensorRequest),
     ClipboardRequest(crate::renderer_protocol::ClipboardRequest),
+    CredentialRequest(crate::renderer_protocol::CredentialRequest),
     FilePickerRequest(crate::renderer_protocol::FilePickerRequest),
     Unresponsive,
     Exited(RendererExit),

@@ -73,6 +73,7 @@ impl EventSender {
                 | RendererEvent::MediaCaptureRequest(_)
                 | RendererEvent::SensorRequest(_)
                 | RendererEvent::ClipboardRequest(_)
+                | RendererEvent::CredentialRequest(_)
                 | RendererEvent::FilePickerRequest(_)
         ) {
             self.send_lossless(event)
@@ -273,6 +274,7 @@ fn event_document(event: &RendererEvent) -> Option<crate::renderer_protocol::Doc
         RendererEvent::MediaCaptureRequest(request) => Some(request.document),
         RendererEvent::SensorRequest(request) => Some(request.document),
         RendererEvent::ClipboardRequest(request) => Some(request.document),
+        RendererEvent::CredentialRequest(request) => Some(request.document),
         RendererEvent::FilePickerRequest(request) => Some(request.document),
         RendererEvent::FullscreenRequested(request) => Some(request.document),
         RendererEvent::PointerLockRequested(request) => Some(request.document),

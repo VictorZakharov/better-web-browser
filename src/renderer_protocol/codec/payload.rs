@@ -1,5 +1,6 @@
 mod broadcast_channel;
 mod clipboard;
+mod credential;
 mod database;
 mod document;
 mod fetch;
@@ -38,50 +39,11 @@ use crate::renderer_protocol::{
 };
 
 pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>), ProtocolError> {
-    if let BrowserMessage::BroadcastDelivery(delivery) = message {
-        return broadcast_channel::encode_delivery(delivery).map(|bytes| (0x0201, bytes));
-    }
-    if let BrowserMessage::DatabaseEvent(event) = message {
-        return database::encode_event(event).map(|bytes| (0x0181, bytes));
-    }
-    if let BrowserMessage::SpeechUpdate(update) = message {
-        return speech::encode_update(update).map(|bytes| (0x0191, bytes));
-    }
-    if let BrowserMessage::NotificationUpdate(update) = message {
-        return notification::encode_update(update).map(|bytes| (0x01a1, bytes));
-    }
-    if let BrowserMessage::PermissionUpdate(update) = message {
-        return permission::encode_update(update).map(|bytes| (0x0221, bytes));
-    }
-    if let BrowserMessage::GeolocationUpdate(update) = message {
-        return geolocation::encode_update(update).map(|bytes| (0x01b1, bytes));
-    }
-    if let BrowserMessage::MediaDeviceUpdate(update) = message {
-        return media_devices::encode_update(update).map(|bytes| (0x01c1, bytes));
-    }
     if let BrowserMessage::MediaCaptureUpdate(update) = message {
         return media_capture::encode_update(update).map(|bytes| (0x0231, bytes));
     }
     if let BrowserMessage::MediaCaptureFrame(frame) = message {
         return media_capture::encode_frame(frame).map(|bytes| (0x0233, bytes));
-    }
-    if let BrowserMessage::SensorUpdate(update) = message {
-        return sensor::encode_update(update).map(|bytes| (0x01d1, bytes));
-    }
-    if let BrowserMessage::ClipboardUpdate(update) = message {
-        return clipboard::encode_update(update).map(|bytes| (0x01f1, bytes));
-    }
-    if let BrowserMessage::FilePickerUpdate(update) = message {
-        return file_picker::encode_update(update).map(|bytes| (0x0241, bytes));
-    }
-    if let BrowserMessage::WakeLockUpdate(update) = message {
-        return wake_lock::encode_update(update).map(|bytes| (0x0211, bytes));
-    }
-    if let BrowserMessage::WebSocketEvent(event) = message {
-        return websocket::encode_event(event).map(|bytes| (0x0171, bytes));
-    }
-    if let BrowserMessage::StorageSync(sync) = message {
-        return storage_sync::encode(sync).map(|bytes| (0x0138, bytes));
     }
     let mut payload = Vec::new();
     let kind = match message {
@@ -134,22 +96,51 @@ pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>),
         | BrowserMessage::StorageSnapshotStart(_)
         | BrowserMessage::StorageSnapshotEntry(_)
         | BrowserMessage::StorageSnapshotEnd(_) => return encode_browser_state(message),
-        BrowserMessage::StorageSync(_) => unreachable!("encoded above"),
-        BrowserMessage::WebSocketEvent(_) => unreachable!("encoded above"),
-        BrowserMessage::DatabaseEvent(_) => unreachable!("encoded above"),
-        BrowserMessage::SpeechUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::NotificationUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::PermissionUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::GeolocationUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::MediaDeviceUpdate(_) => unreachable!("encoded above"),
+        BrowserMessage::StorageSync(sync) => {
+            return storage_sync::encode(sync).map(|bytes| (0x0138, bytes));
+        }
+        BrowserMessage::WebSocketEvent(event) => {
+            return websocket::encode_event(event).map(|bytes| (0x0171, bytes));
+        }
+        BrowserMessage::DatabaseEvent(event) => {
+            return database::encode_event(event).map(|bytes| (0x0181, bytes));
+        }
+        BrowserMessage::SpeechUpdate(update) => {
+            return speech::encode_update(update).map(|bytes| (0x0191, bytes));
+        }
+        BrowserMessage::NotificationUpdate(update) => {
+            return notification::encode_update(update).map(|bytes| (0x01a1, bytes));
+        }
+        BrowserMessage::PermissionUpdate(update) => {
+            return permission::encode_update(update).map(|bytes| (0x0221, bytes));
+        }
+        BrowserMessage::GeolocationUpdate(update) => {
+            return geolocation::encode_update(update).map(|bytes| (0x01b1, bytes));
+        }
+        BrowserMessage::MediaDeviceUpdate(update) => {
+            return media_devices::encode_update(update).map(|bytes| (0x01c1, bytes));
+        }
         BrowserMessage::MediaCaptureUpdate(_) | BrowserMessage::MediaCaptureFrame(_) => {
             unreachable!("encoded above")
         }
-        BrowserMessage::SensorUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::ClipboardUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::FilePickerUpdate(_) => unreachable!("encoded above"),
-        BrowserMessage::BroadcastDelivery(_) => unreachable!("encoded above"),
-        BrowserMessage::WakeLockUpdate(_) => unreachable!("encoded above"),
+        BrowserMessage::SensorUpdate(update) => {
+            return sensor::encode_update(update).map(|bytes| (0x01d1, bytes));
+        }
+        BrowserMessage::ClipboardUpdate(update) => {
+            return clipboard::encode_update(update).map(|bytes| (0x01f1, bytes));
+        }
+        BrowserMessage::CredentialUpdate(update) => {
+            return credential::encode_update(update).map(|bytes| (0x0261, bytes));
+        }
+        BrowserMessage::FilePickerUpdate(update) => {
+            return file_picker::encode_update(update).map(|bytes| (0x0241, bytes));
+        }
+        BrowserMessage::BroadcastDelivery(delivery) => {
+            return broadcast_channel::encode_delivery(delivery).map(|bytes| (0x0201, bytes));
+        }
+        BrowserMessage::WakeLockUpdate(update) => {
+            return wake_lock::encode_update(update).map(|bytes| (0x0211, bytes));
+        }
         BrowserMessage::Test(command) => {
             match command {
                 TestCommand::InternalError => payload.push(10),
@@ -232,6 +223,7 @@ pub(super) fn decode_browser(kind: u16, payload: &[u8]) -> Result<BrowserMessage
         0x0233 => media_capture::decode_frame(payload).map(BrowserMessage::MediaCaptureFrame),
         0x01d1 => sensor::decode_update(payload).map(BrowserMessage::SensorUpdate),
         0x01f1 => clipboard::decode_update(payload).map(BrowserMessage::ClipboardUpdate),
+        0x0261 => credential::decode_update(payload).map(BrowserMessage::CredentialUpdate),
         0x0241 => file_picker::decode_update(payload).map(BrowserMessage::FilePickerUpdate),
         0x0201 => {
             broadcast_channel::decode_delivery(payload).map(BrowserMessage::BroadcastDelivery)
@@ -245,68 +237,57 @@ pub(super) fn decode_browser(kind: u16, payload: &[u8]) -> Result<BrowserMessage
 }
 
 pub(super) fn encode_renderer(message: &RendererMessage) -> Result<(u16, Vec<u8>), ProtocolError> {
-    if let RendererMessage::BroadcastCommand(command) = message {
-        return broadcast_channel::encode_command(command).map(|bytes| (0x0200, bytes));
-    }
-    if let RendererMessage::DatabaseCommand(command) = message {
-        return database::encode_command(command).map(|bytes| (0x0180, bytes));
-    }
-    if let RendererMessage::SpeechRequest(request) = message {
-        return speech::encode_request(request).map(|bytes| (0x0190, bytes));
-    }
-    if let RendererMessage::NotificationRequest(request) = message {
-        return notification::encode_request(request).map(|bytes| (0x01a0, bytes));
-    }
-    if let RendererMessage::ProtocolHandlerRequest(request) = message {
-        return protocol_handler::encode_request(request).map(|bytes| (0x01e0, bytes));
-    }
-    if let RendererMessage::PermissionRequest(request) = message {
-        return permission::encode_request(request).map(|bytes| (0x0220, bytes));
-    }
-    if let RendererMessage::GeolocationRequest(request) = message {
-        return geolocation::encode_request(request).map(|bytes| (0x01b0, bytes));
-    }
-    if let RendererMessage::MediaDeviceRequest(request) = message {
-        return media_devices::encode_request(request).map(|bytes| (0x01c0, bytes));
-    }
-    if let RendererMessage::MediaCaptureRequest(request) = message {
-        return media_capture::encode_request(request).map(|bytes| (0x0230, bytes));
-    }
-    if let RendererMessage::SensorRequest(request) = message {
-        return sensor::encode_request(request).map(|bytes| (0x01d0, bytes));
-    }
-    if let RendererMessage::ClipboardRequest(request) = message {
-        return clipboard::encode_request(request).map(|bytes| (0x01f0, bytes));
-    }
-    if let RendererMessage::FilePickerRequest(request) = message {
-        return file_picker::encode_request(request).map(|bytes| (0x0240, bytes));
-    }
-    if let RendererMessage::WakeLockRequest(request) = message {
-        return wake_lock::encode_request(request).map(|bytes| (0x0210, bytes));
-    }
-    if let RendererMessage::WebSocketCommand(command) = message {
-        return websocket::encode_command(command).map(|bytes| (0x0170, bytes));
-    }
     if let RendererMessage::VideoFrame(chunk) = message {
         return Ok((0x0160, chunk.encode()?));
     }
     let mut payload = Vec::new();
     let kind = match message {
         RendererMessage::VideoFrame(_) => unreachable!("handled above"),
-        RendererMessage::WebSocketCommand(_) => unreachable!("encoded above"),
-        RendererMessage::DatabaseCommand(_) => unreachable!("encoded above"),
-        RendererMessage::SpeechRequest(_) => unreachable!("encoded above"),
-        RendererMessage::NotificationRequest(_) => unreachable!("encoded above"),
-        RendererMessage::ProtocolHandlerRequest(_) => unreachable!("encoded above"),
-        RendererMessage::PermissionRequest(_) => unreachable!("encoded above"),
-        RendererMessage::GeolocationRequest(_) => unreachable!("encoded above"),
-        RendererMessage::MediaDeviceRequest(_) => unreachable!("encoded above"),
-        RendererMessage::MediaCaptureRequest(_) => unreachable!("encoded above"),
-        RendererMessage::SensorRequest(_) => unreachable!("encoded above"),
-        RendererMessage::ClipboardRequest(_) => unreachable!("encoded above"),
-        RendererMessage::FilePickerRequest(_) => unreachable!("encoded above"),
-        RendererMessage::BroadcastCommand(_) => unreachable!("encoded above"),
-        RendererMessage::WakeLockRequest(_) => unreachable!("encoded above"),
+        RendererMessage::WebSocketCommand(command) => {
+            return websocket::encode_command(command).map(|bytes| (0x0170, bytes));
+        }
+        RendererMessage::DatabaseCommand(command) => {
+            return database::encode_command(command).map(|bytes| (0x0180, bytes));
+        }
+        RendererMessage::SpeechRequest(request) => {
+            return speech::encode_request(request).map(|bytes| (0x0190, bytes));
+        }
+        RendererMessage::NotificationRequest(request) => {
+            return notification::encode_request(request).map(|bytes| (0x01a0, bytes));
+        }
+        RendererMessage::ProtocolHandlerRequest(request) => {
+            return protocol_handler::encode_request(request).map(|bytes| (0x01e0, bytes));
+        }
+        RendererMessage::PermissionRequest(request) => {
+            return permission::encode_request(request).map(|bytes| (0x0220, bytes));
+        }
+        RendererMessage::GeolocationRequest(request) => {
+            return geolocation::encode_request(request).map(|bytes| (0x01b0, bytes));
+        }
+        RendererMessage::MediaDeviceRequest(request) => {
+            return media_devices::encode_request(request).map(|bytes| (0x01c0, bytes));
+        }
+        RendererMessage::MediaCaptureRequest(request) => {
+            return media_capture::encode_request(request).map(|bytes| (0x0230, bytes));
+        }
+        RendererMessage::SensorRequest(request) => {
+            return sensor::encode_request(request).map(|bytes| (0x01d0, bytes));
+        }
+        RendererMessage::ClipboardRequest(request) => {
+            return clipboard::encode_request(request).map(|bytes| (0x01f0, bytes));
+        }
+        RendererMessage::CredentialRequest(request) => {
+            return credential::encode_request(request).map(|bytes| (0x0260, bytes));
+        }
+        RendererMessage::FilePickerRequest(request) => {
+            return file_picker::encode_request(request).map(|bytes| (0x0240, bytes));
+        }
+        RendererMessage::BroadcastCommand(command) => {
+            return broadcast_channel::encode_command(command).map(|bytes| (0x0200, bytes));
+        }
+        RendererMessage::WakeLockRequest(request) => {
+            return wake_lock::encode_request(request).map(|bytes| (0x0210, bytes));
+        }
         RendererMessage::Ready {
             nonce,
             context,
@@ -386,6 +367,7 @@ pub(super) fn decode_renderer(kind: u16, payload: &[u8]) -> Result<RendererMessa
         0x0230 => media_capture::decode_request(payload).map(RendererMessage::MediaCaptureRequest),
         0x01d0 => sensor::decode_request(payload).map(RendererMessage::SensorRequest),
         0x01f0 => clipboard::decode_request(payload).map(RendererMessage::ClipboardRequest),
+        0x0260 => credential::decode_request(payload).map(RendererMessage::CredentialRequest),
         0x0240 => file_picker::decode_request(payload).map(RendererMessage::FilePickerRequest),
         0x0200 => broadcast_channel::decode_command(payload).map(RendererMessage::BroadcastCommand),
         0x0210 => wake_lock::decode_request(payload).map(RendererMessage::WakeLockRequest),

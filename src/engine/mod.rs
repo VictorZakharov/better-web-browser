@@ -31,10 +31,11 @@ pub use page::{DecodedImage, Page, PageResource};
 pub(crate) use page::{decode_page_image, image_decodes_slowly};
 pub use script::network::{ScriptDatabaseAction, ScriptWebSocketAction};
 pub use script::{
-    DynamicScriptRequest, ScriptClipboardAction, ScriptFetchAction, ScriptFetchEvent,
-    ScriptFetchOptions, ScriptGeolocationAction, ScriptKind, ScriptMediaDeviceAction,
-    ScriptNotificationAction, ScriptOutcome, ScriptProtocolHandlerAction, ScriptRuntime,
-    ScriptSensorAction, ScriptSpeechAction, ScriptWorkerAction, UserInputEvent, UserInputModifiers,
-    UserInputResult, WorkerPortEvent, WorkerRuntime, WorkerRuntimeOutcome, WorkerSourceLoader,
+    DynamicScriptRequest, ScriptClipboardAction, ScriptCredentialAction, ScriptFetchAction,
+    ScriptFetchEvent, ScriptFetchOptions, ScriptGeolocationAction, ScriptKind,
+    ScriptMediaDeviceAction, ScriptNotificationAction, ScriptOutcome, ScriptProtocolHandlerAction,
+    ScriptRuntime, ScriptSensorAction, ScriptSpeechAction, ScriptWorkerAction, UserInputEvent,
+    UserInputModifiers, UserInputResult, WorkerPortEvent, WorkerRuntime, WorkerRuntimeOutcome,
+    WorkerSourceLoader,
 };
 pub(crate) use stylesheet::AdoptedStyleSheet;

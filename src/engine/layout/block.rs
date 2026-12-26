@@ -4,6 +4,7 @@ mod decoration;
 mod effects;
 pub(crate) mod filter;
 pub(super) mod floats;
+mod foreign_object;
 pub(super) mod margins;
 pub(super) mod paint_order;
 mod positioned;
@@ -397,6 +398,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 },
             );
         }
+        self.layout_foreign_objects(
+            node,
+            RectF {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: content_height,
+            },
+        );
         self.project_control(
             node,
             block_control,

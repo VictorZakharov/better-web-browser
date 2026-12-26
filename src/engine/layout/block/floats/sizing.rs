@@ -60,7 +60,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     height: None,
                 },
             );
-            let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis);
+            let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis, 0.0);
             // Replaced/control atoms already include their own insets and margins.
             (lo - margin, hi - margin)
         } else if let Some(width) = specified {
@@ -143,7 +143,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             return widths;
         }
         let mut minimum = 0.0_f32;
-        let mut preferred = 0.0_f32;
+        let mut run = FloatRun::default();
         let mut atoms = Vec::new();
         let mut space = None;
         for child in self.block_formatting_children(node) {
@@ -153,15 +153,21 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             {
                 continue;
             }
-            if is_block_level(child_style.display) {
-                let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis);
+            if child.element().is_some() && child_style.float != Float::None {
+                let (lo, hi) = self.float_intrinsic_widths(&child, percentage_basis);
                 minimum = minimum.max(lo);
-                preferred = preferred.max(hi);
-                atoms.clear();
+                run.float(child_style, hi);
+            } else if is_block_level(child_style.display) {
+                if !atoms.is_empty() {
+                    let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis, run.width());
+                    minimum = minimum.max(lo);
+                    run.line(hi);
+                    atoms.clear();
+                }
                 space = None;
                 let (lo, hi) = self.float_intrinsic_widths(&child, percentage_basis);
                 minimum = minimum.max(lo);
-                preferred = preferred.max(hi);
+                run.block(child_style, hi);
             } else {
                 self.collect_inline_root(
                     &child,
@@ -175,18 +181,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 );
             }
         }
-        let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis);
-        let widths = (minimum.max(lo), preferred.max(hi));
+        let (lo, hi) = self.float_inline_widths(&atoms, percentage_basis, run.width());
+        run.line(hi);
+        let widths = (minimum.max(lo), run.widest());
         let reads = self.end_reads();
         self.intrinsic_widths
             .insert(node.id(), percentage_basis, false, widths, reads);
         widths
     }
 
+    /// The min-content and max-content widths of inline content whose first line stands beside
+    /// floats that take `floats` of its max-content width.
     pub(in crate::engine::layout) fn float_inline_widths(
         &mut self,
         atoms: &[InlineAtom],
         basis: impl Into<Option<f32>>,
+        mut floats: f32,
     ) -> (f32, f32) {
         let basis = basis.into();
         let transformed = crate::engine::layout::inline_layout::text_transform::apply(atoms);
@@ -200,7 +210,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         for (index, atom) in atoms.iter().enumerate() {
             if matches!(atom, InlineAtom::Break) {
                 minimum = minimum.max(run - hanging);
-                preferred = preferred.max(line - hanging);
+                preferred = preferred.max(floats + line - hanging);
+                floats = 0.0;
                 run = 0.0;
                 line = 0.0;
                 hanging = 0.0;
@@ -232,7 +243,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             line += hi;
             hanging = self.hanging_space_width(atom);
         }
-        (minimum.max(run - hanging), preferred.max(line - hanging))
+        (
+            minimum.max(run - hanging),
+            preferred.max(floats + line - hanging),
+        )
     }
 }
 

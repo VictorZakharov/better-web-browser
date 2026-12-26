@@ -9,6 +9,7 @@ mod canvas_presentation;
 mod canvas_text_environment;
 pub(in crate::engine::script) mod clipboard;
 pub(super) mod compression_host;
+pub(in crate::engine::script) mod credential;
 pub(super) mod dom_queries;
 pub(in crate::engine::script) mod file_picker;
 pub(in crate::engine::script) mod font_host;

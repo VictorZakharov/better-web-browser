@@ -261,6 +261,9 @@ pub(in crate::engine::script::runtime) fn append(
         .clipboard_actions
         .append(&mut other.clipboard_actions);
     outcome
+        .credential_actions
+        .append(&mut other.credential_actions);
+    outcome
         .file_picker_actions
         .append(&mut other.file_picker_actions);
     outcome.worker_actions.append(&mut other.worker_actions);

@@ -49,6 +49,7 @@ pub(super) fn append_top_layer<M: TextMeasurer>(
             reads: Default::default(),
             replayed_roots: Default::default(),
             absolute_scope: Default::default(),
+            foreign_transform: None,
             subgrid_rows: HashMap::new(),
             viewport: LayoutViewport::new(width, height),
             output: LayoutOutput {

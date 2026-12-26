@@ -62,6 +62,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             reads: std::mem::take(&mut self.reads),
             replayed_roots: Default::default(),
             absolute_scope: self.absolute_scope,
+            foreign_transform: None,
             subgrid_rows: HashMap::new(),
         };
         probe.begin_reads();

@@ -156,6 +156,7 @@ mod tests {
             reads: Default::default(),
             replayed_roots: Default::default(),
             absolute_scope: Default::default(),
+            foreign_transform: None,
             subgrid_rows: HashMap::new(),
         };
         for basis in [200.0, 400.0, 200.001] {

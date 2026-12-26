@@ -21,6 +21,7 @@ mod hooks;
 mod module_preparation;
 mod platform_tasks;
 mod task_boundary;
+mod teardown;
 #[cfg(all(test, windows))]
 mod webgl2_bindings_tests;
 #[cfg(all(test, windows))]

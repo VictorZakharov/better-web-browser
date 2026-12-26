@@ -13,6 +13,7 @@ mod broadcast_channel;
 #[cfg(windows)]
 mod canvas_presentation_native;
 mod clipboard;
+mod credential;
 mod document_lifecycle;
 mod document_profile;
 mod dynamic_modules;
@@ -37,6 +38,7 @@ mod sensor;
 mod speech;
 mod storage_sync;
 mod storage_values;
+mod teardown;
 mod timeouts;
 
 #[test]

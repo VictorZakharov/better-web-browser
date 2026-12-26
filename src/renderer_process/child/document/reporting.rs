@@ -91,6 +91,9 @@ pub(super) fn merge_outcome(
         .clipboard_actions
         .append(&mut source.clipboard_actions);
     target
+        .credential_actions
+        .append(&mut source.credential_actions);
+    target
         .file_picker_actions
         .append(&mut source.file_picker_actions);
     for selection in source.selection_actions {

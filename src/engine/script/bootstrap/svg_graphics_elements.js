@@ -13,17 +13,23 @@
         // https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getNumberOfChars
         getNumberOfChars() { return this.textContent.length; }
     }
+    // https://svgwg.org/svg2-draft/embedded.html#InterfaceSVGForeignObjectElement
+    class SVGForeignObjectElement extends SVGGraphicsElement {}
+    for (const [name, axis] of [['x', 'x'], ['y', 'y'], ['width', 'x'], ['height', 'y']])
+        filterLength(SVGForeignObjectElement.prototype, name, '0', axis);
     class SVGTextPositioningElement extends SVGTextContentElement {}
     class SVGTextElement extends SVGTextPositioningElement {}
     class SVGTSpanElement extends SVGTextPositioningElement {}
     // Wrapper interfaces of non-root SVG elements, keyed by local name.
     const svgElementInterfaces = Object.freeze({
         ...svgFilterElementInterfaces,
+        foreignObject: SVGForeignObjectElement,
         rect: SVGRectElement,
         text: SVGTextElement,
         tspan: SVGTSpanElement
     });
     Object.assign(globalThis, {
         SVGGraphicsElement, SVGGeometryElement, SVGRectElement, SVGTextContentElement,
-        SVGTextPositioningElement, SVGTextElement, SVGTSpanElement
+        SVGTextPositioningElement, SVGTextElement, SVGTSpanElement,
+        SVGForeignObjectElement
     });

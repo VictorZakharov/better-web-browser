@@ -21,6 +21,7 @@ const HANDLERS: &[Handler] = &[
     protocol_handler::dispatch,
     popover::dispatch,
     clipboard::dispatch,
+    credential::dispatch,
     file_picker::dispatch,
     text_selection::dispatch,
     super::super::wake_lock_host::dispatch,

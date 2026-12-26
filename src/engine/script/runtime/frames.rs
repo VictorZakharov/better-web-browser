@@ -314,6 +314,9 @@ impl ScriptRuntime {
             .clipboard_actions
             .append(&mut self.host.borrow_mut().pending_clipboard_actions);
         outcome
+            .credential_actions
+            .append(&mut self.host.borrow_mut().pending_credential_actions);
+        outcome
             .file_picker_actions
             .append(&mut self.host.borrow_mut().pending_file_picker_actions);
         outcome
