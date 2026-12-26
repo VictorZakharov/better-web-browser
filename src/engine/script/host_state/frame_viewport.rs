@@ -128,6 +128,7 @@ impl HostState {
                 .map(|(url, image)| (url.clone(), image.clone())),
         );
         page.set_layout_viewport(width, height);
+        page.lays_out_unseen.set(true);
         let Some(layout) = service(&page, width, height, hit_test_requested) else {
             return;
         };
@@ -146,6 +147,7 @@ impl HostState {
         layout: &crate::engine::LayoutOutput,
     ) {
         self.layout_geometry.clone_from(&layout.node_bounds);
+        self.omitted_contents.clone_from(&layout.omitted_contents);
         self.layout_fragments = layout.fragments.clone();
         self.scroll_boxes.clone_from(&layout.scroll_boxes);
         self.resize_boxes.clone_from(&layout.resize_boxes);

@@ -59,6 +59,9 @@ pub(in crate::engine::script) fn calculate(
     root: Option<NodeRef>,
 ) -> Geometry {
     state.flush_layout_if_needed();
+    for node in [&target, &root].into_iter().flatten() {
+        state.flush_layout_for(Some(node.clone()), false);
+    }
     let explicit = root.as_ref().filter(|node| node.element().is_some());
     let mut root_scroll = true;
     let mut root_rect = RectF {

@@ -178,6 +178,7 @@ impl PresentedLayout {
                 .into_iter()
                 .map(|form| (form.node_id, form))
                 .collect(),
+            omitted_contents: Vec::new(),
             node_bounds: Default::default(),
             resize_boxes: Default::default(),
             fragments: Default::default(),

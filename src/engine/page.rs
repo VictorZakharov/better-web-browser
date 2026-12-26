@@ -21,6 +21,7 @@ mod preload;
 mod refresh;
 mod render_visibility;
 mod rendering;
+pub(in crate::engine) use rendering::confines_unseen_contents;
 mod resource_elements;
 pub(crate) use resource_elements::ResourceElement;
 mod resource_events;
@@ -127,6 +128,9 @@ pub struct Page {
         std::rc::Rc<std::cell::RefCell<crate::engine::layout::engine::reuse::LayoutReuse>>,
     pub(crate) layout_box_tree:
         std::rc::Rc<std::cell::RefCell<crate::engine::layout::engine::reuse::RetainedBoxes>>,
+    /// Whether layouts include contents that nothing shows and nothing outside depends on
+    /// (`BoxTree::omits_contents`); script geometry reads inside them ask for it.
+    pub(crate) lays_out_unseen: std::cell::Cell<bool>,
     /// Layout work not yet reported; see `layout::engine::stats`.
     pub(crate) layout_stats: std::cell::Cell<crate::engine::layout::LayoutStats>,
     /// The nodes post-layout passes visit; see `layout::engine::post_layout_index`. Shared with
@@ -216,6 +220,7 @@ impl Page {
             style_images_pending: false,
             layout_reuse: Default::default(),
             layout_box_tree: Default::default(),
+            lays_out_unseen: Default::default(),
             layout_stats: Default::default(),
             layout_index: Default::default(),
             layout_image_reads: Default::default(),

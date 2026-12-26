@@ -103,6 +103,7 @@ impl DetachedBox {
             },
         );
         if !layer.sticky_offsets.is_empty()
+            || !layer.omitted_contents.is_empty()
             || !layer.scroll_boxes.is_empty()
             || !layer.node_bounds.contains_key(&self.root.id())
             || !layer

@@ -32,6 +32,7 @@ use std::rc::{Rc, Weak};
 pub(super) struct ReuseEnvironment {
     pub(super) scrollbar: f32,
     pub(super) canvas_replaced: bool,
+    pub(super) lays_out_unseen: bool,
     pub(super) measurer_epoch: u64,
 }
 

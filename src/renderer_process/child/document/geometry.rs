@@ -161,6 +161,7 @@ impl DocumentRuntime {
             let started = std::time::Instant::now();
             let viewport = viewport.get();
             let mut page = page.borrow_mut();
+            page.lays_out_unseen.set(metrics.lays_out_unseen);
             let detached = (geometry_ready && metrics.retained.is_some())
                 .then(|| {
                     crate::engine::layout::engine::detached_box::DetachedBox::changed_by(
@@ -187,6 +188,7 @@ impl DocumentRuntime {
             // ARIA/data updates from forcing full synchronous page layouts.
             if geometry_ready
                 && !metrics.hit_test_requested
+                && !metrics.unseen_requested
                 && !metrics.scroll_changed
                 && !style_refresh.layout_changed
                 && !invalidation.impact.affects_intrinsic_size()
@@ -236,6 +238,7 @@ impl DocumentRuntime {
                         &page.dom.document,
                     ));
             }
+            metrics.omitted_contents = geometry.omitted_contents;
             metrics.resize_boxes = Some(geometry.resize_boxes);
             metrics.fragments = Some(geometry.fragments);
             metrics.scroll_boxes = Some(geometry.scroll_boxes);
@@ -367,6 +370,7 @@ impl DocumentRuntime {
     pub(super) fn publish_script_geometry(&mut self) {
         if let Some(runtime) = self.script_runtime.as_mut() {
             runtime.set_layout_geometry(&self.layout.node_bounds);
+            runtime.set_omitted_contents(&self.layout.omitted_contents);
             runtime.set_hit_test_snapshot(&self.layout);
             runtime.set_layout_fragments(&self.layout.fragments);
             runtime.set_resize_boxes(&self.layout.resize_boxes);

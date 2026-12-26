@@ -29,6 +29,11 @@ impl ScriptRuntime {
     ) {
         self.host.borrow_mut().layout_fragments = fragments.clone();
     }
+    pub(crate) fn set_omitted_contents(&mut self, boxes: &[NodeId]) {
+        let mut host = self.host.borrow_mut();
+        host.omitted_contents.clear();
+        host.omitted_contents.extend_from_slice(boxes);
+    }
     pub(crate) fn set_sticky_offsets(
         &mut self,
         offsets: &crate::engine::dom::node::NodeMap<NodeId, (f32, f32)>,
@@ -81,6 +86,8 @@ impl ScriptRuntime {
         let mut host = self.host.borrow_mut();
         host.layout_geometry.clone_from(geometry);
         host.layout_fragments = Default::default();
+        host.omitted_contents.clear();
+        host.unseen_laid_out = false;
         host.layout_geometry_version = host.document.subtree_mutation_version();
         host.pending_layout_invalidation
             .acknowledge_published_geometry();

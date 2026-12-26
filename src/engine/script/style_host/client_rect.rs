@@ -7,7 +7,7 @@ pub(super) fn client_rect_host_call(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsValue {
-    state.flush_layout_if_needed();
+    state.flush_layout_for(state.node(argument_id(args, 1)), false);
     let Some(node) = state
         .node(argument_id(args, 1))
         .filter(|n| state.is_connected(n))

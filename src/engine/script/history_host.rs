@@ -108,7 +108,7 @@ fn fragment_navigation(args: &[JsValue], state: &mut HostState) -> JsResult<JsVa
             .with_message("fragment navigation limit reached")
             .into());
     }
-    state.flush_layout_if_needed();
+    state.flush_whole_layout();
     let y = scroll_to_fragment(
         &state.document,
         &resolved,

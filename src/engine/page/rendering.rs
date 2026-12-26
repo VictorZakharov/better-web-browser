@@ -6,7 +6,7 @@ use crate::engine::invalidation::RenderInvalidation;
 /// A box of definite size, out of flow and containing its layout, whose clip leaves no area. Its
 /// contents cannot move, resize or paint anything: the common way to keep text for assistive
 /// technology only. https://drafts.csswg.org/css-contain-2/#containment-layout
-fn confines_unseen_contents(style: &ComputedStyle) -> bool {
+pub(in crate::engine) fn confines_unseen_contents(style: &ComputedStyle) -> bool {
     matches!(style.position, Position::Absolute | Position::Fixed)
         && style.contain_layout_or_paint
         && style.overflow_hidden

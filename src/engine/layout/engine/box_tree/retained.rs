@@ -31,6 +31,10 @@ pub(crate) struct RetainedBoxes {
     pub(super) parents: crate::engine::dom::node::NodeMap<NodeId, NodeRef>,
     /// The box whose children list holds each node, which alone may remove it.
     owners: crate::engine::dom::node::NodeMap<NodeId, NodeId>,
+    /// Boxes that confine contents nothing shows.
+    pub(super) unseen: crate::engine::dom::node::NodeSet<NodeId>,
+    /// Whether those boxes were built without their contents.
+    pub(super) omitting: bool,
     /// What each node's children were built from; see the module comment.
     inputs: crate::engine::dom::node::NodeMap<NodeId, (u64, u64)>,
 }
@@ -58,11 +62,26 @@ impl RetainedBoxes {
         self.owners.insert(node.id(), parent.id());
     }
 
+    /// Leaves the contents of `unseen` boxes out of the next update, or puts them back.
+    pub(super) fn set_omitting(&mut self, omitting: bool) {
+        if self.omitting == omitting {
+            return;
+        }
+        self.omitting = omitting;
+        for id in std::mem::take(&mut self.unseen) {
+            let confining = self.nodes.get(&id).cloned();
+            for node in std::iter::successors(confining, Node::composed_parent) {
+                self.inputs.remove(&node.id());
+            }
+        }
+    }
+
     /// Forgets `node` and the boxes it owns.
     fn remove(&mut self, node: NodeId) {
         let mut pending = vec![node];
         while let Some(node) = pending.pop() {
             self.nodes.remove(&node);
+            self.unseen.remove(&node);
             self.parents.remove(&node);
             self.owners.remove(&node);
             self.inputs.remove(&node);
@@ -118,6 +137,18 @@ impl BoxTree<'_> {
         Some((node.subtree_mutation_version(), styles))
     }
 
+    /// Whether `node` confines contents that show nothing, so a layout without them places and
+    /// paints everything else the same. Their geometry is laid out when script asks for it, as
+    /// for skipped contents: https://drafts.csswg.org/css-contain-2/#content-visibility
+    ///
+    /// A nested document takes its viewport from its frame's box, so frames are never left out.
+    fn confines_unseen(&self, node: &NodeRef) -> bool {
+        node.element().is_some()
+            && crate::engine::page::confines_unseen_contents(self.get(node))
+            && !Node::shadow_including_descendants(node)
+                .any(|inner| inner.represents_content_navigable())
+    }
+
     fn rebuild_children(&mut self, node: &NodeRef) {
         let id = node.id();
         self.rebuilt += 1;
@@ -155,7 +186,18 @@ impl BoxTree<'_> {
                 .insert((owner, wrapper.first), (wrapper.style.display, child));
         }
         self.placed.clear();
-        let children = self.children(node);
+        let unseen = self.confines_unseen(node);
+        if unseen {
+            self.boxes.unseen.insert(id);
+        } else {
+            self.boxes.unseen.remove(&id);
+        }
+        let omitted = unseen && self.boxes.omitting;
+        let children = if omitted {
+            Vec::new()
+        } else {
+            self.children(node)
+        };
         let had_children = !children.is_empty();
         let normalized = self.normalize(node, children);
         for child in &normalized {
@@ -166,7 +208,7 @@ impl BoxTree<'_> {
                 self.boxes.parents.remove(&child.id());
             }
         }
-        if had_children || !normalized.is_empty() {
+        if omitted || had_children || !normalized.is_empty() {
             // Empty leaves keep their allocation-free fallback; pruned nonempty lists must retain
             // an explicit empty entry.
             self.boxes.children.insert(id, normalized);

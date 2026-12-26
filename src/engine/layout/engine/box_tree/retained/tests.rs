@@ -154,7 +154,7 @@ fn a_retained_tree_matches_a_fresh_build_after_each_mutation() {
             page.refresh_resources_for_viewport(WIDTH, HEIGHT);
             let styles = page.cached_style_for_viewport(WIDTH, HEIGHT).unwrap();
             let root = root(&page);
-            let retained = BoxTree::retained(&root, styles, &page.layout_box_tree, true);
+            let retained = BoxTree::retained(&root, styles, &page.layout_box_tree, true, true);
             let fresh = BoxTree::new(&root, styles);
             let (retained_shape, fresh_shape) = (shape(&retained, &root), shape(&fresh, &root));
             if retained_shape != fresh_shape {
@@ -183,7 +183,7 @@ fn a_change_rebuilds_only_its_ancestors_and_keeps_other_anonymous_boxes() {
     let list = by_id(&page, "n11");
     let table = {
         let styles = page.cached_style_for_viewport(WIDTH, HEIGHT).unwrap();
-        let tree = BoxTree::retained(&root(&page), styles, &page.layout_box_tree, true);
+        let tree = BoxTree::retained(&root(&page), styles, &page.layout_box_tree, true, true);
         assert!(tree.rebuilt > 20, "a first update builds every box");
         let table = tree.children(&list)[0].id();
         tree.retain();
@@ -192,7 +192,7 @@ fn a_change_rebuilds_only_its_ancestors_and_keeps_other_anonymous_boxes() {
     by_id(&page, "n6").set_attr("class", "hidden");
     page.refresh_resources_for_viewport(WIDTH, HEIGHT);
     let styles = page.cached_style_for_viewport(WIDTH, HEIGHT).unwrap();
-    let tree = BoxTree::retained(&root(&page), styles, &page.layout_box_tree, true);
+    let tree = BoxTree::retained(&root(&page), styles, &page.layout_box_tree, true, true);
     // html, body, main, the section and the paragraph that held the hidden element.
     assert_eq!(tree.rebuilt, 5);
     assert_eq!(tree.children(&list)[0].id(), table);

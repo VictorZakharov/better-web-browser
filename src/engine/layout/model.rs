@@ -186,6 +186,8 @@ pub struct LayoutOutput {
     pub background: Color,
     pub forms: HashMap<NodeId, FormSpec>,
     /// Renderer-local element border boxes used only by opt-in page diagnostics.
+    /// Boxes laid out without their contents, which nothing shows. See `BoxTree`.
+    pub(crate) omitted_contents: Vec<NodeId>,
     pub node_bounds: crate::engine::dom::node::NodeMap<NodeId, RectF>,
     /// Untransformed used boxes, retained in the renderer for ResizeObserver (never sent over IPC).
     pub resize_boxes: crate::engine::dom::node::NodeMap<NodeId, ResizeBox>,

@@ -232,7 +232,7 @@ pub(super) fn dispatch(
             &argument_string(args, 2)?,
         )),
         "layoutRect" | "layoutBoxRect" => {
-            state.flush_layout_if_needed();
+            state.flush_layout_for(state.node(argument_id(args, 1)), false);
             let rect = state.node(argument_id(args, 1)).and_then(|node| {
                 let mut rect = if operation == "layoutBoxRect" {
                     state
