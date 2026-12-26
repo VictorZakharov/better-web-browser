@@ -4,14 +4,18 @@
 use super::Budget;
 #[path = "webm_checksum.rs"]
 mod checksum;
+#[path = "webm_policy.rs"]
+mod policy;
 #[path = "webm_timing.rs"]
 mod timing;
+use policy::{Policy, Scope};
 
 const HEADER: u32 = 0x1a45_dfa3;
 const SEGMENT: u32 = 0x1853_8067;
 const CLUSTER: u32 = 0x1f43_b675;
 const TRACKS: u32 = 0x1654_ae6b;
 const TRACK: u32 = 0xae;
+const CRC32: u32 = 0xbf;
 const MAX_LEAF: usize = 256 * 1024;
 
 pub(super) fn validate(bytes: &[u8], budget: &mut Budget<'_>) -> Result<(), String> {
@@ -43,15 +47,12 @@ pub(crate) fn validate_profile(
     Ok(())
 }
 
-#[derive(Default)]
-struct Policy {
-    opus: bool,
-    headers: usize,
-    webm: bool,
-    segments: usize,
-    tracks: usize,
-    blocks: usize,
-    timing: timing::Timing,
+struct Element<'a> {
+    id: u32,
+    payload: &'a [u8],
+    unknown_size: bool,
+    /// Offset of the next element.
+    end: usize,
 }
 
 fn walk(
@@ -64,147 +65,59 @@ fn walk(
     if depth > 12 {
         return Err("WebM metadata nesting exceeds admission limit".into());
     }
-    let mut audio_type = false;
+    let mut scope = Scope::new(parent);
     let original_len = bytes.len();
-    let mut codec = false;
-    let mut private = false;
-    let mut timestamp = false;
     while !bytes.is_empty() {
-        budget.step()?;
-        let (id, id_bytes) = vint(bytes, true)?;
-        let id = u32::try_from(id).map_err(|_| "WebM element ID is too wide")?;
-        let (size, size_bytes) = vint(&bytes[id_bytes..], false)?;
-        let header_bytes = id_bytes + size_bytes;
-        let unknown = size == (1_u64 << (7 * size_bytes)) - 1;
-        if unknown && id != SEGMENT && id != CLUSTER {
-            return Err("WebM unknown size is permitted only for Segment and Cluster".into());
-        }
-        let payload_bytes = if unknown && id == CLUSTER {
-            unknown_cluster_length(&bytes[header_bytes..], budget)?
-        } else if unknown {
-            bytes.len() - header_bytes
+        let element = read_element(bytes, budget)?;
+        policy
+            .timing
+            .metadata(element.id, parent, element.payload)?;
+        let rest = &bytes[element.end..];
+        if element.id == CRC32 {
+            let first = parent != 0 && bytes.len() == original_len;
+            checksum::validate(first, element.payload, rest, budget)?;
         } else {
-            usize::try_from(size).map_err(|_| "WebM element length exceeds address space")?
-        };
-        let end = header_bytes
-            .checked_add(payload_bytes)
-            .filter(|end| *end <= bytes.len())
-            .ok_or("WebM element payload is truncated")?;
-        let payload = &bytes[header_bytes..end];
-        if !master(id) && id != 0xec && payload.len() > MAX_LEAF {
-            return Err("WebM metadata or packet exceeds admission allocation limit".into());
+            policy.admit(&element, &mut scope)?;
         }
-        policy.timing.metadata(id, parent, payload)?;
-        match id {
-            0xbf => checksum::validate(
-                parent != 0 && bytes.len() == original_len,
-                payload,
-                &bytes[end..],
-                budget,
-            )?,
-            HEADER => {
-                if parent != 0 || policy.headers != 0 || policy.segments != 0 || unknown {
-                    return Err("WebM EBML header is misplaced or repeated".into());
-                }
-                policy.headers += 1;
-            }
-            SEGMENT => {
-                if parent != 0 || policy.headers != 1 || policy.segments != 0 {
-                    return Err("WebM Segment is misplaced or repeated".into());
-                }
-                policy.segments += 1;
-            }
-            CLUSTER if parent != SEGMENT => return Err("WebM Cluster is outside Segment".into()),
-            0xe7 if parent == CLUSTER => {
-                if timestamp {
-                    return Err("WebM Cluster repeats its Timestamp".into());
-                }
-                uint(payload)?;
-                timestamp = true;
-            }
-            0xa0 if parent != CLUSTER || !timestamp => {
-                return Err("WebM BlockGroup is outside a timestamped Cluster".into());
-            }
-            0x4282 if parent == HEADER => {
-                if policy.webm || payload != b"webm" {
-                    return Err("EBML DocType is not WebM".into());
-                }
-                policy.webm = true;
-            }
-            0x42f7 if parent == HEADER => require_uint(payload, 1, "EBML read version")?,
-            0x42f2 if parent == HEADER => require_uint(payload, 4, "EBML maximum ID width")?,
-            0x42f3 if parent == HEADER && !(1..=8).contains(&uint(payload)?) => {
-                return Err("EBML maximum size width is unsupported".into());
-            }
-            0x4285 if parent == HEADER && !(1..=2).contains(&uint(payload)?) => {
-                return Err("WebM read version is unsupported".into());
-            }
-            TRACK => {
-                if parent != TRACKS || policy.tracks != 0 {
-                    return Err("WebM requires one audio track".into());
-                }
-                policy.tracks += 1;
-            }
-            0x83 if parent == TRACK => {
-                if audio_type || uint(payload)? != 2 {
-                    return Err("WebM video or non-audio track is unsupported".into());
-                }
-                audio_type = true;
-            }
-            0x86 if parent == TRACK => {
-                let expected: &[u8] = if policy.opus { b"A_OPUS" } else { b"A_VORBIS" };
-                if codec || payload != expected {
-                    return Err("WebM audio codec does not match the admitted profile".into());
-                }
-                codec = true;
-            }
-            0x63a2 if parent == TRACK => {
-                if private {
-                    return Err("WebM repeats CodecPrivate".into());
-                }
-                if policy.opus {
-                    crate::webm_opus::header::read(payload)?;
-                } else {
-                    crate::ogg_vorbis_headers::preflight_xiph_laced(payload, 8)?;
-                }
-                private = true;
-            }
-            0xe0 | 0x6d80 | 0xe2 => {
-                return Err(
-                    "WebM video and encoded/encrypted/composite tracks are unsupported".into(),
-                );
-            }
-            0xa3 | 0xa1 => {
-                if (id == 0xa3 && (parent != CLUSTER || !timestamp))
-                    || (id == 0xa1 && parent != 0xa0)
-                {
-                    return Err(
-                        "WebM block is outside its timestamped Cluster or BlockGroup".into(),
-                    );
-                }
-                if payload.is_empty() {
-                    return Err("WebM block is empty".into());
-                }
-                policy.timing.block(payload)?;
-                policy.blocks += 1;
-            }
-            _ if parent == 0 && id != HEADER && id != SEGMENT && id != 0xec => {
-                return Err("WebM has trailing or unsupported top-level elements".into());
-            }
-            _ => {}
+        if master(element.id) {
+            walk(element.payload, element.id, depth + 1, budget, policy)?;
         }
-        if master(id) {
-            walk(payload, id, depth + 1, budget, policy)?;
-        }
-        bytes = &bytes[end..];
+        bytes = rest;
     }
-    if parent == TRACK && (!audio_type || !codec || !private) {
-        return Err("WebM audio track headers are incomplete".into());
+    scope.finish()
+}
+
+fn read_element<'a>(bytes: &'a [u8], budget: &mut Budget<'_>) -> Result<Element<'a>, String> {
+    budget.step()?;
+    let (id, id_bytes) = vint(bytes, true)?;
+    let id = u32::try_from(id).map_err(|_| "WebM element ID is too wide")?;
+    let (size, size_bytes) = vint(&bytes[id_bytes..], false)?;
+    let header_bytes = id_bytes + size_bytes;
+    let unknown = size == (1_u64 << (7 * size_bytes)) - 1;
+    if unknown && id != SEGMENT && id != CLUSTER {
+        return Err("WebM unknown size is permitted only for Segment and Cluster".into());
     }
-    if parent == CLUSTER && !timestamp {
-        return Err("WebM Cluster has no Timestamp".into());
+    let payload_bytes = if unknown && id == CLUSTER {
+        unknown_cluster_length(&bytes[header_bytes..], budget)?
+    } else if unknown {
+        bytes.len() - header_bytes
+    } else {
+        usize::try_from(size).map_err(|_| "WebM element length exceeds address space")?
+    };
+    let end = header_bytes
+        .checked_add(payload_bytes)
+        .filter(|end| *end <= bytes.len())
+        .ok_or("WebM element payload is truncated")?;
+    let payload = &bytes[header_bytes..end];
+    if !master(id) && id != 0xec && payload.len() > MAX_LEAF {
+        return Err("WebM metadata or packet exceeds admission allocation limit".into());
     }
-    Ok(())
+    Ok(Element {
+        id,
+        payload,
+        unknown_size: unknown,
+        end,
+    })
 }
 
 pub(crate) fn unknown_cluster_length(
