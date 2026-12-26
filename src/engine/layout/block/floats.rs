@@ -2,7 +2,9 @@
 //! https://www.w3.org/TR/CSS22/visuren.html#floats
 use super::super::*;
 use crate::engine::css::Clear;
+mod runs;
 mod sizing;
+pub(in crate::engine::layout) use runs::FloatRun;
 #[cfg(test)]
 mod tests;
 
@@ -78,7 +80,8 @@ impl FloatContext {
     ) -> (f32, f32, f32) {
         loop {
             let (left, available) = self.band(x, y, width, height);
-            if needed <= available || (left == x && available >= width) {
+            // Widths that add up exactly must not wrap on the rounding of their sum.
+            if needed <= available + 1.0 / 64.0 || (left == x && available >= width) {
                 return (left, y, available);
             }
             let Some(next) = self.next_bottom(y) else {

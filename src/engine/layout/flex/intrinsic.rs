@@ -36,6 +36,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     self.float_inline_widths(
                         &std::mem::take(&mut anonymous_atoms),
                         percentage_basis,
+                        0.0,
                     )
                     .0,
                 );
@@ -51,7 +52,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         if !anonymous_atoms.is_empty() {
             contributions.push(
-                self.float_inline_widths(&anonymous_atoms, percentage_basis)
+                self.float_inline_widths(&anonymous_atoms, percentage_basis, 0.0)
                     .0,
             );
         }
@@ -84,7 +85,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         self.begin_reads();
         let available_width = percentage_basis.unwrap_or(0.0);
-        let mut widest = 0.0_f32;
+        let mut run = block::floats::FloatRun::default();
         let mut inline_atoms = Vec::new();
         let mut pending_space = None;
         let children = self
@@ -92,27 +93,23 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             .unwrap_or_else(|| self.box_children(node));
         for child in children {
             let child_style = self.styles.get(&child).clone();
-            if child.element().is_some()
-                && is_block_level(child_style.display)
-                && !matches!(child_style.position, Position::Absolute | Position::Fixed)
-            {
+            let in_flow = !matches!(child_style.position, Position::Absolute | Position::Fixed);
+            if in_flow && child.element().is_some() && child_style.float != Float::None {
+                let width =
+                    self.flex_item_max_content_contribution(&child, &child_style, percentage_basis);
+                run.float(&child_style, width);
+            } else if in_flow && child.element().is_some() && is_block_level(child_style.display) {
                 if !inline_atoms.is_empty() {
-                    widest = widest.max(
-                        self.float_inline_widths(
-                            &std::mem::take(&mut inline_atoms),
-                            percentage_basis,
-                        )
-                        .1,
-                    );
+                    let atoms = std::mem::take(&mut inline_atoms);
+                    let line = self.float_inline_widths(&atoms, percentage_basis, run.width());
+                    run.line(line.1);
                     pending_space = None;
                 }
                 // This is an intrinsic contribution, not flex main-size resolution.
                 // A descendant's zero flex basis must not erase its content width.
-                widest = widest.max(self.flex_item_max_content_contribution(
-                    &child,
-                    &child_style,
-                    percentage_basis,
-                ));
+                let width =
+                    self.flex_item_max_content_contribution(&child, &child_style, percentage_basis);
+                run.block(&child_style, width);
             } else {
                 self.collect_inline_root(
                     &child,
@@ -129,8 +126,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if !inline_atoms.is_empty() {
             // Atomic inlines contribute their own max-content width, not their shrink-to-fit
             // width at the zero measurement width used while this ancestor is indefinite.
-            widest = widest.max(self.float_inline_widths(&inline_atoms, percentage_basis).1);
+            let line = self.float_inline_widths(&inline_atoms, percentage_basis, run.width());
+            run.line(line.1);
         }
+        let widest = run.widest();
         let reads = self.end_reads();
         self.intrinsic_widths
             .insert_max_content(node.id(), percentage_basis, widest, reads);
