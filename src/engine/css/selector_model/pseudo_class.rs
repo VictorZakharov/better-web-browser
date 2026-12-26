@@ -151,7 +151,6 @@ impl PseudoClasses {
         self.0 & other.0 != 0
     }
 
-
     pub(in crate::engine::css) fn iter(self) -> impl Iterator<Item = PseudoClass> {
         let mut bits = self.0;
         std::iter::from_fn(move || {
