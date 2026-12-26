@@ -11,7 +11,9 @@
 // element roots included (`has_anchors`).
 // https://drafts.csswg.org/selectors-4/#structural-pseudos
 use super::subject_keys::SubjectKey;
-use crate::engine::css::selector_model::{Combinator, CompoundSelector, Selector};
+use crate::engine::css::selector_model::{
+    Combinator, CompoundSelector, PseudoClass, PseudoClasses, Selector,
+};
 use crate::engine::dom::NodeRef;
 
 #[cfg(test)]
@@ -87,8 +89,11 @@ impl PreviousSubtrees {
 }
 
 fn loses_position(compound: &CompoundSelector) -> bool {
-    compound.requires_last_child
-        || compound.requires_only_child
-        || compound.requires_last_of_type
-        || compound.requires_only_of_type
+    const LAST: PseudoClasses = PseudoClasses::of(&[
+        PseudoClass::LastChild,
+        PseudoClass::OnlyChild,
+        PseudoClass::LastOfType,
+        PseudoClass::OnlyOfType,
+    ]);
+    compound.requires_any(LAST)
 }

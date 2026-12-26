@@ -183,137 +183,144 @@ fn parse_compound_selector_with_depth(
     parent_specificity: Option<Specificity>,
     inside_has: bool,
 ) -> Option<(CompoundSelector, Specificity)> {
-    let mut compound = CompoundSelector::default();
-    let mut specificity = Specificity::default();
-    let bytes = input.as_bytes();
-    let mut cursor = 0;
-    if bytes.first().is_some_and(|byte| *byte == b'*') {
-        cursor = 1;
-    } else if let Some((tag, end)) = ident::parse_identifier(input, cursor) {
-        compound.tag = Some(tag.to_ascii_lowercase());
-        specificity.tags += 1;
-        cursor = end;
+    let mut parser = CompoundParser {
+        input,
+        cursor: 0,
+        depth,
+        parent,
+        parent_specificity,
+        inside_has,
+        compound: CompoundSelector::default(),
+        specificity: Specificity::default(),
+    };
+    parser.parse_type();
+    while parser.cursor < input.len() {
+        parser.parse_simple()?;
+    }
+    Some((parser.compound, parser.specificity))
+}
+
+struct CompoundParser<'a> {
+    input: &'a str,
+    cursor: usize,
+    depth: usize,
+    parent: Option<&'a [Selector]>,
+    parent_specificity: Option<Specificity>,
+    inside_has: bool,
+    compound: CompoundSelector,
+    specificity: Specificity,
+}
+
+impl CompoundParser<'_> {
+    fn byte(&self, offset: usize) -> Option<u8> {
+        self.input.as_bytes().get(self.cursor + offset).copied()
     }
 
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'&' => {
-                if let Some(parent) = parent {
-                    if parent.is_empty() {
-                        compound.never_matches = true;
-                    } else {
-                        let parent_specificity = parent_specificity.unwrap_or_else(|| {
-                            parent
-                                .iter()
-                                .map(|selector| selector.specificity)
-                                .max()
-                                .unwrap_or_default()
-                        });
-                        specificity.ids = specificity.ids.saturating_add(parent_specificity.ids);
-                        specificity.classes = specificity
-                            .classes
-                            .saturating_add(parent_specificity.classes);
-                        specificity.tags = specificity.tags.saturating_add(parent_specificity.tags);
-                        compound.functional.push(FunctionalSelector {
-                            kind: FunctionalSelectorKind::Is,
-                            selectors: parent.to_vec(),
-                        });
-                    }
-                } else {
-                    // CSS Nesting: a top-level `&` is :scope with zero specificity.
-                    compound.requires_scope = true;
-                }
-                cursor += 1;
-            }
+    fn parse_type(&mut self) {
+        if self.byte(0) == Some(b'*') {
+            self.cursor = 1;
+        } else if let Some((tag, end)) = ident::parse_identifier(self.input, 0) {
+            self.compound.tag = Some(tag.to_ascii_lowercase());
+            self.specificity.tags += 1;
+            self.cursor = end;
+        }
+    }
+
+    fn parse_simple(&mut self) -> Option<()> {
+        match self.byte(0)? {
+            b'&' => self.parse_nesting(),
             b'#' => {
-                let (id, end) = ident::parse_identifier(input, cursor + 1)?;
-                compound.id = Some(id);
-                specificity.ids += 1;
-                cursor = end;
+                let id = self.identifier()?;
+                self.compound.id = Some(id);
+                self.specificity.ids += 1;
             }
             b'.' => {
-                let (class, end) = ident::parse_identifier(input, cursor + 1)?;
-                compound.classes.push(class);
-                specificity.classes += 1;
-                cursor = end;
+                let class = self.identifier()?;
+                self.compound.classes.push(class);
+                self.specificity.classes += 1;
             }
-            b':' if bytes.get(cursor + 1) == Some(&b':') => return None,
+            b':' if self.byte(1) == Some(b':') => return None,
             b':' => {
-                let (name, name_end) = ident::parse_identifier(input, cursor + 1)?;
-                let name = name.to_ascii_lowercase();
-                cursor = name_end;
-                if cursor < bytes.len() && bytes[cursor] == b'(' {
-                    let end = find_matching_parenthesis(input, cursor)?;
-                    let argument = input[cursor + 1..end].trim();
-                    functionals::parse_functional_pseudo(
-                        &name,
-                        argument,
-                        depth,
-                        parent,
-                        parent_specificity,
-                        inside_has,
-                        &mut compound,
-                        &mut specificity,
-                    )?;
-                    cursor = end + 1;
+                let name = self.identifier()?.to_ascii_lowercase();
+                if self.byte(0) == Some(b'(') {
+                    self.parse_function(&name)?;
                 } else {
-                    specificity.classes += 1;
-                    match name.as_str() {
-                        "any-link" => compound.requires_link = true,
-                        "link" => {
-                            compound.requires_link = true;
-                            compound.requires_unvisited = true;
-                        }
-                        "visited" => {
-                            compound.requires_link = true;
-                            compound.requires_visited = true;
-                        }
-                        "first-child" => compound.requires_first_child = true,
-                        "first-of-type" => compound.requires_first_of_type = true,
-                        "last-child" => compound.requires_last_child = true,
-                        "last-of-type" => compound.requires_last_of_type = true,
-                        "only-child" => compound.requires_only_child = true,
-                        "only-of-type" => compound.requires_only_of_type = true,
-                        "empty" => compound.requires_empty = true,
-                        "has-slotted" => compound.requires_has_slotted = true,
-                        "root" => compound.requires_root = true,
-                        "scope" => compound.requires_scope = true,
-                        "enabled" => compound.requires_enabled = true,
-                        "disabled" => compound.requires_disabled = true,
-                        "read-write" => compound.requires_read_write = true,
-                        "read-only" => compound.requires_read_only = true,
-                        "fullscreen" => compound.requires_fullscreen = true,
-                        "popover-open" => compound.requires_popover_open = true,
-                        "hover" => compound.requires_hover = true,
-                        "focus" => compound.requires_focus = true,
-                        "focus-within" => compound.requires_focus_within = true,
-                        "checked" => compound.requires_checked = true,
-                        "indeterminate" => compound.requires_indeterminate = true,
-                        "valid" => compound.requires_valid = true,
-                        "placeholder-shown" => compound.requires_placeholder_shown = true,
-                        "invalid" => compound.requires_invalid = true,
-                        "required" => compound.requires_required = true,
-                        "optional" => compound.requires_optional = true,
-                        "in-range" => compound.requires_in_range = true,
-                        "out-of-range" => compound.requires_out_of_range = true,
-                        "active" | "focus-visible" => compound.never_matches = true,
-                        // An unknown pseudo-class invalidates an unforgiving selector list.
-                        // Known but unimplemented pseudos above stay syntactically valid.
-                        _ => return None,
-                    }
+                    self.parse_pseudo_class(&name)?;
                 }
             }
             b'[' => {
-                let end = tokens::find_attribute_end(input, cursor)?;
-                let attribute = parse_attribute_selector(&input[cursor + 1..end])?;
-                compound.attributes.push(attribute);
-                specificity.classes += 1;
-                cursor = end + 1;
+                let end = tokens::find_attribute_end(self.input, self.cursor)?;
+                let attribute = parse_attribute_selector(&self.input[self.cursor + 1..end])?;
+                self.compound.attributes.push(attribute);
+                self.specificity.classes += 1;
+                self.cursor = end + 1;
             }
             _ => return None,
         }
+        Some(())
     }
-    Some((compound, specificity))
+
+    /// The name after a one-byte prefix.
+    fn identifier(&mut self) -> Option<String> {
+        let (name, end) = ident::parse_identifier(self.input, self.cursor + 1)?;
+        self.cursor = end;
+        Some(name)
+    }
+
+    fn parse_nesting(&mut self) {
+        self.cursor += 1;
+        let Some(parent) = self.parent else {
+            // CSS Nesting: a top-level `&` is :scope with zero specificity.
+            let scope = PseudoClasses::of(&[PseudoClass::Scope]);
+            self.compound.pseudo_classes.insert(scope);
+            return;
+        };
+        if parent.is_empty() {
+            self.compound.never_matches = true;
+            return;
+        }
+        let added = self.parent_specificity.unwrap_or_else(|| {
+            let specificities = parent.iter().map(|selector| selector.specificity);
+            specificities.max().unwrap_or_default()
+        });
+        let total = &mut self.specificity;
+        total.ids = total.ids.saturating_add(added.ids);
+        total.classes = total.classes.saturating_add(added.classes);
+        total.tags = total.tags.saturating_add(added.tags);
+        self.compound.functional.push(FunctionalSelector {
+            kind: FunctionalSelectorKind::Is,
+            selectors: parent.to_vec(),
+        });
+    }
+
+    fn parse_function(&mut self, name: &str) -> Option<()> {
+        let end = find_matching_parenthesis(self.input, self.cursor)?;
+        functionals::parse_functional_pseudo(
+            name,
+            self.input[self.cursor + 1..end].trim(),
+            self.depth,
+            self.parent,
+            self.parent_specificity,
+            self.inside_has,
+            &mut self.compound,
+            &mut self.specificity,
+        )?;
+        self.cursor = end + 1;
+        Some(())
+    }
+
+    fn parse_pseudo_class(&mut self, name: &str) -> Option<()> {
+        self.specificity.classes += 1;
+        if matches!(name, "active" | "focus-visible") {
+            self.compound.never_matches = true;
+        } else {
+            // An unknown pseudo-class invalidates an unforgiving selector list.
+            // Known but unimplemented pseudos above stay syntactically valid.
+            let classes = PseudoClasses::named(name)?;
+            self.compound.pseudo_classes.insert(classes);
+        }
+        Some(())
+    }
 }
 
 pub(super) fn selector_is_supported(selector: &Selector) -> bool {

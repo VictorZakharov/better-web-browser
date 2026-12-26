@@ -20,7 +20,7 @@ fn keys(target: &CompoundSelector) -> Vec<Key<'_>> {
             .iter()
             .map(|value| Key::Attribute(&value.name)),
     );
-    if target.requires_link {
+    if target.requires(PseudoClass::AnyLink) {
         keys.push(Key::Tag("a"));
     }
     // Alternatives and negations cannot supply a necessary positive key.

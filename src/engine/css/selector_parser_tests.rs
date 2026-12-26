@@ -99,11 +99,11 @@ fn nth_child_rejects_invalid_syntax_and_of_type_filters() {
 #[test]
 fn top_level_nesting_selector_is_zero_specificity_scope() {
     let selector = parse_selector("&").unwrap();
-    assert!(selector.compounds[0].requires_scope);
+    assert!(selector.compounds[0].requires(PseudoClass::Scope));
     assert_eq!(selector.specificity, Specificity::default());
 
     let selector = parse_selector("&.active").unwrap();
-    assert!(selector.compounds[0].requires_scope);
+    assert!(selector.compounds[0].requires(PseudoClass::Scope));
     assert_eq!(selector.specificity.classes, 1);
 }
 

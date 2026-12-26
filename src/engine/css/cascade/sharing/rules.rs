@@ -120,90 +120,21 @@ fn reads_only(compound: &CompoundSelector, mut state: Option<&mut StateFacts>) -
         nth,
         languages: _,
         directions,
-        requires_link,
-        requires_unvisited,
-        requires_visited,
-        requires_first_child,
-        requires_first_of_type,
-        requires_last_child,
-        requires_last_of_type,
-        requires_only_child,
-        requires_only_of_type,
-        requires_empty,
-        requires_has_slotted,
-        requires_root: _,
-        requires_scope,
-        requires_enabled,
-        requires_disabled,
-        requires_read_write,
-        requires_read_only,
-        requires_fullscreen,
-        requires_popover_open,
-        requires_hover,
-        requires_focus,
-        requires_focus_within,
-        requires_checked,
-        requires_indeterminate,
-        requires_valid,
-        requires_placeholder_shown,
-        requires_invalid,
-        requires_required,
-        requires_optional,
-        requires_in_range,
-        requires_out_of_range,
+        pseudo_classes,
     } = compound;
-    // Outside the visited-link pass, which styles one link without sharing, every link matches
-    // as unvisited, so link pseudo-classes read only the compared tag and `href` presence.
-    let _ = (requires_link, requires_unvisited, requires_visited);
-    let stateful = [
-        (requires_first_child, StateFacts::FIRST_CHILD),
-        (requires_last_child, StateFacts::LAST_CHILD),
-        (
-            requires_only_child,
-            StateFacts::FIRST_CHILD | StateFacts::LAST_CHILD,
-        ),
-        (requires_first_of_type, StateFacts::FIRST_OF_TYPE),
-        (requires_last_of_type, StateFacts::LAST_OF_TYPE),
-        (
-            requires_only_of_type,
-            StateFacts::FIRST_OF_TYPE | StateFacts::LAST_OF_TYPE,
-        ),
-        (requires_hover, StateFacts::HOVER),
-        (requires_focus, StateFacts::FOCUS),
-    ];
-    for (flag, facts) in stateful {
-        if *flag {
-            match state.as_deref_mut() {
+    for class in pseudo_classes.iter() {
+        match class_input(class) {
+            ClassInput::Compared => {}
+            ClassInput::State(facts) => match state.as_deref_mut() {
                 Some(state) => state.insert(facts),
                 None => return false,
-            }
+            },
+            ClassInput::Other => return false,
         }
     }
-    let flags = [
-        requires_empty,
-        requires_has_slotted,
-        requires_scope,
-        requires_enabled,
-        requires_disabled,
-        requires_read_write,
-        requires_read_only,
-        requires_fullscreen,
-        requires_popover_open,
-        requires_focus_within,
-        requires_checked,
-        requires_indeterminate,
-        requires_valid,
-        requires_placeholder_shown,
-        requires_invalid,
-        requires_required,
-        requires_optional,
-        requires_in_range,
-        requires_out_of_range,
-    ];
     // Paired elements and ancestors have equal names, attribute lists and values except
     // for selector-only attributes, so presence tests and tests of compared values agree.
-    // `:lang()` reads compared `lang` values up the paired ancestor chains, and `:root`
-    // matches neither paired element (the root element never shares).
+    // `:lang()` reads compared `lang` values up the paired ancestor chains.
     attributes.iter().all(|attribute| {
         matches!(attribute.operator, AttributeOperator::Exists)
             || !super::inputs::selector_only_attribute(&attribute.name.to_ascii_lowercase())
@@ -220,5 +151,34 @@ fn reads_only(compound: &CompoundSelector, mut state: Option<&mut StateFacts>) -
     }) && has.is_empty()
         && nth.is_empty()
         && directions.is_empty()
-        && flags.iter().all(|flag| !**flag)
+}
+
+/// What a pseudo-class reads about an element.
+enum ClassInput {
+    /// Only inputs the cache compares.
+    Compared,
+    State(StateFacts),
+    Other,
+}
+
+// Flat match: one arm per pseudo-class, exhaustive for the same reason as `reads_only`.
+fn class_input(class: PseudoClass) -> ClassInput {
+    use PseudoClass::*;
+    match class {
+        // Outside the visited-link pass, which styles one link without sharing, every link
+        // matches as unvisited, so link pseudo-classes read only the compared tag and `href`
+        // presence. The root element never shares.
+        AnyLink | Unvisited | Visited | Root => ClassInput::Compared,
+        FirstChild => ClassInput::State(StateFacts::FIRST_CHILD),
+        LastChild => ClassInput::State(StateFacts::LAST_CHILD),
+        OnlyChild => ClassInput::State(StateFacts::FIRST_CHILD | StateFacts::LAST_CHILD),
+        FirstOfType => ClassInput::State(StateFacts::FIRST_OF_TYPE),
+        LastOfType => ClassInput::State(StateFacts::LAST_OF_TYPE),
+        OnlyOfType => ClassInput::State(StateFacts::FIRST_OF_TYPE | StateFacts::LAST_OF_TYPE),
+        Hover => ClassInput::State(StateFacts::HOVER),
+        Focus => ClassInput::State(StateFacts::FOCUS),
+        Empty | HasSlotted | Scope | Enabled | Disabled | ReadWrite | ReadOnly | Fullscreen
+        | PopoverOpen | FocusWithin | Checked | Indeterminate | Valid | PlaceholderShown
+        | Invalid | Required | Optional | InRange | OutOfRange => ClassInput::Other,
+    }
 }

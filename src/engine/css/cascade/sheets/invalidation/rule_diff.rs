@@ -115,7 +115,7 @@ impl SubjectKeys {
             keys.tags.insert(tag.to_ascii_lowercase());
         } else if let Some(attribute) = compound.attributes.first() {
             keys.attributes.insert(attribute.name.to_ascii_lowercase());
-        } else if compound.requires_link {
+        } else if compound.requires(PseudoClass::AnyLink) {
             keys.tags.insert("a".into());
         } else {
             // `:is()` and `:where()` match what one of their arguments matches.

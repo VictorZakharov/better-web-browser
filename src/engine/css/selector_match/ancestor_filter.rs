@@ -98,7 +98,7 @@ impl AncestorFilter {
             for attribute in &compound.attributes {
                 keys.attributes.insert(&attribute.name, true);
             }
-            if compound.requires_link {
+            if compound.requires(PseudoClass::AnyLink) {
                 keys.tags.insert("a", false);
             }
         }

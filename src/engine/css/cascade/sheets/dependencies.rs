@@ -141,6 +141,60 @@ impl NonlocalDependencies {
             }
     }
 
+    fn include_compound(&mut self, compound: &CompoundSelector, relative: bool) {
+        const LAST_CHILD: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::LastChild, PseudoClass::OnlyChild]);
+        const LAST_OF_TYPE: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::LastOfType, PseudoClass::OnlyOfType]);
+        const TEXT_CONDITIONS: PseudoClasses = PseudoClasses::of(&[
+            PseudoClass::Valid,
+            PseudoClass::PlaceholderShown,
+            PseudoClass::Invalid,
+            PseudoClass::InRange,
+            PseudoClass::OutOfRange,
+        ]);
+        let empty = compound.requires(PseudoClass::Empty);
+        let slotted = compound.requires(PseudoClass::HasSlotted);
+        let directional = !compound.directions.is_empty();
+        let appended = &mut self.appended_child;
+        appended.last_child |= compound.requires_any(LAST_CHILD);
+        appended.last_of_type |= compound.requires_any(LAST_OF_TYPE);
+        appended.nth_last |= compound.nth.iter().any(|nth| nth.from_end);
+        appended.empty |= empty;
+        // Text-only child replacement cannot change element membership,
+        // but can change :empty, auto directionality and control validity.
+        // Nested :is/:not/nth filters retain the relative dependency context.
+        let text_condition = directional || compound.requires_any(TEXT_CONDITIONS);
+        self.any_empty |= empty;
+        self.any_text_condition |= text_condition || slotted;
+        self.text_sensitive |= slotted || directional || relative && (empty || text_condition);
+        // Selectors 4 §4.5 allows descendant and later-sibling dependencies.
+        // https://drafts.csswg.org/selectors/#relational
+        self.any |= !compound.has.is_empty() || slotted || directional;
+        self.unbounded |= slotted;
+        self.directionality |= directional;
+        self.resource_attribute |= directional || slotted;
+        // Slot assignment has separate cross-tree rules. Do not infer a
+        // local refresh from the absence of an ordinary [style] selector.
+        self.style_attribute |= slotted;
+        self.include_attributes(compound, relative);
+    }
+
+    fn include_attributes(&mut self, compound: &CompoundSelector, relative: bool) {
+        use crate::engine::invalidation::{is_local_graphics_attribute, is_resource_attribute};
+        let names = |accept: fn(&str) -> bool| {
+            let mut attributes = compound.attributes.iter();
+            attributes.any(|attribute| accept(&attribute.name))
+        };
+        let style = names(|name| name.eq_ignore_ascii_case("style"));
+        self.any_style_attribute |= style;
+        self.style_attribute |= relative && style;
+        let graphics = names(is_local_graphics_attribute);
+        self.any_graphics_attribute |= graphics;
+        self.graphics_attribute |= relative && graphics;
+        self.resource_attribute |= relative && names(is_resource_attribute);
+    }
+
     fn include(
         &mut self,
         pending: &mut Vec<(&Selector, bool)>,
@@ -154,56 +208,7 @@ impl NonlocalDependencies {
                 continue;
             }
             for compound in selector.compounds.iter() {
-                let appended = &mut self.appended_child;
-                appended.last_child |= compound.requires_last_child || compound.requires_only_child;
-                appended.last_of_type |=
-                    compound.requires_last_of_type || compound.requires_only_of_type;
-                appended.nth_last |= compound.nth.iter().any(|nth| nth.from_end);
-                appended.empty |= compound.requires_empty;
-                self.any_style_attribute |= compound
-                    .attributes
-                    .iter()
-                    .any(|attribute| attribute.name.eq_ignore_ascii_case("style"));
-                // Text-only child replacement cannot change element membership,
-                // but can change :empty, auto directionality and control validity.
-                // Nested :is/:not/nth filters retain the relative dependency context.
-                let text_condition = !compound.directions.is_empty()
-                    || compound.requires_valid
-                    || compound.requires_placeholder_shown
-                    || compound.requires_invalid
-                    || compound.requires_in_range
-                    || compound.requires_out_of_range;
-                self.any_empty |= compound.requires_empty;
-                self.any_text_condition |= text_condition || compound.requires_has_slotted;
-                self.text_sensitive |= compound.requires_has_slotted
-                    || !compound.directions.is_empty()
-                    || relative && (compound.requires_empty || text_condition);
-                self.style_attribute |= relative
-                    && compound
-                        .attributes
-                        .iter()
-                        .any(|attribute| attribute.name.eq_ignore_ascii_case("style"));
-                let graphics_attribute = compound.attributes.iter().any(|attribute| {
-                    crate::engine::invalidation::is_local_graphics_attribute(&attribute.name)
-                });
-                self.any_graphics_attribute |= graphics_attribute;
-                self.graphics_attribute |= relative && graphics_attribute;
-                self.resource_attribute |= !compound.directions.is_empty()
-                    || compound.requires_has_slotted
-                    || relative
-                        && compound.attributes.iter().any(|attribute| {
-                            crate::engine::invalidation::is_resource_attribute(&attribute.name)
-                        });
-                // Selectors 4 §4.5 allows descendant and later-sibling dependencies.
-                // https://drafts.csswg.org/selectors/#relational
-                self.any |= !compound.has.is_empty()
-                    || compound.requires_has_slotted
-                    || !compound.directions.is_empty();
-                self.unbounded |= compound.requires_has_slotted;
-                self.directionality |= !compound.directions.is_empty();
-                // Slot assignment has separate cross-tree rules. Do not infer a
-                // local refresh from the absence of an ordinary [style] selector.
-                self.style_attribute |= compound.requires_has_slotted;
+                self.include_compound(compound, relative);
                 for relatives in &compound.has {
                     pending.extend(relatives.iter().map(|relative| (&relative.selector, true)));
                 }

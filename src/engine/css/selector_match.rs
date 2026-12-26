@@ -161,133 +161,101 @@ pub(super) fn compound_matches(
     node: &NodeRef,
     scope: Option<NodeId>,
 ) -> bool {
-    if selector.never_matches || node.element().is_none() {
-        return false;
+    !selector.never_matches
+        && node.element().is_some()
+        && names_and_attributes_match(selector, node)
+        && states_match(selector, node, scope)
+        && structural::compound_structural_matches(selector, node, scope)
+        && linguistic::matches_languages(&selector.languages, node)
+        && linguistic::matches_directions(&selector.directions, node)
+        && functional_selectors_match(selector, node, scope)
+}
+
+fn names_and_attributes_match(selector: &CompoundSelector, node: &NodeRef) -> bool {
+    let tag = selector.tag.as_deref();
+    let id = selector.id.as_deref();
+    tag.is_none_or(|tag| node.tag_name() == Some(tag))
+        && id.is_none_or(|id| node.attr_ref("id").as_deref() == Some(id))
+        && selector.classes.iter().all(|class| node.has_class(class))
+        && selector
+            .attributes
+            .iter()
+            .all(|attribute| attribute_matches(attribute, node))
+}
+
+/// Every required pseudo-class except the positional ones, which are checked together.
+fn states_match(selector: &CompoundSelector, node: &NodeRef, scope: Option<NodeId>) -> bool {
+    let states = selector.pseudo_classes.without(PseudoClasses::POSITIONAL);
+    states.iter().all(|state| match state {
+        PseudoClass::AnyLink => visited::link_matches(selector, node),
+        // They only refine `AnyLink`, which every selector naming them requires too.
+        PseudoClass::Unvisited | PseudoClass::Visited => true,
+        PseudoClass::Scope => match scope {
+            Some(scope) => scope == node.id(),
+            None => is_document_element(node),
+        },
+        state => state_matches(state, node),
+    })
+}
+
+// Flat match: one arm per pseudo-class.
+fn state_matches(state: PseudoClass, node: &NodeRef) -> bool {
+    match state {
+        PseudoClass::Root => is_document_element(node),
+        PseudoClass::Enabled => is_disableable(node) && !is_disabled(node),
+        PseudoClass::Disabled => is_disableable(node) && is_disabled(node),
+        PseudoClass::ReadWrite => matches_read_write(node),
+        PseudoClass::ReadOnly => !matches_read_write(node),
+        PseudoClass::Hover => node.is_hovered(),
+        PseudoClass::Focus => node.is_focused(),
+        PseudoClass::FocusWithin => node.has_focus_within(),
+        PseudoClass::Checked => matches_checked(node),
+        PseudoClass::Indeterminate => matches_indeterminate(node),
+        PseudoClass::Valid => matches_valid(node),
+        PseudoClass::PlaceholderShown => matches_placeholder_shown(node),
+        PseudoClass::Invalid => matches_invalid(node),
+        PseudoClass::Required => matches_required(node),
+        PseudoClass::Optional => matches_optional(node),
+        PseudoClass::InRange => matches_in_range(node),
+        PseudoClass::OutOfRange => matches_out_of_range(node),
+        PseudoClass::Fullscreen => node.is_fullscreen(),
+        PseudoClass::PopoverOpen => is_open_popover(node),
+        PseudoClass::HasSlotted => matches_has_slotted(node),
+        PseudoClass::Empty => structural::matches_empty(node),
+        PseudoClass::AnyLink
+        | PseudoClass::Unvisited
+        | PseudoClass::Visited
+        | PseudoClass::Scope
+        | PseudoClass::FirstChild
+        | PseudoClass::LastChild
+        | PseudoClass::OnlyChild
+        | PseudoClass::FirstOfType
+        | PseudoClass::LastOfType
+        | PseudoClass::OnlyOfType => unreachable!("checked with the selector or the siblings"),
     }
-    if selector
-        .tag
-        .as_deref()
-        .is_some_and(|tag| node.tag_name() != Some(tag))
-    {
-        return false;
-    }
-    if selector
-        .id
-        .as_deref()
-        .is_some_and(|id| node.attr_ref("id").as_deref() != Some(id))
-    {
-        return false;
-    }
-    if selector.classes.iter().any(|class| !node.has_class(class)) {
-        return false;
-    }
-    if selector
-        .attributes
-        .iter()
-        .any(|attribute| !attribute_matches(attribute, node))
-    {
-        return false;
-    }
-    if selector.requires_link && !visited::link_matches(selector, node) {
-        return false;
-    }
-    if selector.requires_root
-        && !node
-            .parent()
-            .is_some_and(|parent| matches!(parent.data, super::dom::NodeData::Document))
-    {
-        return false;
-    }
-    if selector.requires_scope {
-        let matches_scope = scope.map_or_else(
-            || {
-                node.parent()
-                    .is_some_and(|parent| matches!(parent.data, super::dom::NodeData::Document))
-            },
-            |scope| scope == node.id(),
-        );
-        if !matches_scope {
-            return false;
-        }
-    }
-    if selector.requires_enabled && (!is_disableable(node) || is_disabled(node)) {
-        return false;
-    }
-    if selector.requires_disabled && (!is_disableable(node) || !is_disabled(node)) {
-        return false;
-    }
-    if selector.requires_read_write && !matches_read_write(node) {
-        return false;
-    }
-    if selector.requires_read_only && matches_read_write(node) {
-        return false;
-    }
-    if selector.requires_hover && !node.is_hovered() {
-        return false;
-    }
-    if selector.requires_focus && !node.is_focused() {
-        return false;
-    }
-    if selector.requires_focus_within && !node.has_focus_within() {
-        return false;
-    }
-    if selector.requires_checked && !matches_checked(node) {
-        return false;
-    }
-    if selector.requires_indeterminate && !matches_indeterminate(node) {
-        return false;
-    }
-    if selector.requires_valid && !matches_valid(node) {
-        return false;
-    }
-    if selector.requires_placeholder_shown && !matches_placeholder_shown(node) {
-        return false;
-    }
-    if selector.requires_invalid && !matches_invalid(node) {
-        return false;
-    }
-    if selector.requires_required && !matches_required(node) {
-        return false;
-    }
-    if selector.requires_optional && !matches_optional(node) {
-        return false;
-    }
-    if selector.requires_in_range && !matches_in_range(node) {
-        return false;
-    }
-    if selector.requires_out_of_range && !matches_out_of_range(node) {
-        return false;
-    }
-    if selector.requires_fullscreen && !node.is_fullscreen() {
-        return false;
-    }
-    if selector.requires_popover_open
-        && (!node.is_popover_open()
-            || node.attr("popover").is_none()
-            || node.namespace_uri() != Some("http://www.w3.org/1999/xhtml"))
-    {
-        return false;
-    }
-    if selector.requires_has_slotted && !matches_has_slotted(node) {
-        return false;
-    }
-    if !structural::compound_structural_matches(selector, node, scope) {
-        return false;
-    }
-    if !linguistic::matches_languages(&selector.languages, node) {
-        return false;
-    }
-    if !linguistic::matches_directions(&selector.directions, node) {
-        return false;
-    }
-    if selector.has.iter().any(|alternatives| {
-        !alternatives
+}
+
+fn is_document_element(node: &NodeRef) -> bool {
+    node.parent()
+        .is_some_and(|parent| matches!(parent.data, super::dom::NodeData::Document))
+}
+
+fn is_open_popover(node: &NodeRef) -> bool {
+    node.is_popover_open()
+        && node.attr("popover").is_some()
+        && node.namespace_uri() == Some("http://www.w3.org/1999/xhtml")
+}
+
+fn functional_selectors_match(
+    selector: &CompoundSelector,
+    node: &NodeRef,
+    scope: Option<NodeId>,
+) -> bool {
+    selector.has.iter().all(|alternatives| {
+        alternatives
             .iter()
             .any(|relative| relative_selector_matches(relative, node))
-    }) {
-        return false;
-    }
-    selector.functional.iter().all(|function| {
+    }) && selector.functional.iter().all(|function| {
         let matches = function
             .selectors
             .iter()

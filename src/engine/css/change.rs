@@ -2,6 +2,12 @@
 
 use super::{ComputedStyle, Display, Length};
 
+macro_rules! fields_equal {
+    ($left:expr, $right:expr, [$($field:ident,)+]) => {
+        $($left.$field == $right.$field)&&+
+    };
+}
+
 impl ComputedStyle {
     pub(crate) fn retained_opacity_equivalent(&self, other: &Self) -> bool {
         // Crossing one creates/removes a stacking context (CSS Color 4 §3.3).
@@ -96,105 +102,112 @@ impl ComputedStyle {
         self == &normalized
     }
 
+    // Every field that can move or resize a box, or that paint keeps with the geometry.
     pub(crate) fn layout_equivalent(&self, other: &Self) -> bool {
-        self.generated_content == other.generated_content
-            && self.display == other.display
-            && self.position == other.position
-            && self.zoom == other.zoom
-            && self.float == other.float
-            && self.clear == other.clear
-            && self.font_size == other.font_size
-            && self.font_weight == other.font_weight
-            && self.italic == other.italic
-            && self.font_family == other.font_family
-            && self.font_features == other.font_features
-            && self.font_kerning == other.font_kerning
-            && self.font_ligatures == other.font_ligatures
-            && self.font_numeric == other.font_numeric
-            && self.font_small_caps == other.font_small_caps
-            && self.letter_spacing == other.letter_spacing
-            && self.word_spacing == other.word_spacing
-            && self.line_height == other.line_height
-            && self.text_align == other.text_align
-            && self.direction == other.direction
-            && self.text_transform == other.text_transform
-            && self.white_space == other.white_space
-            // `text-overflow` only swaps the painted overflow marker, so it stays
-            // paint-only. Clamp state changes the line boxes and must relayout.
-            && self.line_clamp == other.line_clamp
-            && self.box_orient == other.box_orient
-            && self.legacy_webkit_box == other.legacy_webkit_box
-            && self.width == other.width
-            && self.height == other.height
-            && self.min_width == other.min_width
-            && self.min_height == other.min_height
-            && self.max_width == other.max_width
-            && self.max_height == other.max_height
-            && self.margin == other.margin
-            && self.padding == other.padding
-            && self.border_width == other.border_width
-            && self.top == other.top
-            && self.right == other.right
-            && self.bottom == other.bottom
-            && self.left == other.left
-            && self.transform == other.transform
-            && self.composited == other.composited
-            && self.translate == other.translate
-            && self.rotate == other.rotate
-            && self.scale == other.scale
-            && self.transform_origin == other.transform_origin
-            && self.transform_box == other.transform_box
-            // Retained paint and native hit regions depend on the basic-shape clip.
-            && self.clip_path == other.clip_path
-            && self.mask_image == other.mask_image
-            && self.mask_layers == other.mask_layers
-            && self.mask_composites == other.mask_composites
-            && self.isolated == other.isolated
-            && self.content_visibility_hidden == other.content_visibility_hidden
-            && self.pointer_events == other.pointer_events
-            && self.perspective_non_none == other.perspective_non_none
-            && self.filter == other.filter
-            && self.transform_style_preserve_3d == other.transform_style_preserve_3d
-            && self.contain_layout_or_paint == other.contain_layout_or_paint
-            && self.will_change_containing_block == other.will_change_containing_block
-            && self.will_change_transform == other.will_change_transform
-            && self.overflow_hidden == other.overflow_hidden
-            && self.scrollbar_width == other.scrollbar_width
-            && self.justify_content_end == other.justify_content_end
-            && self.align_items_center == other.align_items_center
-            && self.flex_direction == other.flex_direction
-            && self.justify_content == other.justify_content
-            && self.align_items == other.align_items
-            && self.align_self == other.align_self
-            && self.align_content == other.align_content
-            && self.justify_self == other.justify_self
-            && self.justify_items == other.justify_items
-            && self.flex_wrap == other.flex_wrap
-            && self.flex_grow == other.flex_grow
-            && self.flex_shrink == other.flex_shrink
-            && self.flex_basis == other.flex_basis
-            && self.box_sizing == other.box_sizing
-            && self.border_collapse == other.border_collapse
-            && self.border_spacing == other.border_spacing
-            && self.object_fit == other.object_fit
-            && self.object_position == other.object_position
-            && self.aspect_ratio == other.aspect_ratio
-            && self.caption_side_bottom == other.caption_side_bottom
-            && self.vertical_align == other.vertical_align
-            && self.list_style_type == other.list_style_type
-            && self.grid_template_columns == other.grid_template_columns
-            && self.grid_template_rows == other.grid_template_rows
-            && self.grid_template_areas == other.grid_template_areas
-            && self.grid_auto_columns == other.grid_auto_columns
-            && self.grid_auto_rows == other.grid_auto_rows
-            && self.grid_auto_flow == other.grid_auto_flow
-            && self.grid_column_gap == other.grid_column_gap
-            && self.grid_row_gap == other.grid_row_gap
-            && self.grid_area_name == other.grid_area_name
-            && self.grid_column_start == other.grid_column_start
-            && self.grid_column_end == other.grid_column_end
-            && self.grid_row_start == other.grid_row_start
-            && self.grid_row_end == other.grid_row_end
+        fields_equal!(
+            self,
+            other,
+            [
+                generated_content,
+                display,
+                position,
+                zoom,
+                float,
+                clear,
+                font_size,
+                font_weight,
+                italic,
+                font_family,
+                font_features,
+                font_kerning,
+                font_ligatures,
+                font_numeric,
+                font_small_caps,
+                letter_spacing,
+                word_spacing,
+                line_height,
+                text_align,
+                direction,
+                text_transform,
+                white_space,
+                // `text-overflow` only swaps the painted overflow marker, so it stays
+                // paint-only. Clamp state changes the line boxes and must relayout.
+                line_clamp,
+                box_orient,
+                legacy_webkit_box,
+                width,
+                height,
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+                margin,
+                padding,
+                border_width,
+                top,
+                right,
+                bottom,
+                left,
+                transform,
+                composited,
+                translate,
+                rotate,
+                scale,
+                transform_origin,
+                transform_box,
+                // Retained paint and native hit regions depend on the basic-shape clip.
+                clip_path,
+                mask_image,
+                mask_layers,
+                mask_composites,
+                isolated,
+                content_visibility_hidden,
+                pointer_events,
+                perspective_non_none,
+                filter,
+                transform_style_preserve_3d,
+                contain_layout_or_paint,
+                will_change_containing_block,
+                will_change_transform,
+                overflow_hidden,
+                scrollbar_width,
+                justify_content_end,
+                align_items_center,
+                flex_direction,
+                justify_content,
+                align_items,
+                align_self,
+                align_content,
+                justify_self,
+                justify_items,
+                flex_wrap,
+                flex_grow,
+                flex_shrink,
+                flex_basis,
+                box_sizing,
+                border_collapse,
+                border_spacing,
+                object_fit,
+                object_position,
+                aspect_ratio,
+                caption_side_bottom,
+                vertical_align,
+                list_style_type,
+                grid_template_columns,
+                grid_template_rows,
+                grid_template_areas,
+                grid_auto_columns,
+                grid_auto_rows,
+                grid_auto_flow,
+                grid_column_gap,
+                grid_row_gap,
+                grid_area_name,
+                grid_column_start,
+                grid_column_end,
+                grid_row_start,
+                grid_row_end,
+            ]
+        )
     }
 }
 
