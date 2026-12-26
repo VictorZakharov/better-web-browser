@@ -1,5 +1,6 @@
 //! Native errors feed the context's bounded, deduplicated WebGL sticky set.
 use super::{Result, WebGl, gl};
+use serde_json::Value;
 
 impl WebGl {
     pub(super) fn error(&mut self, error: u32) {
@@ -20,5 +21,11 @@ impl WebGl {
             self.error(error);
         }
         first.map_or(Ok(()), Err)
+    }
+
+    /// The reply of a command that has none of its own, once the driver accepted it.
+    pub(super) fn driver_reply(&mut self) -> Result<Value> {
+        self.driver_result()?;
+        Ok(Value::Null)
     }
 }

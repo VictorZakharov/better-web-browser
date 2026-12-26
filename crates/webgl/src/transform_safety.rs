@@ -10,7 +10,7 @@ impl WebGl {
         if self.options.api != ApiVersion::Two {
             return Ok(());
         }
-        let record = &self.transform_feedback.records[&self.transform_feedback.bound];
+        let record = self.transform_feedback.current();
         if !record.active || record.paused {
             return Ok(());
         }
@@ -42,7 +42,7 @@ impl WebGl {
         if self.options.api == ApiVersion::One || id == 0 {
             return Ok(());
         }
-        let record = &self.transform_feedback.records[&self.transform_feedback.bound];
+        let record = self.transform_feedback.current();
         if target != TARGET && record.bindings.iter().any(|binding| binding.id == id) {
             return Err(gl::INVALID_OPERATION);
         }
@@ -63,7 +63,7 @@ impl WebGl {
         if self.options.api == ApiVersion::One {
             return Ok(());
         }
-        let record = &self.transform_feedback.records[&self.transform_feedback.bound];
+        let record = self.transform_feedback.current();
         for attribute in self.attributes.iter().filter(|attribute| attribute.enabled) {
             self.validate_transform_buffer_use(gl::ARRAY_BUFFER, attribute.buffer)?;
         }

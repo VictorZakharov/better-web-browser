@@ -23,79 +23,95 @@ pub(super) struct StorageFormat {
     pub bytes: usize,
 }
 
+/// A sized internal format, its base format, the types it takes and its charge.
+type Entry = (u32, u32, &'static [u32], usize);
+
+const FORMATS: [Entry; 62] = [
+    (0x8229, RED, &[gl::UNSIGNED_BYTE], 4), // R8
+    (0x822b, RG, &[gl::UNSIGNED_BYTE], 4),  // RG8
+    (0x8051, gl::RGB, &[gl::UNSIGNED_BYTE], 4),
+    (0x8c41, gl::RGB, &[gl::UNSIGNED_BYTE], 4),
+    (0x8058, gl::RGBA, &[gl::UNSIGNED_BYTE], 4),
+    (0x8c43, gl::RGBA, &[gl::UNSIGNED_BYTE], 4),
+    (0x8f94, RED, &[gl::BYTE], 4),
+    (0x8f95, RG, &[gl::BYTE], 4),
+    (0x8f96, gl::RGB, &[gl::BYTE], 4),
+    (0x8f97, gl::RGBA, &[gl::BYTE], 4),
+    (0x822a, RED, &[gl::UNSIGNED_SHORT], 8),
+    (0x822c, RG, &[gl::UNSIGNED_SHORT], 8),
+    (0x8054, gl::RGB, &[gl::UNSIGNED_SHORT], 8),
+    (0x805b, gl::RGBA, &[gl::UNSIGNED_SHORT], 8),
+    (0x8f98, RED, &[gl::SHORT], 8),
+    (0x8f99, RG, &[gl::SHORT], 8),
+    (0x8f9a, gl::RGB, &[gl::SHORT], 8),
+    (0x8f9b, gl::RGBA, &[gl::SHORT], 8),
+    (0x822d, RED, &[HALF, gl::FLOAT], 8),
+    (0x822f, RG, &[HALF, gl::FLOAT], 8),
+    (0x881b, gl::RGB, &[HALF, gl::FLOAT], 8),
+    (0x881a, gl::RGBA, &[HALF, gl::FLOAT], 8),
+    (0x822e, RED, &[gl::FLOAT], 16),
+    (0x8230, RG, &[gl::FLOAT], 16),
+    (0x8815, gl::RGB, &[gl::FLOAT], 16),
+    (0x8814, gl::RGBA, &[gl::FLOAT], 16),
+    (
+        0x8d62,
+        gl::RGB,
+        &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_5_6_5],
+        4,
+    ),
+    (
+        0x8056,
+        gl::RGBA,
+        &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_4_4_4_4],
+        4,
+    ),
+    (
+        0x8057,
+        gl::RGBA,
+        &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_5_5_5_1, UINT_2101010],
+        4,
+    ),
+    (0x8059, gl::RGBA, &[UINT_2101010], 4),
+    (0x8c3a, gl::RGB, &[UINT_101111, HALF, gl::FLOAT], 4),
+    (0x8c3d, gl::RGB, &[UINT_5999, HALF, gl::FLOAT], 4),
+    (0x8231, RED_INTEGER, &[gl::BYTE], 4),
+    (0x8232, RED_INTEGER, &[gl::UNSIGNED_BYTE], 4),
+    (0x8233, RED_INTEGER, &[gl::SHORT], 8),
+    (0x8234, RED_INTEGER, &[gl::UNSIGNED_SHORT], 8),
+    (0x8235, RED_INTEGER, &[gl::INT], 16),
+    (0x8236, RED_INTEGER, &[gl::UNSIGNED_INT], 16),
+    (0x8237, RG_INTEGER, &[gl::BYTE], 4),
+    (0x8238, RG_INTEGER, &[gl::UNSIGNED_BYTE], 4),
+    (0x8239, RG_INTEGER, &[gl::SHORT], 8),
+    (0x823a, RG_INTEGER, &[gl::UNSIGNED_SHORT], 8),
+    (0x823b, RG_INTEGER, &[gl::INT], 16),
+    (0x823c, RG_INTEGER, &[gl::UNSIGNED_INT], 16),
+    (0x8d8f, RGB_INTEGER, &[gl::BYTE], 4),
+    (0x8d7d, RGB_INTEGER, &[gl::UNSIGNED_BYTE], 4),
+    (0x8d89, RGB_INTEGER, &[gl::SHORT], 8),
+    (0x8d77, RGB_INTEGER, &[gl::UNSIGNED_SHORT], 8),
+    (0x8d83, RGB_INTEGER, &[gl::INT], 16),
+    (0x8d71, RGB_INTEGER, &[gl::UNSIGNED_INT], 16),
+    (0x8d8e, RGBA_INTEGER, &[gl::BYTE], 4),
+    (0x8d7c, RGBA_INTEGER, &[gl::UNSIGNED_BYTE], 4),
+    (0x8d88, RGBA_INTEGER, &[gl::SHORT], 8),
+    (0x8d76, RGBA_INTEGER, &[gl::UNSIGNED_SHORT], 8),
+    (0x8d82, RGBA_INTEGER, &[gl::INT], 16),
+    (0x8d70, RGBA_INTEGER, &[gl::UNSIGNED_INT], 16),
+    (0x906f, RGBA_INTEGER, &[UINT_2101010], 4),
+    (0x81a5, 0x1902, &[gl::UNSIGNED_SHORT, gl::UNSIGNED_INT], 4),
+    (0x81a6, 0x1902, &[gl::UNSIGNED_INT], 4),
+    (0x8cac, 0x1902, &[gl::FLOAT], 4),
+    (0x88f0, 0x84f9, &[UINT_248], 4),
+    (0x8cad, 0x84f9, &[FLOAT_UINT_248], 8),
+];
+
 pub(super) fn storage(internal: u32) -> Result<StorageFormat> {
-    let (base, types, bytes): (u32, &'static [u32], usize) = match internal {
-        0x8229 => (RED, &[gl::UNSIGNED_BYTE], 4),              // R8
-        0x822b => (RG, &[gl::UNSIGNED_BYTE], 4),               // RG8
-        0x8051 | 0x8c41 => (gl::RGB, &[gl::UNSIGNED_BYTE], 4), // RGB8/sRGB8
-        0x8058 | 0x8c43 => (gl::RGBA, &[gl::UNSIGNED_BYTE], 4),
-        0x8f94 => (RED, &[gl::BYTE], 4),
-        0x8f95 => (RG, &[gl::BYTE], 4),
-        0x8f96 => (gl::RGB, &[gl::BYTE], 4),
-        0x8f97 => (gl::RGBA, &[gl::BYTE], 4),
-        0x822a => (RED, &[gl::UNSIGNED_SHORT], 8),
-        0x822c => (RG, &[gl::UNSIGNED_SHORT], 8),
-        0x8054 => (gl::RGB, &[gl::UNSIGNED_SHORT], 8),
-        0x805b => (gl::RGBA, &[gl::UNSIGNED_SHORT], 8),
-        0x8f98 => (RED, &[gl::SHORT], 8),
-        0x8f99 => (RG, &[gl::SHORT], 8),
-        0x8f9a => (gl::RGB, &[gl::SHORT], 8),
-        0x8f9b => (gl::RGBA, &[gl::SHORT], 8),
-        0x822d => (RED, &[HALF, gl::FLOAT], 8),
-        0x822f => (RG, &[HALF, gl::FLOAT], 8),
-        0x881b => (gl::RGB, &[HALF, gl::FLOAT], 8),
-        0x881a => (gl::RGBA, &[HALF, gl::FLOAT], 8),
-        0x822e => (RED, &[gl::FLOAT], 16),
-        0x8230 => (RG, &[gl::FLOAT], 16),
-        0x8815 => (gl::RGB, &[gl::FLOAT], 16),
-        0x8814 => (gl::RGBA, &[gl::FLOAT], 16),
-        0x8d62 => (gl::RGB, &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_5_6_5], 4),
-        0x8056 => (
-            gl::RGBA,
-            &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_4_4_4_4],
-            4,
-        ),
-        0x8057 => (
-            gl::RGBA,
-            &[gl::UNSIGNED_BYTE, gl::UNSIGNED_SHORT_5_5_5_1, UINT_2101010],
-            4,
-        ),
-        0x8059 => (gl::RGBA, &[UINT_2101010], 4),
-        0x8c3a => (gl::RGB, &[UINT_101111, HALF, gl::FLOAT], 4),
-        0x8c3d => (gl::RGB, &[UINT_5999, HALF, gl::FLOAT], 4),
-        0x8231 => (RED_INTEGER, &[gl::BYTE], 4),
-        0x8232 => (RED_INTEGER, &[gl::UNSIGNED_BYTE], 4),
-        0x8233 => (RED_INTEGER, &[gl::SHORT], 8),
-        0x8234 => (RED_INTEGER, &[gl::UNSIGNED_SHORT], 8),
-        0x8235 => (RED_INTEGER, &[gl::INT], 16),
-        0x8236 => (RED_INTEGER, &[gl::UNSIGNED_INT], 16),
-        0x8237 => (RG_INTEGER, &[gl::BYTE], 4),
-        0x8238 => (RG_INTEGER, &[gl::UNSIGNED_BYTE], 4),
-        0x8239 => (RG_INTEGER, &[gl::SHORT], 8),
-        0x823a => (RG_INTEGER, &[gl::UNSIGNED_SHORT], 8),
-        0x823b => (RG_INTEGER, &[gl::INT], 16),
-        0x823c => (RG_INTEGER, &[gl::UNSIGNED_INT], 16),
-        0x8d8f => (RGB_INTEGER, &[gl::BYTE], 4),
-        0x8d7d => (RGB_INTEGER, &[gl::UNSIGNED_BYTE], 4),
-        0x8d89 => (RGB_INTEGER, &[gl::SHORT], 8),
-        0x8d77 => (RGB_INTEGER, &[gl::UNSIGNED_SHORT], 8),
-        0x8d83 => (RGB_INTEGER, &[gl::INT], 16),
-        0x8d71 => (RGB_INTEGER, &[gl::UNSIGNED_INT], 16),
-        0x8d8e => (RGBA_INTEGER, &[gl::BYTE], 4),
-        0x8d7c => (RGBA_INTEGER, &[gl::UNSIGNED_BYTE], 4),
-        0x8d88 => (RGBA_INTEGER, &[gl::SHORT], 8),
-        0x8d76 => (RGBA_INTEGER, &[gl::UNSIGNED_SHORT], 8),
-        0x8d82 => (RGBA_INTEGER, &[gl::INT], 16),
-        0x8d70 => (RGBA_INTEGER, &[gl::UNSIGNED_INT], 16),
-        0x906f => (RGBA_INTEGER, &[UINT_2101010], 4),
-        0x81a5 => (0x1902, &[gl::UNSIGNED_SHORT, gl::UNSIGNED_INT], 4),
-        0x81a6 => (0x1902, &[gl::UNSIGNED_INT], 4),
-        0x8cac => (0x1902, &[gl::FLOAT], 4),
-        0x88f0 => (0x84f9, &[UINT_248], 4),
-        0x8cad => (0x84f9, &[FLOAT_UINT_248], 8),
-        _ => return Err(gl::INVALID_ENUM),
-    };
-    Ok(StorageFormat { base, types, bytes })
+    FORMATS
+        .iter()
+        .find(|entry| entry.0 == internal)
+        .map(|&(_, base, types, bytes)| StorageFormat { base, types, bytes })
+        .ok_or(gl::INVALID_ENUM)
 }
 
 pub(super) fn upload(internal: u32, format: u32, kind: u32) -> Result<(usize, usize)> {
@@ -109,14 +125,7 @@ pub(super) fn upload(internal: u32, format: u32, kind: u32) -> Result<(usize, us
     ]
     .contains(&internal)
     {
-        if internal != format {
-            return Err(gl::INVALID_OPERATION);
-        }
-        let valid = kind == gl::UNSIGNED_BYTE
-            || format == gl::RGB && kind == gl::UNSIGNED_SHORT_5_6_5
-            || format == gl::RGBA
-                && [gl::UNSIGNED_SHORT_4_4_4_4, gl::UNSIGNED_SHORT_5_5_5_1].contains(&kind);
-        return if valid {
+        return if internal == format && unsized_type(format, kind) {
             Ok((bytes, 4))
         } else {
             Err(gl::INVALID_OPERATION)
@@ -132,15 +141,18 @@ pub(super) fn upload(internal: u32, format: u32, kind: u32) -> Result<(usize, us
     Ok((bytes, storage.bytes))
 }
 
+/// The types an unsized internal format takes.
+fn unsized_type(format: u32, kind: u32) -> bool {
+    match kind {
+        gl::UNSIGNED_BYTE => true,
+        gl::UNSIGNED_SHORT_5_6_5 => format == gl::RGB,
+        gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => format == gl::RGBA,
+        _ => false,
+    }
+}
+
 fn upload_bytes(format: u32, kind: u32) -> Result<usize> {
-    let components = match format {
-        RED | RED_INTEGER | gl::ALPHA | gl::LUMINANCE | 0x1902 => 1,
-        RG | RG_INTEGER | gl::LUMINANCE_ALPHA => 2,
-        gl::RGB | RGB_INTEGER => 3,
-        gl::RGBA | RGBA_INTEGER => 4,
-        0x84f9 => 1,
-        _ => return Err(gl::INVALID_ENUM),
-    };
+    let components = components(format)?;
     Ok(match kind {
         gl::BYTE | gl::UNSIGNED_BYTE => components,
         gl::SHORT | gl::UNSIGNED_SHORT | HALF => components * 2,
@@ -148,6 +160,16 @@ fn upload_bytes(format: u32, kind: u32) -> Result<usize> {
         gl::UNSIGNED_SHORT_5_6_5 | gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => 2,
         UINT_2101010 | UINT_101111 | UINT_5999 | UINT_248 => 4,
         FLOAT_UINT_248 => 8,
+        _ => return Err(gl::INVALID_ENUM),
+    })
+}
+
+fn components(format: u32) -> Result<usize> {
+    Ok(match format {
+        RED | RED_INTEGER | gl::ALPHA | gl::LUMINANCE | 0x1902 | 0x84f9 => 1,
+        RG | RG_INTEGER | gl::LUMINANCE_ALPHA => 2,
+        gl::RGB | RGB_INTEGER => 3,
+        gl::RGBA | RGBA_INTEGER => 4,
         _ => return Err(gl::INVALID_ENUM),
     })
 }

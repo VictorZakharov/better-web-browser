@@ -28,6 +28,13 @@ impl Record {
             ledger: super::transform_capacity::Ledger::default(),
         }
     }
+    /// No buffer may receive two captures at once.
+    fn captures_apart(&self) -> bool {
+        let mut unique = std::collections::HashSet::new();
+        self.bindings
+            .iter()
+            .all(|binding| binding.id == 0 || unique.insert(binding.id))
+    }
 }
 impl State {
     pub(super) fn new(api: ApiVersion) -> std::result::Result<Self, String> {
@@ -46,6 +53,15 @@ impl State {
             count: count as usize,
         })
     }
+    /// The capture state of the bound object.
+    pub(super) fn current(&self) -> &Record {
+        &self.records[&self.bound]
+    }
+    pub(super) fn current_mut(&mut self) -> &mut Record {
+        self.records
+            .get_mut(&self.bound)
+            .expect("the bound object has a record")
+    }
     pub(super) fn any_active(&self) -> bool {
         self.records.values().any(|record| record.active)
     }
@@ -55,158 +71,150 @@ impl WebGl {
         if self.options.api != ApiVersion::Two {
             return Err(gl::INVALID_OPERATION);
         }
-        if c.op == "createTransformFeedback" {
-            let mut native = 0;
-            unsafe { (self.core.as_ref().unwrap().transform.gen_objects)(1, &mut native) };
-            self.driver_result()?;
-            let id = match self.objects.insert(Kind::TransformFeedback, native) {
-                Ok(id) => id,
-                Err(error) => {
-                    unsafe { super::transform_entries::delete_native(native) };
-                    return Err(error);
-                }
-            };
-            self.transform_feedback
-                .records
-                .insert(id, Record::new(self.transform_feedback.count));
-            return Ok(json!(id));
-        }
-        if c.op == "isTransformFeedback" {
-            return Ok(json!(
-                c.u(0)? != 0
-                    && self
-                        .transform_feedback
-                        .records
-                        .get(&c.u(0)?)
-                        .is_some_and(|record| record.seen)
-            ));
-        }
-        if c.op == "bindTransformFeedback" {
-            if c.u(0)? != 0x8e22 {
-                return Err(gl::INVALID_ENUM);
-            }
-            let id = c.u(1)?;
-            let native = self.objects.name(id, Kind::TransformFeedback)?;
-            let record = &self.transform_feedback.records[&self.transform_feedback.bound];
-            if record.active && !record.paused {
-                return Err(gl::INVALID_OPERATION);
-            }
-            unsafe { (self.core.as_ref().unwrap().transform.bind)(0x8e22, native) };
-            self.driver_result()?;
-            self.transform_feedback.bound = id;
-            self.transform_feedback.records.get_mut(&id).unwrap().seen = true;
-            return Ok(Value::Null);
-        }
-        if c.op == "deleteTransformFeedback" {
-            let id = c.u(0)?;
-            if id == 0 {
-                return Ok(Value::Null);
-            }
-            self.objects.get(id, Kind::TransformFeedback)?;
-            if self.transform_feedback.records[&id].active {
-                return Err(gl::INVALID_OPERATION);
-            }
-            if self.transform_feedback.bound == id {
-                unsafe { (self.core.as_ref().unwrap().transform.bind)(0x8e22, 0) };
-                self.driver_result()?;
-                self.transform_feedback.bound = 0;
-            }
-            self.objects.delete(id, Kind::TransformFeedback)?;
-            let record = self.transform_feedback.records.remove(&id).unwrap();
-            for binding in record.bindings {
-                self.objects.release(binding.id);
-            }
-            self.driver_result()?;
-            return Ok(Value::Null);
-        }
-        let bound = self.transform_feedback.bound;
-        let record = &self.transform_feedback.records[&bound];
-        let entries = &self.core.as_ref().unwrap().transform;
-        let mut ledger = None;
         match c.op.as_str() {
-            "beginTransformFeedback" => {
-                let mode = c.u(0)?;
-                if ![gl::POINTS, gl::LINES, gl::TRIANGLES].contains(&mode) {
-                    return Err(gl::INVALID_ENUM);
-                }
-                if record.active {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                self.validate_program()?;
-                let mut unique = std::collections::HashSet::new();
-                if record
-                    .bindings
-                    .iter()
-                    .any(|binding| binding.id != 0 && !unique.insert(binding.id))
-                {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                ledger = Some(self.new_transform_ledger(mode)?);
-                unsafe { (self.core.as_ref().unwrap().transform.begin)(mode) };
-            }
-            "endTransformFeedback" => {
-                if !record.active {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                unsafe { (entries.end)() };
-            }
-            "pauseTransformFeedback" => {
-                if !record.active || record.paused {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                unsafe { (entries.pause)() };
-            }
-            "resumeTransformFeedback" => {
-                if !record.active || !record.paused {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                if record.program != self.program {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                unsafe { (entries.resume)() };
-            }
-            _ => return Err(gl::INVALID_OPERATION),
+            "createTransformFeedback" => self.create_transform_feedback(),
+            "isTransformFeedback" => c.u(0).map(|id| json!(self.is_transform_feedback(id))),
+            "bindTransformFeedback" => self.bind_transform_feedback(c),
+            "deleteTransformFeedback" => self.delete_transform_feedback(c),
+            "beginTransformFeedback" => self.begin_transform_feedback(c),
+            "endTransformFeedback" => self.end_transform_feedback(),
+            "pauseTransformFeedback" => self.pause_transform_feedback(),
+            "resumeTransformFeedback" => self.resume_transform_feedback(),
+            _ => Err(gl::INVALID_OPERATION),
         }
+    }
+
+    fn transform_entries(&self) -> &super::transform_entries::Entries {
+        &self.core.as_ref().unwrap().transform
+    }
+
+    fn create_transform_feedback(&mut self) -> Result<Value> {
+        let mut native = 0;
+        unsafe { (self.transform_entries().gen_objects)(1, &mut native) };
+        let id = self.adopt_object(Kind::TransformFeedback, native)?;
+        self.transform_feedback
+            .records
+            .insert(id, Record::new(self.transform_feedback.count));
+        Ok(json!(id))
+    }
+
+    fn is_transform_feedback(&self, id: u32) -> bool {
+        let record = self.transform_feedback.records.get(&id);
+        id != 0 && record.is_some_and(|record| record.seen)
+    }
+
+    fn bind_transform_feedback(&mut self, c: &Command) -> Result<Value> {
+        super::framebuffers::require_target(c, 0x8e22)?;
+        let id = c.u(1)?;
+        let native = self.objects.name(id, Kind::TransformFeedback)?;
+        let record = self.transform_feedback.current();
+        if record.active && !record.paused {
+            return Err(gl::INVALID_OPERATION);
+        }
+        unsafe { (self.transform_entries().bind)(0x8e22, native) };
         self.driver_result()?;
-        let old_program = self.transform_feedback.records[&bound].program;
-        if matches!(
-            c.op.as_str(),
-            "beginTransformFeedback" | "resumeTransformFeedback"
-        ) {
-            // Capture can overwrite any bound range. Conservatively invalidate
-            // the whole mirror before draws; paused uploads can become valid
-            // again, so resume must invalidate too. No synchronous GPU map here.
-            for binding in &self.transform_feedback.records[&bound].bindings {
-                if binding.id != 0 {
-                    self.index_cache.remove(binding.id);
-                    self.objects
-                        .get_mut(binding.id, Kind::Buffer)?
-                        .buffer_mirror_valid = false;
-                }
+        self.transform_feedback.bound = id;
+        self.transform_feedback.current_mut().seen = true;
+        Ok(Value::Null)
+    }
+
+    fn delete_transform_feedback(&mut self, c: &Command) -> Result<Value> {
+        let id = c.u(0)?;
+        if id == 0 {
+            return Ok(Value::Null);
+        }
+        self.objects.get(id, Kind::TransformFeedback)?;
+        if self.transform_feedback.records[&id].active {
+            return Err(gl::INVALID_OPERATION);
+        }
+        if self.transform_feedback.bound == id {
+            unsafe { (self.transform_entries().bind)(0x8e22, 0) };
+            self.driver_result()?;
+            self.transform_feedback.bound = 0;
+        }
+        self.objects.delete(id, Kind::TransformFeedback)?;
+        let record = self.transform_feedback.records.remove(&id).unwrap();
+        for binding in record.bindings {
+            self.objects.release(binding.id);
+        }
+        self.driver_reply()
+    }
+
+    fn begin_transform_feedback(&mut self, c: &Command) -> Result<Value> {
+        let mode = c.u(0)?;
+        if ![gl::POINTS, gl::LINES, gl::TRIANGLES].contains(&mode) {
+            return Err(gl::INVALID_ENUM);
+        }
+        if self.transform_feedback.current().active {
+            return Err(gl::INVALID_OPERATION);
+        }
+        self.validate_program()?;
+        if !self.transform_feedback.current().captures_apart() {
+            return Err(gl::INVALID_OPERATION);
+        }
+        let ledger = self.new_transform_ledger(mode)?;
+        unsafe { (self.transform_entries().begin)(mode) };
+        self.driver_result()?;
+        self.invalidate_captured_buffers()?;
+        self.objects.retain(self.program, Kind::Program)?;
+        let record = self.transform_feedback.current_mut();
+        record.active = true;
+        record.program = self.program;
+        record.ledger = ledger;
+        Ok(Value::Null)
+    }
+
+    /// Capture can overwrite any bound range. Conservatively invalidate
+    /// the whole mirror before draws; paused uploads can become valid
+    /// again, so resume must invalidate too. No synchronous GPU map here.
+    fn invalidate_captured_buffers(&mut self) -> Result<()> {
+        for binding in &self.transform_feedback.current().bindings {
+            if binding.id != 0 {
+                self.index_cache.remove(binding.id);
+                self.objects
+                    .get_mut(binding.id, Kind::Buffer)?
+                    .buffer_mirror_valid = false;
             }
         }
-        if c.op == "beginTransformFeedback" {
-            self.objects.retain(self.program, Kind::Program)?;
-        } else if c.op == "endTransformFeedback" {
-            self.objects.release(old_program);
+        Ok(())
+    }
+
+    fn end_transform_feedback(&mut self) -> Result<Value> {
+        if !self.transform_feedback.current().active {
+            return Err(gl::INVALID_OPERATION);
         }
-        let record = self.transform_feedback.records.get_mut(&bound).unwrap();
-        match c.op.as_str() {
-            "beginTransformFeedback" => {
-                record.active = true;
-                record.program = self.program;
-                record.ledger = ledger.expect("validated capture capacity");
-            }
-            "endTransformFeedback" => {
-                record.active = false;
-                record.paused = false;
-                record.program = 0;
-                record.ledger = super::transform_capacity::Ledger::default();
-            }
-            "pauseTransformFeedback" => record.paused = true,
-            "resumeTransformFeedback" => record.paused = false,
-            _ => unreachable!(),
+        unsafe { (self.transform_entries().end)() };
+        self.driver_result()?;
+        self.objects
+            .release(self.transform_feedback.current().program);
+        let record = self.transform_feedback.current_mut();
+        record.active = false;
+        record.paused = false;
+        record.program = 0;
+        record.ledger = super::transform_capacity::Ledger::default();
+        Ok(Value::Null)
+    }
+
+    fn pause_transform_feedback(&mut self) -> Result<Value> {
+        let record = self.transform_feedback.current();
+        if !record.active || record.paused {
+            return Err(gl::INVALID_OPERATION);
         }
+        unsafe { (self.transform_entries().pause)() };
+        self.driver_result()?;
+        self.transform_feedback.current_mut().paused = true;
+        Ok(Value::Null)
+    }
+
+    fn resume_transform_feedback(&mut self) -> Result<Value> {
+        let record = self.transform_feedback.current();
+        if !record.active || !record.paused || record.program != self.program {
+            return Err(gl::INVALID_OPERATION);
+        }
+        unsafe { (self.transform_entries().resume)() };
+        self.driver_result()?;
+        self.invalidate_captured_buffers()?;
+        self.transform_feedback.current_mut().paused = false;
         Ok(Value::Null)
     }
 }

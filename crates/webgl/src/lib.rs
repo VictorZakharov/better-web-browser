@@ -21,6 +21,8 @@ mod buffer_retirement;
 mod buffer_retirement_tests;
 mod buffer_upload;
 mod buffers;
+mod command;
+use command::Command;
 mod command_batch;
 pub mod numeric_packet;
 pub use command_batch::{
@@ -88,6 +90,7 @@ mod core_extensions;
 #[cfg(test)]
 mod core_framebuffer_tests;
 mod core_framebuffers;
+mod core_image_uploads;
 #[cfg(test)]
 mod core_parameter_tests;
 mod core_parameters;
@@ -138,6 +141,8 @@ mod framebuffer_invalidation_tests;
 mod framebuffer_queries;
 mod framebuffers;
 mod gpu_frames;
+mod legacy_texture_uploads;
+mod texture_images;
 pub(crate) use gpu_frames::Export as GpuFrameExport;
 mod image_uploads;
 #[cfg(test)]
@@ -353,39 +358,3 @@ type Result<T> = std::result::Result<T, u32>;
 
 mod backend;
 use backend::BackendContexts;
-
-#[derive(Default, serde::Deserialize)]
-#[cfg_attr(test, derive(Clone))]
-#[serde(deny_unknown_fields)]
-struct Command {
-    op: String,
-    #[serde(default)]
-    i: Vec<i64>,
-    #[serde(default, deserialize_with = "float_values::deserialize")]
-    f: Vec<f64>,
-    #[serde(default)]
-    text: String,
-}
-impl Command {
-    fn u(&self, index: usize) -> Result<u32> {
-        self.i
-            .get(index)
-            .copied()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or(gl::INVALID_VALUE)
-    }
-    fn n(&self, index: usize) -> Result<i32> {
-        self.i
-            .get(index)
-            .copied()
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or(gl::INVALID_VALUE)
-    }
-    fn float(&self, index: usize) -> Result<f32> {
-        self.f
-            .get(index)
-            .copied()
-            .map(|n| n as f32)
-            .ok_or(gl::INVALID_VALUE)
-    }
-}

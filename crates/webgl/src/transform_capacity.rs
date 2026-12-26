@@ -116,7 +116,7 @@ impl WebGl {
                     .ok_or(gl::INVALID_OPERATION)?,
             ];
         }
-        let record = &self.transform_feedback.records[&self.transform_feedback.bound];
+        let record = self.transform_feedback.current();
         let mut capacity = u64::MAX;
         for (index, stride) in strides.into_iter().enumerate() {
             let binding = record.bindings.get(index).ok_or(gl::INVALID_OPERATION)?;
@@ -141,7 +141,7 @@ impl WebGl {
         if self.options.api == ApiVersion::One {
             return Ok(0);
         }
-        let record = &self.transform_feedback.records[&self.transform_feedback.bound];
+        let record = self.transform_feedback.current();
         if !record.active || record.paused {
             return Ok(0);
         }

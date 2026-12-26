@@ -34,6 +34,15 @@ pub(super) fn next_browser_name() -> Result<u32> {
         .map_err(|_| gl::OUT_OF_MEMORY)
 }
 
+/// What the author sees in a binding point: null when nothing is bound.
+pub(super) fn binding_value(id: u32) -> serde_json::Value {
+    if id == 0 {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!(id)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Buffer,
@@ -170,6 +179,17 @@ impl Objects {
                 Ok(object.native)
             }
         }
+    }
+    /// The driver name to bind, refused once the author deleted the object.
+    pub fn bindable_name(&self, id: u32, kind: Kind) -> Result<u32> {
+        if id == 0 {
+            return Ok(0);
+        }
+        let object = self.get(id, kind)?;
+        if object.native_deleted || object.pending_delete {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok(object.native)
     }
     pub(super) fn delete_native_buffer_name(&mut self, id: u32) -> Result<()> {
         let object = self.get_mut(id, Kind::Buffer)?;
@@ -323,22 +343,33 @@ impl Objects {
     }
 }
 fn destroy(object: Object, api: super::ApiVersion) {
+    // GLES already received the deletion of a pending shader or program.
+    if object.pending_delete && matches!(object.kind, Kind::Shader | Kind::Program) {
+        return;
+    }
     // SAFETY: called only with the owning context current and a typed live driver name.
+    unsafe { delete_native(object.kind, object.native, api) };
+}
+
+/// Release a driver name of the given type.
+///
+/// # Safety
+/// The context that owns the name must be current.
+pub(super) unsafe fn delete_native(kind: Kind, native: u32, api: super::ApiVersion) {
     unsafe {
-        match object.kind {
+        match kind {
             // For native_deleted this releases only a generated, never-bound
             // reservation; ANGLE therefore performs no second detachment.
-            Kind::Buffer => gl::DeleteBuffers(1, &object.native),
-            Kind::Shader if !object.pending_delete => gl::DeleteShader(object.native),
-            Kind::Program if !object.pending_delete => gl::DeleteProgram(object.native),
-            Kind::Shader | Kind::Program => {}
-            Kind::Texture => gl::DeleteTextures(1, &object.native),
-            Kind::Framebuffer => gl::DeleteFramebuffers(1, &object.native),
-            Kind::Renderbuffer => gl::DeleteRenderbuffers(1, &object.native),
-            Kind::VertexArray => super::extensions::delete_vertex_array(object.native, api),
-            Kind::Sampler => super::extensions::delete_sampler(object.native),
-            Kind::Query => super::query_objects::delete_native(object.native),
-            Kind::TransformFeedback => super::transform_entries::delete_native(object.native),
+            Kind::Buffer => gl::DeleteBuffers(1, &native),
+            Kind::Shader => gl::DeleteShader(native),
+            Kind::Program => gl::DeleteProgram(native),
+            Kind::Texture => gl::DeleteTextures(1, &native),
+            Kind::Framebuffer => gl::DeleteFramebuffers(1, &native),
+            Kind::Renderbuffer => gl::DeleteRenderbuffers(1, &native),
+            Kind::VertexArray => super::extensions::delete_vertex_array(native, api),
+            Kind::Sampler => super::extensions::delete_sampler(native),
+            Kind::Query => super::query_objects::delete_native(native),
+            Kind::TransformFeedback => super::transform_entries::delete_native(native),
         }
     }
 }

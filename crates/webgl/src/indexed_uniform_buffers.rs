@@ -24,6 +24,46 @@ impl Bindings {
     }
 }
 
+/// What `getIndexedParameter` asks about a binding point.
+pub(super) enum Aspect {
+    Buffer,
+    Offset,
+    Size,
+}
+
+/// A new binding with the driver's name of its buffer.
+pub(super) struct Request {
+    pub binding: Binding,
+    pub native: u32,
+}
+
+/// The byte offset and size of `bindBufferRange`.
+fn requested_range(c: &Command) -> Result<(usize, usize)> {
+    let argument = |index| {
+        c.i.get(index)
+            .and_then(|value| usize::try_from(*value).ok())
+            .ok_or(gl::INVALID_VALUE)
+    };
+    let (offset, size) = (argument(3)?, argument(4)?);
+    // GLES3 permits specifying the indexed range before allocating
+    // bufferData. Storage sufficiency is validated when drawing,
+    // not when binding. Keep pointer-size arithmetic representable.
+    if size == 0
+        || offset
+            .checked_add(size)
+            .is_none_or(|end| end > isize::MAX as usize)
+    {
+        return Err(gl::INVALID_VALUE);
+    }
+    Ok((offset, size))
+}
+
+fn uniform_range_aligned(offset: usize, _size: usize) -> bool {
+    let mut alignment = 0;
+    unsafe { gl::GetIntegerv(0x8a34, &mut alignment) };
+    alignment >= 1 && offset.is_multiple_of(alignment as usize)
+}
+
 impl WebGl {
     pub(super) fn indexed_uniform_command(&mut self, c: &Command) -> Result<Value> {
         if self.options.api != ApiVersion::Two {
@@ -31,58 +71,73 @@ impl WebGl {
         }
         let target = c.u(0)?;
         let index = c.u(1)? as usize;
+        let query = c.op == "getIndexedParameter";
         if target == super::core_buffers::TRANSFORM_FEEDBACK
-            || (c.op == "getIndexedParameter" && [0x8c8f, 0x8c84, 0x8c85].contains(&target))
+            || query && [0x8c8f, 0x8c84, 0x8c85].contains(&target)
         {
             return self.transform_buffer_command(c);
         }
-        if c.op == "getIndexedParameter" {
-            if super::indexed_blend::query_allowed(target) {
-                if !self.extensions.indexed_blend {
-                    return Err(gl::INVALID_ENUM);
-                }
-                return self.indexed_blend_command(c);
-            }
-            if ![0x8a28, 0x8a29, 0x8a2a].contains(&target) {
-                return Err(gl::INVALID_ENUM);
-            }
-            let binding = *self
-                .indexed_uniforms
-                .0
-                .get(index)
-                .ok_or(gl::INVALID_VALUE)?;
-            return Ok(if target == 0x8a28 {
-                if binding.id == 0 {
-                    Value::Null
-                } else {
-                    json!(binding.id)
-                }
-            } else if target == 0x8a29 {
-                json!(binding.offset)
-            } else if binding.id == 0 {
-                json!(0)
-            } else {
-                json!(
-                    binding
-                        .size
-                        .unwrap_or(self.objects.get(binding.id, Kind::Buffer)?.bytes.len())
-                )
-            });
+        if query {
+            return self.indexed_parameter(c, target, index);
         }
         if target != UNIFORM {
             return Err(gl::INVALID_ENUM);
         }
-        let previous = *self
-            .indexed_uniforms
+        let previous = self.indexed_uniform(index)?;
+        let request = self.indexed_request(c, uniform_range_aligned)?;
+        let base = c.op == "bindBufferBase";
+        self.bind_indexed(UNIFORM, index, &request, previous, base)?;
+        self.indexed_uniforms.0[index] = request.binding;
+        // Both indexed binding APIs also change the generic target binding.
+        self.core_buffer_bindings
+            .insert(UNIFORM, request.binding.id);
+        Ok(Value::Null)
+    }
+
+    fn indexed_uniform(&self, index: usize) -> Result<Binding> {
+        self.indexed_uniforms
             .0
             .get(index)
-            .ok_or(gl::INVALID_VALUE)?;
+            .copied()
+            .ok_or(gl::INVALID_VALUE)
+    }
+
+    fn indexed_parameter(&mut self, c: &Command, target: u32, index: usize) -> Result<Value> {
+        let aspect = match target {
+            0x8a28 => Aspect::Buffer,
+            0x8a29 => Aspect::Offset,
+            0x8a2a => Aspect::Size,
+            _ if super::indexed_blend::query_allowed(target) && self.extensions.indexed_blend => {
+                return self.indexed_blend_command(c);
+            }
+            _ => return Err(gl::INVALID_ENUM),
+        };
+        self.indexed_binding_value(self.indexed_uniform(index)?, aspect)
+    }
+
+    pub(super) fn indexed_binding_value(&self, binding: Binding, aspect: Aspect) -> Result<Value> {
+        Ok(match aspect {
+            Aspect::Buffer => super::objects::binding_value(binding.id),
+            Aspect::Offset => json!(binding.offset),
+            Aspect::Size if binding.id == 0 => json!(0),
+            Aspect::Size => {
+                let whole = self.objects.get(binding.id, Kind::Buffer)?.bytes.len();
+                json!(binding.size.unwrap_or(whole))
+            }
+        })
+    }
+
+    /// Read the buffer argument and, for `bindBufferRange`, a range `aligned` accepts.
+    pub(super) fn indexed_request(
+        &self,
+        c: &Command,
+        aligned: fn(usize, usize) -> bool,
+    ) -> Result<Request> {
         let id = c.u(2)?;
         let native = self.objects.name(id, Kind::Buffer)?;
         let mut binding = Binding {
             id,
-            offset: 0,
-            size: None,
+            ..Binding::default()
         };
         if id != 0 {
             let object = self.objects.get(id, Kind::Buffer)?;
@@ -90,56 +145,44 @@ impl WebGl {
                 return Err(gl::INVALID_OPERATION);
             }
             if c.op == "bindBufferRange" {
-                let offset =
-                    c.i.get(3)
-                        .and_then(|value| usize::try_from(*value).ok())
-                        .ok_or(gl::INVALID_VALUE)?;
-                let size =
-                    c.i.get(4)
-                        .and_then(|value| usize::try_from(*value).ok())
-                        .ok_or(gl::INVALID_VALUE)?;
-                // GLES3 permits specifying the indexed range before allocating
-                // bufferData. Storage sufficiency is validated when drawing,
-                // not when binding. Keep pointer-size arithmetic representable.
-                if size == 0
-                    || offset
-                        .checked_add(size)
-                        .is_none_or(|end| end > isize::MAX as usize)
-                {
-                    return Err(gl::INVALID_VALUE);
-                }
-                let mut alignment = 0;
-                unsafe { gl::GetIntegerv(0x8a34, &mut alignment) };
-                if alignment < 1 || !offset.is_multiple_of(alignment as usize) {
+                let (offset, size) = requested_range(c)?;
+                if !aligned(offset, size) {
                     return Err(gl::INVALID_VALUE);
                 }
                 binding.offset = offset;
                 binding.size = Some(size);
             }
         }
+        Ok(Request { binding, native })
+    }
+
+    /// Bind in the driver, and move the reference from the previous buffer to the new one.
+    pub(super) fn bind_indexed(
+        &mut self,
+        target: u32,
+        index: usize,
+        request: &Request,
+        previous: Binding,
+        base: bool,
+    ) -> Result<()> {
         let core = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?;
+        let &Request { binding, native } = request;
         unsafe {
-            if c.op == "bindBufferBase" {
+            if base {
                 (core.indexed_buffer_base)(target, index as u32, native);
             } else {
-                (core.indexed_buffer_range)(
-                    target,
-                    index as u32,
-                    native,
-                    binding.offset as isize,
-                    binding.size.unwrap_or(0) as isize,
-                );
+                let (offset, size) = (binding.offset as isize, binding.size.unwrap_or(0) as isize);
+                (core.indexed_buffer_range)(target, index as u32, native, offset, size);
             }
         }
         self.driver_result()?;
-        self.objects.switch_buffer(previous.id, id)?;
-        if id != 0 {
-            self.objects.get_mut(id, Kind::Buffer)?.buffer_target = gl::ARRAY_BUFFER;
+        self.objects.switch_buffer(previous.id, binding.id)?;
+        if binding.id != 0 {
+            self.objects
+                .get_mut(binding.id, Kind::Buffer)?
+                .buffer_target = gl::ARRAY_BUFFER;
         }
-        self.indexed_uniforms.0[index] = binding;
-        // Both indexed binding APIs also change the generic target binding.
-        self.core_buffer_bindings.insert(target, id);
-        Ok(Value::Null)
+        Ok(())
     }
 
     pub(super) fn detach_indexed_uniform(&mut self, id: u32) -> Result<()> {

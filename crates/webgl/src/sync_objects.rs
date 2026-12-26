@@ -43,108 +43,120 @@ impl WebGl {
         if self.options.api != ApiVersion::Two {
             return Err(gl::INVALID_OPERATION);
         }
-        if c.op == "fenceSync" {
-            if c.u(0)? != CONDITION {
-                return Err(gl::INVALID_ENUM);
-            }
-            if c.u(1)? != 0 {
-                return Err(gl::INVALID_VALUE);
-            }
-            if self.sync_objects.records.len() >= MAX_OBJECTS {
-                return Err(gl::OUT_OF_MEMORY);
-            }
-            let id = super::objects::next_browser_name()?;
-            let native = unsafe { (self.core.as_ref().unwrap().sync.fence)(CONDITION, 0) };
-            self.driver_result()?;
-            if native.is_null() {
-                return Err(gl::OUT_OF_MEMORY);
-            }
-            self.sync_objects.records.insert(
-                id,
-                Record {
-                    native,
-                    status: UNSIGNALED,
-                },
-            );
-            return Ok(json!(id));
-        }
-        let id = c.u(0)?;
-        if c.op == "isSync" {
-            return Ok(json!(self.sync_objects.records.contains_key(&id)));
-        }
-        if c.op == "deleteSync" && id == 0 {
-            return Ok(Value::Null);
-        }
-        let record = self
-            .sync_objects
-            .records
-            .get(&id)
-            .ok_or(gl::INVALID_OPERATION)?;
-        let native = record.native;
-        let status = record.status;
         match c.op.as_str() {
-            "deleteSync" => {
-                unsafe { (self.core.as_ref().unwrap().sync.delete)(native) };
-                self.driver_result()?;
-                self.sync_objects.records.remove(&id);
-                Ok(Value::Null)
+            "fenceSync" => self.fence_sync(c),
+            "isSync" => {
+                let id = c.u(0)?;
+                Ok(json!(self.sync_objects.records.contains_key(&id)))
             }
-            "clientWaitSync" => {
-                let flags = c.u(1)?;
-                // The admitted maximum is zero; do not block the renderer owner
-                // or other contexts behind a user-specified GPU wait.
-                if flags & !1 != 0 || c.i.get(2) != Some(&0) {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                if status == UNSIGNALED {
-                    if flags == 1 {
-                        unsafe { gl::Flush() };
-                    }
-                    self.driver_result()?;
-                    return Ok(json!(TIMEOUT));
-                }
-                let result =
-                    unsafe { (self.core.as_ref().unwrap().sync.client_wait)(native, flags, 0) };
-                self.driver_result()?;
-                Ok(json!(result))
-            }
-            "waitSync" => {
-                if c.u(1)? != 0 || c.i.get(2) != Some(&-1) {
-                    return Err(gl::INVALID_VALUE);
-                }
-                // TIMEOUT_IGNORED is all 64 bits, never a rounded JS Number.
-                unsafe { (self.core.as_ref().unwrap().sync.server_wait)(native, 0, u64::MAX) };
-                self.driver_result()?;
-                Ok(Value::Null)
-            }
-            "getSyncParameter" => {
-                let pname = c.u(1)?;
-                if ![0x9112, 0x9113, STATUS, 0x9115].contains(&pname) {
-                    return Err(gl::INVALID_ENUM);
-                }
-                if pname == STATUS {
-                    return Ok(json!(status));
-                }
-                let mut length = 0;
-                let mut value = 0;
-                unsafe {
-                    (self.core.as_ref().unwrap().sync.query)(
-                        native,
-                        pname,
-                        1,
-                        &mut length,
-                        &mut value,
-                    )
-                };
-                self.driver_result()?;
-                if length != 1 {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                Ok(json!(value))
-            }
+            "deleteSync" => self.delete_sync(c),
+            "clientWaitSync" => self.client_wait_sync(c),
+            "waitSync" => self.wait_sync(c),
+            "getSyncParameter" => self.sync_parameter(c),
             _ => Err(gl::INVALID_OPERATION),
         }
     }
+
+    fn sync_entries(&self) -> &Entries {
+        &self.core.as_ref().unwrap().sync
+    }
+
+    /// The driver's fence and the status published for the one a command names.
+    fn sync_target(&self, c: &Command) -> Result<(Handle, u32)> {
+        self.sync_objects
+            .records
+            .get(&c.u(0)?)
+            .map(|record| (record.native, record.status))
+            .ok_or(gl::INVALID_OPERATION)
+    }
+
+    fn fence_sync(&mut self, c: &Command) -> Result<Value> {
+        if c.u(0)? != CONDITION {
+            return Err(gl::INVALID_ENUM);
+        }
+        if c.u(1)? != 0 {
+            return Err(gl::INVALID_VALUE);
+        }
+        if self.sync_objects.records.len() >= MAX_OBJECTS {
+            return Err(gl::OUT_OF_MEMORY);
+        }
+        let id = super::objects::next_browser_name()?;
+        let native = unsafe { (self.sync_entries().fence)(CONDITION, 0) };
+        self.driver_result()?;
+        if native.is_null() {
+            return Err(gl::OUT_OF_MEMORY);
+        }
+        self.sync_objects.records.insert(
+            id,
+            Record {
+                native,
+                status: UNSIGNALED,
+            },
+        );
+        Ok(json!(id))
+    }
+
+    fn delete_sync(&mut self, c: &Command) -> Result<Value> {
+        let id = c.u(0)?;
+        if id == 0 {
+            return Ok(Value::Null);
+        }
+        let (native, _) = self.sync_target(c)?;
+        unsafe { (self.sync_entries().delete)(native) };
+        self.driver_result()?;
+        self.sync_objects.records.remove(&id);
+        Ok(Value::Null)
+    }
+
+    fn client_wait_sync(&mut self, c: &Command) -> Result<Value> {
+        let (native, status) = self.sync_target(c)?;
+        let flags = c.u(1)?;
+        // The admitted maximum is zero; do not block the renderer owner
+        // or other contexts behind a user-specified GPU wait.
+        if flags & !1 != 0 || c.i.get(2) != Some(&0) {
+            return Err(gl::INVALID_OPERATION);
+        }
+        if status == UNSIGNALED {
+            if flags == 1 {
+                unsafe { gl::Flush() };
+            }
+            self.driver_result()?;
+            return Ok(json!(TIMEOUT));
+        }
+        let result = unsafe { (self.sync_entries().client_wait)(native, flags, 0) };
+        self.driver_result()?;
+        Ok(json!(result))
+    }
+
+    fn wait_sync(&mut self, c: &Command) -> Result<Value> {
+        let (native, _) = self.sync_target(c)?;
+        if c.u(1)? != 0 || c.i.get(2) != Some(&-1) {
+            return Err(gl::INVALID_VALUE);
+        }
+        // TIMEOUT_IGNORED is all 64 bits, never a rounded JS Number.
+        unsafe { (self.sync_entries().server_wait)(native, 0, u64::MAX) };
+        self.driver_reply()
+    }
+
+    fn sync_parameter(&mut self, c: &Command) -> Result<Value> {
+        let (native, status) = self.sync_target(c)?;
+        let pname = c.u(1)?;
+        if ![0x9112, 0x9113, STATUS, 0x9115].contains(&pname) {
+            return Err(gl::INVALID_ENUM);
+        }
+        if pname == STATUS {
+            return Ok(json!(status));
+        }
+        let mut length = 0;
+        let mut value = 0;
+        unsafe { (self.sync_entries().query)(native, pname, 1, &mut length, &mut value) };
+        self.driver_result()?;
+        if length != 1 {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok(json!(value))
+    }
+
     pub(super) fn publish_sync_results(&mut self) -> Result<()> {
         let function = self
             .core

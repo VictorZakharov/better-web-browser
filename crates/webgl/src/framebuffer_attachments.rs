@@ -16,62 +16,63 @@ pub(super) struct Attachment {
     pub layer: Option<i32>,
 }
 
+/// Depth, stencil and their combination, which exist beside the color points.
+pub(super) fn is_depth_stencil_point(point: u32) -> bool {
+    [
+        gl::DEPTH_ATTACHMENT,
+        gl::STENCIL_ATTACHMENT,
+        DEPTH_STENCIL_ATTACHMENT,
+    ]
+    .contains(&point)
+}
+
 impl WebGl {
-    pub(super) fn attach_framebuffer(&mut self, c: &Command) -> Result<()> {
-        if c.u(0)? != gl::FRAMEBUFFER {
-            return Err(gl::INVALID_ENUM);
+    pub(super) fn require_attachment_point(&self, point: u32) -> Result<()> {
+        if self.color_attachment_allowed(point) || is_depth_stencil_point(point) {
+            Ok(())
+        } else {
+            Err(gl::INVALID_ENUM)
         }
+    }
+
+    pub(super) fn attach_framebuffer(&mut self, c: &Command) -> Result<()> {
+        super::framebuffers::require_target(c, gl::FRAMEBUFFER)?;
         if self.framebuffer == 0 {
             return Err(gl::INVALID_OPERATION);
         }
         let point = c.u(1)?;
-        if !self.color_attachment_allowed(point)
-            && ![
-                gl::DEPTH_ATTACHMENT,
-                gl::STENCIL_ATTACHMENT,
-                DEPTH_STENCIL_ATTACHMENT,
-            ]
-            .contains(&point)
-        {
-            return Err(gl::INVALID_ENUM);
+        self.require_attachment_point(point)?;
+        let (kind, target) = legacy_attachment_source(c)?;
+        let attachment = self.attachment(c.u(3)?, kind, (target, 0, None))?;
+        self.replace_attachment(point, attachment)
+    }
+
+    /// The live object `id` as an attachment; zero detaches.
+    pub(super) fn attachment(
+        &self,
+        id: u32,
+        kind: Kind,
+        (target, level, layer): (u32, i32, Option<i32>),
+    ) -> Result<Option<Attachment>> {
+        if id == 0 {
+            return Ok(None);
         }
-        let texture = c.op == "framebufferTexture2D";
-        let target = c.u(2)?;
-        if texture {
-            if target != gl::TEXTURE_2D
-                && !(gl::TEXTURE_CUBE_MAP_POSITIVE_X..=gl::TEXTURE_CUBE_MAP_NEGATIVE_Z)
-                    .contains(&target)
-            {
-                return Err(gl::INVALID_ENUM);
-            }
-            if c.n(4)? != 0 {
-                return Err(gl::INVALID_VALUE);
-            }
-        } else if target != gl::RENDERBUFFER {
-            return Err(gl::INVALID_ENUM);
+        let object = self.objects.get(id, kind)?;
+        if object.pending_delete {
+            return Err(gl::INVALID_OPERATION);
         }
-        let kind = if texture {
-            Kind::Texture
-        } else {
-            Kind::Renderbuffer
-        };
-        let id = c.u(3)?;
-        let attachment = if id == 0 {
-            None
-        } else {
-            let object = self.objects.get(id, kind)?;
-            if object.pending_delete {
-                return Err(gl::INVALID_OPERATION);
-            }
-            Some(Attachment {
-                id,
-                native: object.native,
-                kind,
-                target,
-                level: 0,
-                layer: None,
-            })
-        };
+        Ok(Some(Attachment {
+            id,
+            native: object.native,
+            kind,
+            target,
+            level,
+            layer,
+        }))
+    }
+
+    /// Set one point of the bound framebuffer, or keep all of them if the driver refuses.
+    fn replace_attachment(&mut self, point: u32, attachment: Option<Attachment>) -> Result<()> {
         let previous = self
             .objects
             .get(self.framebuffer, Kind::Framebuffer)?
@@ -129,6 +130,23 @@ impl WebGl {
         }
         Ok(())
     }
+}
+
+/// The kind and image target of a WebGL1 attachment, which has level zero only.
+fn legacy_attachment_source(c: &Command) -> Result<(Kind, u32)> {
+    let target = c.u(2)?;
+    if c.op != "framebufferTexture2D" {
+        return if target == gl::RENDERBUFFER {
+            Ok((Kind::Renderbuffer, target))
+        } else {
+            Err(gl::INVALID_ENUM)
+        };
+    }
+    super::texture_targets::image_slot(target)?;
+    if c.n(4)? != 0 {
+        return Err(gl::INVALID_VALUE);
+    }
+    Ok((Kind::Texture, target))
 }
 
 fn apply(entries: &HashMap<u32, Attachment>, color_count: u32) {
