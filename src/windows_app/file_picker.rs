@@ -55,22 +55,7 @@ impl BrowserState {
         if request.validate().is_err() {
             return;
         }
-        let Some((sink, session, origin)) = self.tabs.get_mut(tab_id).and_then(|tab| {
-            if !tab.navigation.owns_document(request.document) {
-                return None;
-            }
-            let renderer = tab.renderer_session.as_ref()?;
-            let origin = tab
-                .renderer_fetches
-                .resolve_client(request.document, &tab.reader_url, request.client)
-                .ok()
-                .map(|owner| owner.origin);
-            Some((
-                renderer.file_picker_update_sink(request.document),
-                renderer.snapshot().session_id,
-                origin,
-            ))
-        }) else {
+        let Some((sink, session, origin)) = self.file_picker_route(tab_id, &request) else {
             return;
         };
         let identity = PickerIdentity::for_request(tab_id, &request, session);
@@ -87,6 +72,76 @@ impl BrowserState {
             return;
         }
 
+        let selection = self.select_files(identity, &request);
+        if !self.file_picker_request_is_current(identity, &request, &origin) {
+            return;
+        }
+        if let Some(files) = self.read_selection(selection, &sink, &request)
+            && self.file_picker_request_is_current(identity, &request, &origin)
+        {
+            let _ = send_files(&sink, &request, &files);
+        }
+    }
+
+    fn file_picker_route(
+        &mut self,
+        tab_id: TabId,
+        request: &FilePickerRequest,
+    ) -> Option<(FilePickerUpdateSink, u64, Option<Origin>)> {
+        let tab = self.tabs.get_mut(tab_id)?;
+        if !tab.navigation.owns_document(request.document) {
+            return None;
+        }
+        let renderer = tab.renderer_session.as_ref()?;
+        let origin = tab
+            .renderer_fetches
+            .resolve_client(request.document, &tab.reader_url, request.client)
+            .ok()
+            .map(|owner| owner.origin);
+        Some((
+            renderer.file_picker_update_sink(request.document),
+            renderer.snapshot().session_id,
+            origin,
+        ))
+    }
+
+    /// Reads the chosen files, or tells the page why there are none.
+    fn read_selection(
+        &mut self,
+        selection: FileSelection,
+        sink: &FilePickerUpdateSink,
+        request: &FilePickerRequest,
+    ) -> Option<Vec<snapshot::SelectedFile>> {
+        match selection {
+            FileSelection::Superseded => {}
+            FileSelection::Canceled => {
+                let _ = sink.try_send(FilePickerUpdate::Canceled {
+                    document: request.document,
+                    request_id: request.request_id,
+                });
+            }
+            FileSelection::Failed => send_failed(sink, request),
+            FileSelection::Chosen(paths) => {
+                if let Ok(files) = snapshot::read_selected(&paths, request.multiple) {
+                    return Some(files);
+                }
+                send_failed(sink, request);
+                unsafe {
+                    self.set_status(
+                        "File selection could not be read; choose fewer or smaller files.",
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    /// Runs the native dialog for exactly this request.
+    fn select_files(
+        &mut self,
+        identity: PickerIdentity,
+        request: &FilePickerRequest,
+    ) -> FileSelection {
         // Show pumps a nested Windows message loop. Pin the exact request before entering it.
         self.file_picker_open = Some(identity);
         let selection =
@@ -94,69 +149,14 @@ impl BrowserState {
                 .select(self.window, request.multiple, &request.accept);
         let still_open = self.file_picker_open == Some(identity);
         self.file_picker_open = None;
-        if !still_open || !self.file_picker_request_is_current(identity, &request, &origin) {
-            return;
+        if !still_open {
+            return FileSelection::Superseded;
         }
-        let paths = match selection {
-            Ok(Some(paths)) => paths,
-            Ok(None) => {
-                let _ = sink.try_send(FilePickerUpdate::Canceled {
-                    document: request.document,
-                    request_id: request.request_id,
-                });
-                return;
-            }
-            Err(()) => {
-                send_failed(&sink, &request);
-                return;
-            }
-        };
-        let files = match snapshot::read_selected(&paths, request.multiple) {
-            Ok(files) => files,
-            Err(()) => {
-                send_failed(&sink, &request);
-                unsafe {
-                    self.set_status(
-                        "File selection could not be read; choose fewer or smaller files.",
-                    );
-                }
-                return;
-            }
-        };
-        if !self.file_picker_request_is_current(identity, &request, &origin) {
-            return;
+        match selection {
+            Ok(Some(paths)) => FileSelection::Chosen(paths),
+            Ok(None) => FileSelection::Canceled,
+            Err(()) => FileSelection::Failed,
         }
-        let metadata = files.iter().map(|file| file.metadata.clone()).collect();
-        if sink
-            .try_send(FilePickerUpdate::Start {
-                document: request.document,
-                request_id: request.request_id,
-                files: metadata,
-            })
-            .is_err()
-        {
-            return;
-        }
-        for (index, file) in files.iter().enumerate() {
-            for (chunk_index, bytes) in file.bytes.chunks(MAX_FILE_PICKER_CHUNK_BYTES).enumerate() {
-                if sink
-                    .try_send(FilePickerUpdate::Chunk {
-                        document: request.document,
-                        request_id: request.request_id,
-                        file_index: index as u8,
-                        offset: (chunk_index * MAX_FILE_PICKER_CHUNK_BYTES) as u32,
-                        bytes: bytes.to_vec(),
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        }
-        let _ = sink.try_send(FilePickerUpdate::End {
-            document: request.document,
-            request_id: request.request_id,
-        });
     }
 
     fn file_picker_request_is_current(
@@ -188,6 +188,42 @@ impl BrowserState {
                     .is_ok_and(|client| client.origin == *origin)
         })
     }
+}
+
+enum FileSelection {
+    Chosen(Vec<PathBuf>),
+    Canceled,
+    Failed,
+    /// Another request replaced this one while the dialog was open.
+    Superseded,
+}
+
+/// Streams the metadata and contents, stopping at the first refused update.
+fn send_files(
+    sink: &FilePickerUpdateSink,
+    request: &FilePickerRequest,
+    files: &[snapshot::SelectedFile],
+) -> Result<(), String> {
+    sink.try_send(FilePickerUpdate::Start {
+        document: request.document,
+        request_id: request.request_id,
+        files: files.iter().map(|file| file.metadata.clone()).collect(),
+    })?;
+    for (index, file) in files.iter().enumerate() {
+        for (chunk_index, bytes) in file.bytes.chunks(MAX_FILE_PICKER_CHUNK_BYTES).enumerate() {
+            sink.try_send(FilePickerUpdate::Chunk {
+                document: request.document,
+                request_id: request.request_id,
+                file_index: index as u8,
+                offset: (chunk_index * MAX_FILE_PICKER_CHUNK_BYTES) as u32,
+                bytes: bytes.to_vec(),
+            })?;
+        }
+    }
+    sink.try_send(FilePickerUpdate::End {
+        document: request.document,
+        request_id: request.request_id,
+    })
 }
 
 fn may_show_picker(benchmark: bool, visible: bool, iconic: bool, foreground: bool) -> bool {

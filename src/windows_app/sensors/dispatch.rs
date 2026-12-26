@@ -156,107 +156,124 @@ impl BrowserState {
             reject(&sink, &request);
             return;
         }
-        let origin = owner.origin.serialize();
-        let eligible = self.sensor_foreground(tab_id);
-        let sensor_owner = SensorOwner {
-            tab: tab_id,
-            document: request.document,
-            session_id,
+        let intent = SensorIntent {
+            eligible: self.sensor_foreground(tab_id),
+            authority: SensorAuthority {
+                tab: tab_id,
+                document: request.document,
+                session_id,
+                origin: owner.origin.serialize(),
+            },
+            sink,
+            request,
         };
-        let authority = SensorAuthority {
-            tab: tab_id,
-            document: request.document,
-            session_id,
-            origin: origin.clone(),
-        };
-        match request.action {
+        self.apply_sensor_intent(intent);
+    }
+
+    fn apply_sensor_intent(&mut self, intent: SensorIntent) {
+        match intent.request.action {
             SensorAction::RequestPermission { kind, absolute } => {
-                let permission_kind = if absolute {
-                    SensorKind::OrientationAbsoluteLegacy
-                } else {
-                    kind
-                };
-                if !matches!(kind, SensorKind::Orientation | SensorKind::Motion) {
-                    emit(
-                        &sink,
-                        &request,
-                        SensorEvent::Permission(SensorPermission::Denied),
-                    );
-                } else if let Some(permission) =
-                    self.app.sensor_service.permission(&origin, permission_kind)
-                {
-                    emit(&sink, &request, SensorEvent::Permission(permission));
-                } else if eligible
-                    && request.user_activation
-                    && self.has_transient_activation(tab_id, request.document)
-                {
-                    let permission = self.prompt_sensor_permission(&origin, permission_kind);
-                    if self.sensor_authority_is_current(&authority, &request) {
-                        self.app
-                            .sensor_service
-                            .decide(origin.clone(), permission_kind, permission);
-                        self.broadcast_permission_changes(&origin);
-                        emit(&sink, &request, SensorEvent::Permission(permission));
-                    } else {
-                        emit(&sink, &request, SensorEvent::Error(SensorError::NotAllowed));
-                    }
-                } else {
-                    // W3C Device Orientation §6: prompt state without transient
-                    // activation rejects rather than resolving to "denied".
-                    emit(&sink, &request, SensorEvent::Error(SensorError::NotAllowed));
-                }
+                let event = self.resolve_sensor_permission(&intent, kind, absolute);
+                emit(&intent.sink, &intent.request, event);
             }
-            SensorAction::Start { kind, .. } => {
-                let mut permission = self.app.sensor_service.permission(&origin, kind);
-                if permission.is_none()
-                    && matches!(
-                        kind,
-                        SensorKind::Accelerometer
-                            | SensorKind::LinearAcceleration
-                            | SensorKind::Gravity
-                            | SensorKind::Gyroscope
-                            | SensorKind::Magnetometer
-                            | SensorKind::AbsoluteOrientation
-                            | SensorKind::RelativeOrientation
-                            | SensorKind::AmbientLight
-                    )
-                    && eligible
-                {
-                    let prompted = self.prompt_sensor_permission(&origin, kind);
-                    if !self.sensor_authority_is_current(&authority, &request) {
-                        emit(&sink, &request, SensorEvent::Error(SensorError::NotAllowed));
-                        return;
-                    }
-                    self.app
-                        .sensor_service
-                        .decide(origin.clone(), kind, prompted);
-                    self.broadcast_permission_changes(&origin);
-                    permission = Some(prompted);
-                }
-                if !self.sensor_authority_is_current(&authority, &request)
-                    || permission != Some(SensorPermission::Granted)
-                {
-                    emit(&sink, &request, SensorEvent::Error(SensorError::NotAllowed));
-                } else {
-                    self.sync_sensor_visibility();
-                    let request_id = request.request_id;
-                    if self
-                        .app
-                        .sensor_service
-                        .send(sensor_owner, request, sink.clone())
-                        .is_err()
-                    {
-                        let _ = sink.try_send(SensorUpdate {
-                            document: sensor_owner.document,
-                            request_id,
-                            event: SensorEvent::Error(SensorError::NotReadable),
-                        });
-                    }
-                }
-            }
+            SensorAction::Start { kind, .. } => self.start_sensor(intent, kind),
             SensorAction::Stop { .. } => {
-                let _ = self.app.sensor_service.send(sensor_owner, request, sink);
+                let owner = intent.owner();
+                let _ = self
+                    .app
+                    .sensor_service
+                    .send(owner, intent.request, intent.sink);
             }
+        }
+    }
+
+    fn resolve_sensor_permission(
+        &mut self,
+        intent: &SensorIntent,
+        kind: SensorKind,
+        absolute: bool,
+    ) -> SensorEvent {
+        let permission_kind = if absolute {
+            SensorKind::OrientationAbsoluteLegacy
+        } else {
+            kind
+        };
+        if !matches!(kind, SensorKind::Orientation | SensorKind::Motion) {
+            return SensorEvent::Permission(SensorPermission::Denied);
+        }
+        let authority = &intent.authority;
+        if let Some(permission) = self
+            .app
+            .sensor_service
+            .permission(&authority.origin, permission_kind)
+        {
+            return SensorEvent::Permission(permission);
+        }
+        let may_prompt = intent.eligible
+            && intent.request.user_activation
+            && self.has_transient_activation(authority.tab, authority.document);
+        // W3C Device Orientation §6: prompt state without transient
+        // activation rejects rather than resolving to "denied".
+        may_prompt
+            .then(|| self.decide_sensor_permission(intent, permission_kind))
+            .flatten()
+            .map_or(
+                SensorEvent::Error(SensorError::NotAllowed),
+                SensorEvent::Permission,
+            )
+    }
+
+    /// Asks the user. Returns `None`, recording nothing, if the page changed meanwhile.
+    fn decide_sensor_permission(
+        &mut self,
+        intent: &SensorIntent,
+        kind: SensorKind,
+    ) -> Option<SensorPermission> {
+        let origin = &intent.authority.origin;
+        let permission = self.prompt_sensor_permission(origin, kind);
+        if !self.sensor_authority_is_current(&intent.authority, &intent.request) {
+            return None;
+        }
+        self.app
+            .sensor_service
+            .decide(origin.clone(), kind, permission);
+        self.broadcast_permission_changes(origin);
+        Some(permission)
+    }
+
+    fn start_sensor(&mut self, intent: SensorIntent, kind: SensorKind) {
+        let mut permission = self
+            .app
+            .sensor_service
+            .permission(&intent.authority.origin, kind);
+        if permission.is_none() && prompts_on_start(kind) && intent.eligible {
+            permission = self.decide_sensor_permission(&intent, kind);
+        }
+        if permission != Some(SensorPermission::Granted)
+            || !self.sensor_authority_is_current(&intent.authority, &intent.request)
+        {
+            emit(
+                &intent.sink,
+                &intent.request,
+                SensorEvent::Error(SensorError::NotAllowed),
+            );
+            return;
+        }
+        self.sync_sensor_visibility();
+        let owner = intent.owner();
+        let SensorIntent { sink, request, .. } = intent;
+        let request_id = request.request_id;
+        if self
+            .app
+            .sensor_service
+            .send(owner, request, sink.clone())
+            .is_err()
+        {
+            let _ = sink.try_send(SensorUpdate {
+                document: owner.document,
+                request_id,
+                event: SensorEvent::Error(SensorError::NotReadable),
+            });
         }
     }
 
@@ -293,6 +310,40 @@ impl BrowserState {
             SensorPermission::Denied
         }
     }
+}
+
+/// A validated sensor request from the page that may make it.
+struct SensorIntent {
+    sink: SensorUpdateSink,
+    request: SensorRequest,
+    authority: SensorAuthority,
+    /// The tab was visible and active when the request arrived.
+    eligible: bool,
+}
+
+impl SensorIntent {
+    fn owner(&self) -> SensorOwner {
+        SensorOwner {
+            tab: self.authority.tab,
+            document: self.authority.document,
+            session_id: self.authority.session_id,
+        }
+    }
+}
+
+/// Generic Sensor kinds ask on first use; Device Orientation asks through `requestPermission`.
+fn prompts_on_start(kind: SensorKind) -> bool {
+    matches!(
+        kind,
+        SensorKind::Accelerometer
+            | SensorKind::LinearAcceleration
+            | SensorKind::Gravity
+            | SensorKind::Gyroscope
+            | SensorKind::Magnetometer
+            | SensorKind::AbsoluteOrientation
+            | SensorKind::RelativeOrientation
+            | SensorKind::AmbientLight
+    )
 }
 
 fn trustworthy_sensor_origin(origin: &Origin) -> bool {

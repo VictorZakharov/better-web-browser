@@ -210,42 +210,61 @@ fn execute(
             return json!({"kind":"error","name":"DataError","message":"Invalid storage request"});
         }
     };
-    if matches!(request, Request::StorageEstimate) {
-        return match StorageEstimate::for_origin(
-            &job.origin_url,
-            local_storage,
-            database,
-            cache_storage,
-        ) {
-            Ok(estimate) => json!({"kind":"storageEstimate","value":estimate}),
-            Err(_) => {
-                json!({"kind":"error","name":"UnknownError", "message":"Storage estimate is unavailable"})
-            }
-        };
-    }
-    if let Request::Cache { command } = request {
-        let result = cache_storage.execute(&job.origin_url, command);
-        return match result {
-            Ok(value) => {
-                let reply = json!({"kind":"cache","value":value});
-                if reply.to_string().len() <= better_web_browser::limits::MAX_INDEXED_DB_IPC_BYTES {
-                    reply
-                } else {
-                    json!({"kind":"error","name":"QuotaExceededError","message":"CacheStorage result exceeds the IPC limit"})
+    match request {
+        Request::StorageEstimate => {
+            let estimate = StorageEstimate::for_origin(
+                &job.origin_url,
+                local_storage,
+                database,
+                cache_storage,
+            );
+            match estimate {
+                Ok(estimate) => json!({"kind":"storageEstimate","value":estimate}),
+                Err(_) => {
+                    json!({"kind":"error","name":"UnknownError", "message":"Storage estimate is unavailable"})
                 }
             }
-            Err(error) => json!({
-                "kind":"error",
-                "name":error.name(),
-                "message": if matches!(error, better_web_browser::cache_storage::CacheError::Persistence(_)) {
-                    "CacheStorage is unavailable".to_string()
-                } else { error.to_string() },
-            }),
-        };
+        }
+        Request::Cache { command } => execute_cache(cache_storage, &job.origin_url, command),
+        request => execute_indexed_db(database, job, sessions, request),
     }
+}
+
+fn execute_cache(cache_storage: &CacheStorage, origin_url: &str, command: CacheCommand) -> Value {
+    match cache_storage.execute(origin_url, command) {
+        Ok(value) => within_ipc_limit(json!({"kind":"cache","value":value}), "CacheStorage"),
+        Err(error) => json!({
+            "kind":"error",
+            "name":error.name(),
+            "message": if matches!(error, better_web_browser::cache_storage::CacheError::Persistence(_)) {
+                "CacheStorage is unavailable".to_string()
+            } else { error.to_string() },
+        }),
+    }
+}
+
+/// Replaces a reply that is too large for one IPC message by a quota error.
+fn within_ipc_limit(reply: Value, store: &str) -> Value {
+    if reply.to_string().len() <= better_web_browser::limits::MAX_INDEXED_DB_IPC_BYTES {
+        return reply;
+    }
+    json!({
+        "kind":"error",
+        "name":"QuotaExceededError",
+        "message":format!("{store} result exceeds the IPC limit"),
+    })
+}
+
+fn execute_indexed_db(
+    database: &IndexedDb,
+    job: &Job,
+    sessions: &mut HashMap<SessionKey, SessionValue>,
+    request: Request,
+) -> Value {
     let result = match request {
-        Request::StorageEstimate => unreachable!("handled above"),
-        Request::Cache { .. } => unreachable!("handled above"),
+        Request::StorageEstimate | Request::Cache { .. } => {
+            unreachable!("not an IndexedDB request")
+        }
         Request::Open { name } => database
             .inspect(&job.origin_url, &name)
             .map(|info| json!({"kind":"open","info":info})),
@@ -295,14 +314,7 @@ fn execute(
             .map(|old_version| json!({"kind":"delete","oldVersion":old_version})),
     };
     match result {
-        Ok(value)
-            if value.to_string().len() <= better_web_browser::limits::MAX_INDEXED_DB_IPC_BYTES =>
-        {
-            value
-        }
-        Ok(_) => {
-            json!({"kind":"error","name":"QuotaExceededError","message":"IndexedDB result exceeds the IPC limit"})
-        }
+        Ok(value) => within_ipc_limit(value, "IndexedDB"),
         Err(error) => json!({
             "kind":"error",
             "name":error.name(),
