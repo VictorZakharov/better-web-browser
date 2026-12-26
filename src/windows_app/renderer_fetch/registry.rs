@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 pub(in crate::windows_app) struct RendererFetchRegistry {
     pub(super) clients: Arc<Mutex<super::clients::Clients>>,
     pub(super) keepalive_budget: super::keepalive::Budget,
+    /// Set for the requests of one batch.
+    pub(super) interceptor: Option<crate::windows_app::worker_services::Interceptor>,
     requests: Arc<Mutex<HashMap<(DocumentId, u64), FetchController>>>,
 }
 

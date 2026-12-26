@@ -44,13 +44,14 @@ pub(super) struct RendererFetchBatch {
     pub(super) registry: RendererFetchRegistry,
     pub(super) sink: FetchResponseSink,
     pub(super) tab_router: super::browser_app::TabMessageRouter,
+    pub(super) services: super::worker_services::WorkerServices,
 }
 
 pub(super) use batch::spawn_fetch_batch;
 pub(in crate::windows_app) use clients::Client as RendererFetchClient;
-pub(super) use database::DatabaseWorker;
+pub(super) use database::{DatabaseWorker, submit_database_command};
 pub(super) use registry::RendererFetchRegistry;
-pub(in crate::windows_app) use websocket::RendererWebSocketRegistry;
+pub(in crate::windows_app) use websocket::{RendererWebSocketRegistry, submit_websocket_command};
 
 fn validate_document_identity(active: DocumentId, requested: DocumentId) -> Result<(), FetchError> {
     if requested == active {

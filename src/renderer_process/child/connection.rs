@@ -25,6 +25,7 @@ mod state;
 mod task_diagnostics;
 mod wake_lock;
 mod websocket;
+mod worker_service;
 mod writer;
 
 pub(in crate::renderer_process::child) use self::fetch::PendingFetchBatch;
@@ -32,6 +33,7 @@ use self::fetch::state::FetchState;
 pub(in crate::renderer_process::child) use self::fetch::state::ScriptFetchDelivery;
 pub(in crate::renderer_process::child) use self::media::MediaOperationCompletion;
 use self::state::{IncomingDocumentState, IncomingStorageUpdate};
+pub(in crate::renderer_process::child) use self::writer::SharedWriter;
 use super::document::{DocumentRuntime, RendererTextSystem};
 use super::handle_test;
 use crate::limits::MAX_RENDERER_PRESENTATION_BYTES;
@@ -166,6 +168,10 @@ impl ChildConnection {
         media::acknowledge_renderer_progress(&mut self.writer, &mut self.last_processed_work_ack)
     }
 
+    pub(super) fn shared_writer(&self) -> SharedWriter {
+        self.writer.clone()
+    }
+
     pub(super) fn allocate_request_id(&mut self) -> u64 {
         let id = self.next_request_id;
         self.next_request_id = id.checked_add(1).unwrap_or(1);
@@ -223,6 +229,7 @@ impl ChildConnection {
             BrowserMessage::SensorUpdate(update) => self.deliver_sensor_update(update),
             BrowserMessage::ClipboardUpdate(update) => self.deliver_clipboard_update(update),
             BrowserMessage::CredentialUpdate(update) => self.deliver_credential_update(update),
+            BrowserMessage::WorkerServiceUpdate(update) => self.deliver_worker_service(update),
             BrowserMessage::FilePickerUpdate(update) => self.deliver_file_picker_update(update),
             BrowserMessage::BroadcastDelivery(delivery) => self.deliver_broadcast(delivery),
             BrowserMessage::AdvanceTime {

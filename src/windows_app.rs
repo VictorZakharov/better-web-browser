@@ -68,6 +68,7 @@ mod wake_lock;
 mod win32_helpers;
 mod window_dispatch;
 mod winrt_apartment;
+mod worker_services;
 use accessibility::AccessibilityState;
 use app_state::BrowserState;
 use benchmark::{BenchmarkRun, LaunchOptions};

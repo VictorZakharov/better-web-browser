@@ -34,6 +34,12 @@ pub enum ScriptWorkerAction {
     Terminate {
         id: u32,
     },
+    /// A message to the browser about a shared or service worker.
+    Service {
+        channel: u32,
+        client: crate::fetch::RequestClient,
+        payload: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -134,6 +140,22 @@ pub(super) fn worker_host_call(
                 });
             Ok(Some(JsValue::from(id)))
         }
+        "workerServiceSend" => worker_service_send(args, state).map(Some),
+        // The controller's record, or `null`. An empty reply means this document has no service
+        // workers: they need a secure context, and a frame's ancestors are not checked yet.
+        "serviceWorkerContext" => {
+            let available = !state.embedded
+                && !state.fetch_client.opaque
+                && state.document_origin.is_potentially_trustworthy()
+                && state.document_url.starts_with("http");
+            Ok(Some(js_string(if !available {
+                String::new()
+            } else if state.service_worker_controller.is_empty() {
+                "null".into()
+            } else {
+                state.service_worker_controller.clone()
+            })))
+        }
         "workerPostMessage" => {
             let id = argument_id(args, 1);
             if state.worker_identifiers.borrow().owner(id) != Some(state.document.id()) {
@@ -185,6 +207,46 @@ pub(super) fn worker_host_call(
         }
         _ => Ok(None),
     }
+}
+
+fn worker_service_send(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let payload = argument_string(args, 2)?;
+    if payload.len() > crate::renderer_protocol::MAX_WORKER_SERVICE_PAYLOAD_BYTES {
+        return Err(JsNativeError::range()
+            .with_message("The worker message exceeds the browser limit")
+            .into());
+    }
+    let mut identifiers = state.fetch_identifiers.borrow_mut();
+    let channel = match argument_id(args, 1) {
+        0 => identifiers.allocate(state.document.id())?,
+        channel if identifiers.owner(channel) == Some(state.document.id()) => channel,
+        _ => {
+            return Err(JsNativeError::typ()
+                .with_message("Unknown worker channel")
+                .into());
+        }
+    };
+    drop(identifiers);
+    state
+        .pending_worker_actions
+        .push(ScriptWorkerAction::Service {
+            channel,
+            client: state.fetch_client,
+            payload,
+        });
+    Ok(JsValue::from(channel))
+}
+
+pub(super) fn deliver_worker_service(
+    context: &mut Context,
+    channel: u32,
+    payload: String,
+) -> JsResult<()> {
+    context.call_global(
+        "__receiveWorkerService",
+        &[JsValue::from(channel), js_string(payload)],
+    )?;
+    context.run_jobs()
 }
 
 pub(super) fn deliver_worker_event(

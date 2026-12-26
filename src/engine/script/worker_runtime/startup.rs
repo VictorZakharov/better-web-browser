@@ -5,6 +5,8 @@ pub(crate) struct WorkerExecutionPolicy {
     pub policy: Arc<crate::fetch::csp::PolicyContainer>,
     pub creator_secure_context: bool,
     pub cancellation: ScriptCancellation,
+    /// The browser's description of a shared or service worker. Empty for a dedicated worker.
+    pub service_info: String,
 }
 
 impl WorkerRuntime {
@@ -63,6 +65,7 @@ impl WorkerRuntime {
                 policy,
                 creator_secure_context,
                 cancellation: ScriptCancellation::default(),
+                service_info: String::new(),
             },
         )
     }
@@ -87,6 +90,7 @@ impl WorkerRuntime {
                 policy: Arc::new(crate::fetch::csp::PolicyContainer::default()),
                 creator_secure_context: true,
                 cancellation,
+                service_info: String::new(),
             },
         )
     }
@@ -103,6 +107,7 @@ impl WorkerRuntime {
             policy,
             creator_secure_context,
             cancellation,
+            service_info,
         } = execution;
         let module_loader = Rc::new(WebModuleLoader::new());
         let host = Rc::new(RefCell::new(WorkerHostState::new(
@@ -113,6 +118,7 @@ impl WorkerRuntime {
             source_loader,
             policy,
         )));
+        host.borrow_mut().service_info = service_info;
         let mut outcome = WorkerRuntimeOutcome::default();
         let mut context = match Context::with_cancellation(
             HostBridge::Worker(Rc::downgrade(&host)),

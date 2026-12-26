@@ -97,6 +97,7 @@ fn html_css_and_javascript_produce_a_real_renderer_presentation() {
                 },
                 prefers_dark_color_scheme: false,
                 notification_permission: NotificationPermission::Default,
+                service_worker_controller: String::new(),
             },
             DocumentState {
                 cookie_version: 1,

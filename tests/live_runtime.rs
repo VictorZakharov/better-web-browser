@@ -74,6 +74,8 @@ mod reload;
 mod resize_observers;
 #[path = "live_runtime/scrolling.rs"]
 mod scrolling;
+#[path = "live_runtime/service_workers.rs"]
+mod service_workers;
 #[path = "live_runtime/speech.rs"]
 mod speech;
 #[path = "live_runtime/stacking.rs"]

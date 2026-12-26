@@ -211,6 +211,7 @@ impl DocumentRuntime {
                     state.local_storage,
                     state.session_storage,
                     start.notification_permission,
+                    start.service_worker_controller,
                     !runtime.diagnostic_selectors.is_empty(),
                     runtime.script_layout_flush_callback(),
                 )

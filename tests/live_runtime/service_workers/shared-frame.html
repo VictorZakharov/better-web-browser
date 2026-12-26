@@ -1,0 +1,4 @@
+<!doctype html><script>
+const worker = new SharedWorker('/shared.js', 'counter');
+worker.port.onmessage = event => parent.postMessage(event.data.visitors, '*');
+</script>

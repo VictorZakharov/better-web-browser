@@ -155,6 +155,9 @@ impl BrowserState {
                 RendererEvent::CredentialRequest(request) => {
                     self.handle_credential_request(id, request);
                 }
+                RendererEvent::WorkerServiceRequest(request) => {
+                    self.handle_worker_service_request(id, request);
+                }
                 RendererEvent::FilePickerRequest(request) => {
                     self.handle_file_picker_request(id, request);
                 }
@@ -381,6 +384,7 @@ impl BrowserState {
             registry,
             sink,
             tab_router: self.app.tab_router.clone(),
+            services: self.app.worker_services.clone(),
         });
         if let Err(error) = result {
             self.contain_page_engine_failure(id, error);

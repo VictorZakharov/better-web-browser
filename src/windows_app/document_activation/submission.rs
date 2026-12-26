@@ -36,7 +36,14 @@ impl BrowserState {
                 return;
             }
         };
+        let service_worker_controller = self.app.worker_services.document_created(
+            self.id,
+            document,
+            &page.final_url,
+            session.worker_service_sink(document),
+        );
         let start = DocumentStart {
+            service_worker_controller,
             notification_permission: self
                 .app
                 .notifications

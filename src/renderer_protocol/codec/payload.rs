@@ -20,6 +20,7 @@ mod storage_sync;
 mod test_command;
 mod wake_lock;
 mod websocket;
+mod worker_service;
 
 use self::document::{
     decode_browser_document, decode_renderer_document, encode_browser_document,
@@ -132,6 +133,9 @@ pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>),
         BrowserMessage::CredentialUpdate(update) => {
             return credential::encode_update(update).map(|bytes| (0x0261, bytes));
         }
+        BrowserMessage::WorkerServiceUpdate(update) => {
+            return worker_service::encode_update(update).map(|bytes| (0x0271, bytes));
+        }
         BrowserMessage::FilePickerUpdate(update) => {
             return file_picker::encode_update(update).map(|bytes| (0x0241, bytes));
         }
@@ -224,6 +228,7 @@ pub(super) fn decode_browser(kind: u16, payload: &[u8]) -> Result<BrowserMessage
         0x01d1 => sensor::decode_update(payload).map(BrowserMessage::SensorUpdate),
         0x01f1 => clipboard::decode_update(payload).map(BrowserMessage::ClipboardUpdate),
         0x0261 => credential::decode_update(payload).map(BrowserMessage::CredentialUpdate),
+        0x0271 => worker_service::decode_update(payload).map(BrowserMessage::WorkerServiceUpdate),
         0x0241 => file_picker::decode_update(payload).map(BrowserMessage::FilePickerUpdate),
         0x0201 => {
             broadcast_channel::decode_delivery(payload).map(BrowserMessage::BroadcastDelivery)
@@ -278,6 +283,9 @@ pub(super) fn encode_renderer(message: &RendererMessage) -> Result<(u16, Vec<u8>
         }
         RendererMessage::CredentialRequest(request) => {
             return credential::encode_request(request).map(|bytes| (0x0260, bytes));
+        }
+        RendererMessage::WorkerServiceRequest(request) => {
+            return worker_service::encode_request(request).map(|bytes| (0x0270, bytes));
         }
         RendererMessage::FilePickerRequest(request) => {
             return file_picker::encode_request(request).map(|bytes| (0x0240, bytes));
@@ -368,6 +376,9 @@ pub(super) fn decode_renderer(kind: u16, payload: &[u8]) -> Result<RendererMessa
         0x01d0 => sensor::decode_request(payload).map(RendererMessage::SensorRequest),
         0x01f0 => clipboard::decode_request(payload).map(RendererMessage::ClipboardRequest),
         0x0260 => credential::decode_request(payload).map(RendererMessage::CredentialRequest),
+        0x0270 => {
+            worker_service::decode_request(payload).map(RendererMessage::WorkerServiceRequest)
+        }
         0x0240 => file_picker::decode_request(payload).map(RendererMessage::FilePickerRequest),
         0x0200 => broadcast_channel::decode_command(payload).map(RendererMessage::BroadcastCommand),
         0x0210 => wake_lock::decode_request(payload).map(RendererMessage::WakeLockRequest),

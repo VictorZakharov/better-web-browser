@@ -157,7 +157,7 @@ The source of truth for these values is `src/limits.rs`.
 - Synchronous WinHTTP cancellation is cooperative around platform calls and between chunks; a call
   already inside WinHTTP may run until its configured timeout.
 - Cross-document `storage` event broadcast, dynamic imports/import
-  maps, Shared/Service Workers, and the wider browser API surface remain separate compatibility
+  maps, and the wider browser API surface remain separate compatibility
   work.
 - Storage property-name traps, lossless strings, bounded large values, and atomic batched
   persistence are now covered by [Web Storage values](../web-storage.md).

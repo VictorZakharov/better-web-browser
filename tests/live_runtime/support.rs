@@ -280,7 +280,7 @@ fn is_would_block(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::WouldBlock || error.raw_os_error() == Some(10035)
 }
 
-fn serve_fixture_connection(
+pub(super) fn serve_fixture_connection(
     mut stream: TcpStream,
     response_for: &dyn Fn(&str) -> FixtureResponse,
 ) -> Result<(), String> {

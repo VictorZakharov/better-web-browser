@@ -1,8 +1,7 @@
 # Browser-owned CacheStorage slice
 
-This slice implements Window and dedicated-worker `caches`, `CacheStorage`, and
-named `Cache` objects on potentially trustworthy origins. It is a Cache API foundation, **not** a
-Service Worker implementation or an HTML5test Service Worker score claim.
+This slice implements `caches`, `CacheStorage`, and named `Cache` objects for windows and all
+kinds of worker on potentially trustworthy origins. [Service workers](service-workers.md) build on it.
 
 The behavior is based on [Service Workers §5, Caches](https://w3c.github.io/ServiceWorker/v1/#cache-objects)
 and the [CacheStorage Web Platform Tests](https://github.com/web-platform-tests/wpt/tree/master/service-workers/cache-storage).
@@ -27,8 +26,7 @@ secure ones. A dedicated worker needs both a trustworthy entry-script origin
 and a secure owner. Its requests go through the existing worker origin-storage
 IPC, with the browser's committed worker-client origin deciding the storage
 partition. Insecure workers
-have no `caches`, `CacheStorage`, or `Cache` globals. Shared and service workers
-are not implemented, so this does not claim service-worker support.
+have no `caches`, `CacheStorage`, or `Cache` globals.
 
 Each origin has a 16 MiB serialized quota; the store has a 64 MiB serialized
 quota and individual response bodies are capped at 2 MiB. Storage uses an atomic

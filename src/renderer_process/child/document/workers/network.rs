@@ -108,6 +108,7 @@ pub(super) struct WorkerSourceRequest {
     pub(super) credentials: CredentialsMode,
     pub(super) creator_client: crate::fetch::RequestClient,
     pub(super) worker_client: crate::fetch::RequestClient,
+    pub(super) service: Option<super::service::WorkerService>,
 }
 
 pub(super) fn worker_source_request(
@@ -142,13 +143,18 @@ pub(super) fn worker_source_request(
     } else {
         source.worker_client
     };
-    request_network(&source.network, &source.cancelled, request)
+    request_network_waking(&source.network, &source.cancelled, request, || {
+        if let Some(service) = &source.service {
+            service.wake_host();
+        }
+    })
 }
 
-pub(super) fn request_network(
+fn request_network_waking(
     network: &mpsc::Sender<WorkerNetworkRequest>,
     cancelled: &Arc<AtomicBool>,
     request: FetchRequest,
+    wake: impl FnOnce(),
 ) -> Result<FetchResponse, FetchError> {
     let (reply, response) = mpsc::channel();
     network
@@ -158,6 +164,7 @@ pub(super) fn request_network(
             cancelled: cancelled.clone(),
         })
         .map_err(|_| FetchError::new(FetchErrorKind::Network, "Worker broker disconnected"))?;
+    wake();
     // importScripts is synchronous, but termination must not wait for its server.
     loop {
         if cancelled.load(Ordering::Acquire) {

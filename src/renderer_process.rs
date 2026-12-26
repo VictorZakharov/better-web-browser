@@ -12,7 +12,7 @@ pub use broker::{
     FilePickerUpdateSink, MediaCaptureSink, NavigationBody, NotificationUpdateSink,
     PermissionUpdateSink, RendererCrashSurface, RendererEvent, RendererExit, RendererExitReason,
     RendererMemoryEvidence, RendererSession, RendererSnapshot, RendererState, SensorUpdateSink,
-    SpeechUpdateSink, WebSocketEventSink,
+    SpeechUpdateSink, WebSocketEventSink, WorkerServiceSink,
 };
 pub use launcher::{RendererLaunchOptions, StartupFault};
 

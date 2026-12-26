@@ -66,6 +66,10 @@ impl ScriptRuntime {
         self.host.borrow_mut().audio_activated = activated;
     }
 
+    pub(crate) fn set_service_worker_controller(&mut self, controller: String) {
+        self.host.borrow_mut().service_worker_controller = controller;
+    }
+
     pub(crate) fn set_notification_permission(
         &mut self,
         permission: crate::renderer_protocol::NotificationPermission,

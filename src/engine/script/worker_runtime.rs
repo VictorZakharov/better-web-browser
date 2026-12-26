@@ -14,6 +14,8 @@ pub(crate) use startup::WorkerExecutionPolicy;
 pub struct WorkerRuntimeOutcome {
     pub messages: Vec<super::worker_message::WorkerMessage>,
     pub port_events: Vec<WorkerPortEvent>,
+    /// A shared or service worker's messages to the browser.
+    pub service_messages: Vec<String>,
     pub fetch_actions: Vec<ScriptFetchAction>,
     pub database_actions: Vec<super::network::ScriptDatabaseAction>,
     pub websocket_actions: Vec<super::network::ScriptWebSocketAction>,
@@ -82,6 +84,26 @@ impl WorkerRuntime {
         serialized: &str,
     ) -> WorkerRuntimeOutcome {
         self.dispatch_port_call("__dispatchWorkerPortMessage", endpoint, Some(serialized))
+    }
+
+    /// Whether a module worker is still waiting for a top-level `await`.
+    pub fn is_starting(&self) -> bool {
+        self.host.borrow().module_evaluation_pending
+    }
+
+    /// Delivers a browser message to a shared or service worker.
+    pub fn dispatch_service_message(&mut self, payload: String) -> WorkerRuntimeOutcome {
+        let mut outcome = WorkerRuntimeOutcome::default();
+        if let Err(error) = self.context.call_global(
+            "__receiveWorkerService",
+            &[JsValue::from(JsString::from(payload.as_str()))],
+        ) {
+            outcome
+                .errors
+                .push(format!("dispatch worker service message: {error}"));
+        }
+        self.collect(&mut outcome);
+        outcome
     }
 
     pub fn dispatch_port_close(&mut self, endpoint: u32) -> WorkerRuntimeOutcome {

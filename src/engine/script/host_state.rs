@@ -130,6 +130,8 @@ pub(super) struct HostState {
     pub(super) pending_database_actions: Vec<super::network::ScriptDatabaseAction>,
     pub(super) pending_speech_actions: Vec<super::types::ScriptSpeechAction>,
     pub(super) notification_permission: crate::renderer_protocol::NotificationPermission,
+    /// The service worker that controlled this document when it loaded, as JSON, or empty.
+    pub(super) service_worker_controller: String,
     pub(super) pending_notification_actions: Vec<super::types::ScriptNotificationAction>,
     pub(super) pending_protocol_handler_actions: Vec<super::types::ScriptProtocolHandlerAction>,
     pub(super) pending_clipboard_actions: Vec<super::types::ScriptClipboardAction>,
@@ -305,6 +307,7 @@ impl HostState {
             pending_database_actions: Vec::new(),
             pending_speech_actions: Vec::new(),
             notification_permission: Default::default(),
+            service_worker_controller: String::new(),
             pending_notification_actions: Vec::new(),
             pending_protocol_handler_actions: Vec::new(),
             pending_clipboard_actions: Vec::new(),

@@ -28,6 +28,9 @@ pub(super) struct WorkerHostState {
     pub(super) websocket_actions: Vec<super::network::ScriptWebSocketAction>,
     pub(super) messages: Vec<super::worker_message::WorkerMessage>,
     pub(super) port_events: Vec<WorkerPortEvent>,
+    /// What the browser said about this shared or service worker, as JSON. Empty when dedicated.
+    pub(super) service_info: String,
+    pub(super) service_messages: Vec<String>,
     pub(super) console: Vec<String>,
     pub(super) compression_streams: super::host_call::compression_host::CompressionStreams,
     pub(super) text_decoders: super::text_encoding_host::TextDecoders,
@@ -83,6 +86,8 @@ impl WorkerHostState {
             websocket_actions: Vec::new(),
             messages: Vec::new(),
             port_events: Vec::new(),
+            service_info: String::new(),
+            service_messages: Vec::new(),
             console: Vec::new(),
             compression_streams: Default::default(),
             text_decoders: Default::default(),
@@ -307,6 +312,19 @@ pub(super) fn dispatch_worker_host_call(
         }
         "workerPost" => {
             state.messages.push(argument_string(args, 1)?.into());
+            Ok(JsValue::undefined())
+        }
+        "workerServiceInfo" => Ok(js_string(state.service_info.clone())),
+        "workerServiceEmit" => {
+            let payload = argument_string(args, 1)?;
+            if state.service_info.is_empty()
+                || payload.len() > crate::renderer_protocol::MAX_WORKER_SERVICE_PAYLOAD_BYTES
+            {
+                return Err(JsNativeError::range()
+                    .with_message("The worker message exceeds the browser limit")
+                    .into());
+            }
+            state.service_messages.push(payload);
             Ok(JsValue::undefined())
         }
         "workerPortPost" => {

@@ -33,6 +33,7 @@ pub(super) fn encode_document_start(
         crate::renderer_protocol::NotificationPermission::Granted => 1,
         crate::renderer_protocol::NotificationPermission::Denied => 2,
     });
+    writer.string(&start.service_worker_controller)?;
     Ok(())
 }
 
@@ -82,6 +83,8 @@ pub(super) fn decode_document_start(
             2 => crate::renderer_protocol::NotificationPermission::Denied,
             _ => return Err(ProtocolError::InvalidPayload("notification permission")),
         },
+        service_worker_controller: reader
+            .string(crate::renderer_protocol::document::MAX_SERVICE_WORKER_CONTROLLER_BYTES)?,
     };
     start.validate()?;
     Ok(start)

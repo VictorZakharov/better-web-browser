@@ -38,13 +38,31 @@ impl BrowserState {
                 .flatten()
         });
         if let Some((document_url, signal, sink, registry, clients)) = context {
-            match clients.resolve_client(command.document, &document_url, command.client) {
-                Ok(owner) => {
-                    registry.command(command, owner, Arc::clone(&self.http_client), signal, sink)
-                }
-                Err(_) => reject(command.document, command.socket_id, &sink),
-            }
+            submit_websocket_command(
+                &registry,
+                &clients,
+                &document_url,
+                Arc::clone(&self.http_client),
+                signal,
+                sink,
+                command,
+            );
         }
+    }
+}
+
+pub(in crate::windows_app) fn submit_websocket_command(
+    registry: &RendererWebSocketRegistry,
+    clients: &super::RendererFetchRegistry,
+    document_url: &str,
+    http: Arc<HttpClient>,
+    signal: FetchSignal,
+    sink: WebSocketEventSink,
+    command: WebSocketCommand,
+) {
+    match clients.resolve_client(command.document, document_url, command.client) {
+        Ok(owner) => registry.command(command, owner, http, signal, sink),
+        Err(_) => reject(command.document, command.socket_id, &sink),
     }
 }
 

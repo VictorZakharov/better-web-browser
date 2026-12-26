@@ -24,7 +24,7 @@ pub use request::{
     CredentialsMode, FetchRequest, RedirectMode, Referrer, ReferrerPolicy, RequestCache,
     RequestContext, RequestDestination, RequestMode,
 };
-pub use response::{FetchResponse, ResponseType};
+pub use response::{FetchResponse, ResponseType, is_javascript_type};
 pub use url::{FetchUrl, Origin};
 
 pub(crate) use cors::{

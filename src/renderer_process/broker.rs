@@ -49,6 +49,7 @@ pub use stream::{
     ClipboardUpdateSink, CredentialUpdateSink, DatabaseEventSink, FetchResponseSink,
     FilePickerUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink, NotificationUpdateSink,
     PermissionUpdateSink, SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
+    WorkerServiceSink,
 };
 
 pub struct RendererSession {
@@ -80,6 +81,7 @@ pub struct RendererSession {
     sensor_overflow: Arc<std::sync::atomic::AtomicBool>,
     clipboard_updates: mpsc::SyncSender<crate::renderer_protocol::ClipboardUpdate>,
     credential_updates: mpsc::SyncSender<crate::renderer_protocol::CredentialUpdate>,
+    worker_service_updates: mpsc::SyncSender<crate::renderer_protocol::WorkerServiceUpdate>,
     clipboard_overflow: Arc<std::sync::atomic::AtomicBool>,
     credential_overflow: Arc<std::sync::atomic::AtomicBool>,
     file_picker_updates: mpsc::SyncSender<crate::renderer_protocol::FilePickerUpdate>,
@@ -219,6 +221,8 @@ impl RendererSession {
         let sensor_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (clipboard_updates_tx, clipboard_updates_rx) = mpsc::sync_channel(256);
         let (credential_updates_tx, credential_updates_rx) = mpsc::sync_channel(256);
+        let (worker_service_tx, worker_service_rx) =
+            mpsc::sync_channel(stream::MAX_QUEUED_WORKER_SERVICE_UPDATES);
         let clipboard_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let credential_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Eight partial files can need 71 chunks at the 4 MiB/64 KiB limits,
@@ -286,6 +290,7 @@ impl RendererSession {
                     sensor_overflow: worker_sensor_overflow,
                     clipboard_updates: clipboard_updates_rx,
                     credential_updates: credential_updates_rx,
+                    worker_service_updates: worker_service_rx,
                     clipboard_overflow: worker_clipboard_overflow,
                     credential_overflow: worker_credential_overflow,
                     file_picker_updates: file_picker_updates_rx,
@@ -327,6 +332,7 @@ impl RendererSession {
             sensor_overflow,
             clipboard_updates: clipboard_updates_tx,
             credential_updates: credential_updates_tx,
+            worker_service_updates: worker_service_tx,
             clipboard_overflow,
             credential_overflow,
             file_picker_updates: file_picker_updates_tx,

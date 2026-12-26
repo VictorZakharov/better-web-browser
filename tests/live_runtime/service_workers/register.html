@@ -1,0 +1,64 @@
+<!doctype html><title>pending</title><script src="/checks.js"></script><body><script>
+run('first visit', async () => {
+    const {serviceWorker} = navigator;
+    check('no controller yet', serviceWorker.controller, null);
+    check('nothing registered', await serviceWorker.getRegistration(), undefined);
+    const text = async (...request) => (await within(fetch(...request), String(request[0]))).text();
+    const refused = async (...options) => within(serviceWorker.register(...options), 'refusal')
+        .then(() => 'accepted', error => error.name);
+    check('scope outside the script', await refused('/app/sw.js', {scope: '/'}), 'SecurityError');
+    check('missing script', await refused('/app/missing.js'), 'TypeError');
+    check('failing script', await refused('/app/throws.js'), 'TypeError');
+    check('another origin', await refused('https://other.test/sw.js'), 'SecurityError');
+
+    const controlled = once(serviceWorker, 'controllerchange');
+    const registration = await within(serviceWorker.register('/app/sw.js'), 'register');
+    check('scope', registration.scope, location.origin + '/app/');
+    const installing = registration.installing;
+    check('installing', installing?.state, 'installing');
+    const states = [];
+    installing.addEventListener('statechange', () => states.push(installing.state));
+    check('ready', await within(serviceWorker.ready, 'ready') === registration);
+    await within(controlled, 'claim');
+    check('controller', serviceWorker.controller === registration.active);
+    check('same object', serviceWorker.controller === installing);
+    while (installing.state !== 'activated') await within(once(installing, 'statechange'), 'activated');
+    check('states', states, ['installed', 'activating', 'activated']);
+    check('registrations', (await serviceWorker.getRegistrations())[0] === registration);
+
+    const made = await fetch('/app/synthetic');
+    check('synthetic', [made.status, made.headers.get('x-made'), await made.text()],
+        [201, 'yes', 'made by an imported script']);
+    const echo = await (await fetch('/app/echo', {method: 'POST', body: 'sent', headers: {'x-test': 'kept'}})).json();
+    check('request', [echo.method, echo.body, echo.header, echo.mode, echo.destination],
+        ['POST', 'sent', 'kept', 'cors', '']);
+    check('cached', await text('/app/cached.txt'), 'cached text');
+    check('stream', await text('/app/stream'), 'one two three');
+    const large = new Uint8Array(await (await fetch('/app/large')).arrayBuffer());
+    check('large', [large.length, large[2999999]], [3000000, 7]);
+    check('passed on', await text('/app/pass'), 'from the server');
+    check('left to the network', await text('/app/network.txt'), 'network text');
+    check('redirect', await text('/app/moved'), 'cached text');
+    check('worker error', await fetch('/app/broken').catch(error => error.name), 'TypeError');
+    const opaque = await fetch(FOREIGN + '/pixel.png', {mode: 'no-cors'});
+    check('opaque', [opaque.type, opaque.status, [...opaque.headers].length], ['opaque', 0, 0]);
+    const image = new Image();
+    const loaded = Promise.race([once(image, 'load'), once(image, 'error')]);
+    image.src = FOREIGN + '/pixel.png?image';
+    document.body.append(image);
+    check('opaque image', [(await within(loaded, 'image')).type, image.naturalWidth], ['load', 1]);
+
+    const answer = within(once(serviceWorker, 'message'), 'message');
+    serviceWorker.startMessages();
+    serviceWorker.controller.postMessage('hello');
+    const {data, source} = await answer;
+    check('message', [data.version, data.type, data.source === echo.client, data.clients.includes(echo.client),
+        data.state, data.scope, data.found, data.missing, source === serviceWorker.controller],
+    [1, 'window', true, true, 'activated', registration.scope, location.href, undefined, true]);
+    const channel = new MessageChannel();
+    serviceWorker.controller.postMessage({port: true}, [channel.port2]);
+    channel.port1.start();
+    check('port', (await within(once(channel.port1, 'message'), 'port')).data, 'port reply');
+    if (!failures.length) { location.href = '/app/first-moved'; await new Promise(() => {}); }
+});
+</script>

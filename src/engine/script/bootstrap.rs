@@ -320,6 +320,8 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/user_timing.js"),
     include_str!("bootstrap/performance_observer.js"),
     include_str!("bootstrap/native_ports.js"),
+    include_str!("bootstrap/service_worker_objects.js"),
+    include_str!("bootstrap/worker_services.js"),
     include_str!("bootstrap/workers.js"),
     include_str!("bootstrap/url_cleanup.js"),
     include_str!("bootstrap/module_promise.js"),

@@ -17,6 +17,7 @@ mod protocol_handlers;
 mod sensors;
 mod streaming;
 mod stylesheets;
+mod worker_service;
 
 use super::DocumentRuntime;
 use super::fetch::{into_fetch_result, page_resource_request, validate_script_response};
