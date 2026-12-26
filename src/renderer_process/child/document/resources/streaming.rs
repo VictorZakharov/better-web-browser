@@ -44,6 +44,7 @@ impl DocumentRuntime {
         self.start_pending_sensor_requests(connection)?;
         self.start_pending_clipboard_requests(connection)?;
         self.start_pending_credential_requests(connection)?;
+        self.send_peer_socket_commands(connection)?;
         for action in std::mem::take(&mut self.pending_websockets) {
             connection.send_websocket_command(crate::renderer_protocol::WebSocketCommand {
                 document: self.id,

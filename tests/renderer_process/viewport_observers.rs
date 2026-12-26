@@ -1,5 +1,5 @@
 use super::support::*;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     DocumentId, DocumentInput, InputModifiers, PointerButton, PointerInput, PointerPhase,
     PresentationAcknowledgement, RuntimeReport, ScrollInput, WheelInput,

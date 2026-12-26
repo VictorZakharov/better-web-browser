@@ -201,6 +201,15 @@ pub(super) fn browser(message: BrowserMediaMessage) -> Result<(u16, Vec<u8>), Me
             vec_u64(&mut payload, context_id);
             BROWSER_CLOSE_GRAPH_PCM
         }
+        BrowserMediaMessage::LiveVideo(picture) => {
+            super::live_video::encode_picture(&mut payload, picture)?;
+            super::BROWSER_LIVE_VIDEO
+        }
+        BrowserMediaMessage::CloseLiveVideo { stream_id } => {
+            require_nonzero(stream_id, "live video stream")?;
+            vec_u64(&mut payload, stream_id);
+            super::BROWSER_CLOSE_LIVE_VIDEO
+        }
         BrowserMediaMessage::Test(command) => {
             encode_test(&mut payload, command);
             BROWSER_TEST
@@ -363,6 +372,10 @@ pub(super) fn worker(message: WorkerMediaMessage) -> Result<(u16, Vec<u8>), Medi
             vec_u64(&mut payload, health.underruns);
             boolean(&mut payload, health.playing);
             WORKER_GRAPH_PCM_STATUS
+        }
+        WorkerMediaMessage::LiveVideoChunk(chunk) => {
+            super::live_video::encode_chunk(&mut payload, chunk)?;
+            super::WORKER_LIVE_VIDEO_CHUNK
         }
         WorkerMediaMessage::Restrictions(report) => {
             boolean(&mut payload, report.child_launch_denied);

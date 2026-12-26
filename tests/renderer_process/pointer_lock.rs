@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::engine::{ControlKind, DisplayItem};
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     DocumentInput, DocumentNodeId, InputModifiers, PointerButton, PointerInput,
     PointerLockDisposition, PointerLockResponse, PointerPhase, PresentationAcknowledgement,

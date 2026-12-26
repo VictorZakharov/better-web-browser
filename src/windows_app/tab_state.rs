@@ -76,6 +76,7 @@ pub(super) struct BrowserTab {
     pub(super) document_fetch: FetchController,
     pub(super) renderer_fetches: renderer_fetch::RendererFetchRegistry,
     pub(super) renderer_websockets: renderer_fetch::RendererWebSocketRegistry,
+    pub(super) peer_sockets: super::peer_sockets::PeerSockets,
     pub(super) session_storage: SessionStorage,
     pub(super) storage_subscription:
         Option<(DocumentId, better_web_browser::storage::StorageSubscription)>,
@@ -155,6 +156,7 @@ impl BrowserTab {
             document_fetch: FetchController::new(),
             renderer_fetches: renderer_fetch::RendererFetchRegistry::default(),
             renderer_websockets: Default::default(),
+            peer_sockets: Default::default(),
             session_storage: SessionStorage::default(),
             storage_subscription: None,
             deferred_renderer_events: Default::default(),
@@ -194,6 +196,7 @@ impl BrowserTab {
         self.status_text = status;
         self.document_fetch.abort();
         self.renderer_websockets.cancel_all();
+        self.peer_sockets.close_all();
         self.renderer_input_sequence = 0;
         self.wheel_gesture = Default::default();
         self.native_text_generation = 0;
@@ -234,6 +237,7 @@ impl Drop for BrowserTab {
     fn drop(&mut self) {
         self.page_controls.clear();
         self.document_fetch.abort();
+        self.peer_sockets.close_all();
         if let Some(session) = self.renderer_session.take() {
             session.terminate_in_background();
         }

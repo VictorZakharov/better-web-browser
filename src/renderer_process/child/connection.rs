@@ -14,6 +14,7 @@ mod media_devices;
 mod mutations;
 mod navigation;
 mod notification;
+mod peer_sockets;
 mod permission;
 mod policy;
 mod protocol_handler;
@@ -39,9 +40,10 @@ use super::handle_test;
 use crate::limits::MAX_RENDERER_PRESENTATION_BYTES;
 use crate::renderer_protocol::{
     BrowserMessage, DocumentId, DocumentStart, FrameReader, FrameWriter, ProtocolError,
-    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PROTOCOL_ERROR,
-    RENDERER_DIAGNOSTIC_TASK_STAGE, RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic,
-    RendererMessage, RendererPresentation, TestCommand, TransferAssembler, TransferChunk,
+    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PARSER_YIELDED,
+    RENDERER_DIAGNOSTIC_PROTOCOL_ERROR, RENDERER_DIAGNOSTIC_TASK_STAGE,
+    RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic, RendererMessage, RendererPresentation,
+    TestCommand, TransferAssembler, TransferChunk,
 };
 use std::collections::VecDeque;
 use std::fs::File;
@@ -54,6 +56,8 @@ pub(super) struct ChildConnection {
     writer: writer::SharedWriter,
     stages: stage_reports::StageReports,
     test_mode: bool,
+    /// How long the parser works before the page may paint.
+    parser_slice: Duration,
     stopping: bool,
     /// See `BrowserMessage::AccessibilityPolicy`; new documents start with it.
     accessibility_enabled: bool,
@@ -78,12 +82,26 @@ pub(super) struct ChildConnection {
 }
 
 impl ChildConnection {
+    pub(super) fn parser_slice(&self) -> Duration {
+        self.parser_slice
+    }
+
+    /// Lets tests tell an early frame from one that the document had to wait at.
+    pub(super) fn report_parser_yield(&mut self) {
+        self.send_diagnostic(RENDERER_DIAGNOSTIC_PARSER_YIELDED, "");
+    }
+
+    pub(super) fn reports_parser_yields(&self) -> bool {
+        self.test_mode
+    }
+
     pub(super) fn new(
         reader: FrameReader<File>,
         writer: FrameWriter<File>,
         test_mode: bool,
         text: RendererTextSystem,
         media: Option<crate::media_process::MediaClient>,
+        parser_slice: Duration,
     ) -> Self {
         let writer = writer::SharedWriter::new(writer);
         let media = media.map(|client| media::AsyncMediaClient::new(client, writer.clone()));
@@ -99,6 +117,7 @@ impl ChildConnection {
             writer,
             stages,
             test_mode,
+            parser_slice,
             stopping: false,
             accessibility_enabled: false,
             pending: VecDeque::new(),
@@ -230,6 +249,7 @@ impl ChildConnection {
             BrowserMessage::ClipboardUpdate(update) => self.deliver_clipboard_update(update),
             BrowserMessage::CredentialUpdate(update) => self.deliver_credential_update(update),
             BrowserMessage::WorkerServiceUpdate(update) => self.deliver_worker_service(update),
+            BrowserMessage::PeerSocketUpdate(update) => self.deliver_peer_socket_update(update),
             BrowserMessage::FilePickerUpdate(update) => self.deliver_file_picker_update(update),
             BrowserMessage::BroadcastDelivery(delivery) => self.deliver_broadcast(delivery),
             BrowserMessage::AdvanceTime {
@@ -347,6 +367,7 @@ impl ChildConnection {
         detail: String,
     ) -> Result<(), String> {
         self.retire_video();
+        self.retire_streams();
         self.retire_graph_pcm(document);
         self.document.take();
         self.failed_document = Some(document);
@@ -358,6 +379,7 @@ impl ChildConnection {
 
     fn shutdown(&mut self) -> Result<(), String> {
         self.retire_video();
+        self.retire_streams();
         self.retire_all_graph_pcm();
         self.document.take();
         self.incoming_document.take();

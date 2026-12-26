@@ -14,6 +14,7 @@ mod fetch;
 mod file_picker;
 mod geolocation;
 mod gpu;
+mod peer_sockets;
 mod worker_service;
 pub use gpu::PresentedGpuCanvas;
 mod input;
@@ -56,6 +57,10 @@ pub use media_devices::{
 pub use notification::{
     NotificationAction, NotificationEvent, NotificationPermission, NotificationRequest,
     NotificationUpdate,
+};
+pub use peer_sockets::{
+    MAX_PEER_DATAGRAM_BYTES, MAX_PEER_DATAGRAMS, PeerDatagram, PeerSocket, PeerSocketCommand,
+    PeerSocketEvent, PeerSocketOperation, PeerSocketUpdate,
 };
 pub use permission::{PermissionName, PermissionRequest, PermissionState, PermissionUpdate};
 pub use protocol_handler::{ProtocolHandlerAction, ProtocolHandlerRequest};
@@ -106,9 +111,10 @@ pub use input::{
 };
 pub use message::{
     BrowserMessage, BrowsingContextId, ContainmentReport, Nonce,
-    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PROTOCOL_ERROR,
-    RENDERER_DIAGNOSTIC_TASK_STAGE, RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic,
-    RendererLimits, RendererMessage, RendererSessionId, RestrictionReport, TestCommand,
+    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PARSER_YIELDED,
+    RENDERER_DIAGNOSTIC_PROTOCOL_ERROR, RENDERER_DIAGNOSTIC_TASK_STAGE,
+    RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic, RendererLimits, RendererMessage,
+    RendererSessionId, RestrictionReport, TestCommand,
 };
 pub use presentation::{
     AttributeDiagnostics, CustomPropertyDiagnostics, HistoryAction, ItemBase,

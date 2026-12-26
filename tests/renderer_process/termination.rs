@@ -1,5 +1,5 @@
 use super::support::*;
-use better_web_browser::renderer_process::{RendererEvent, RendererExitReason, RendererSession};
+use better_web_browser::renderer_process::{RendererEvent, RendererExitReason};
 use better_web_browser::renderer_protocol::{
     DocumentInput, DocumentNodeId, TestCommand, TextInput,
 };

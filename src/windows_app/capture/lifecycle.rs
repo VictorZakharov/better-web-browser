@@ -52,6 +52,7 @@ impl BrowserState {
 
     /// Navigation and teardown replace the document itself, so no script callback is needed.
     pub(in crate::windows_app) fn retire_capture_for_document(&mut self, tab: TabId) {
+        self.app.display_captures.borrow_mut().retire_tab(tab);
         self.retire_capture_for_tab_with_update(tab, false);
     }
 

@@ -113,7 +113,12 @@ fn run_protocol(
             containment: containment_report()?,
         })
         .map_err(|error| error.to_string())?;
-    connection::ChildConnection::new(reader, writer, options.test_mode, text, media).run()
+    let parser_slice = match options.yielding_parser {
+        true => Duration::ZERO,
+        false => Duration::from_millis(8),
+    };
+    connection::ChildConnection::new(reader, writer, options.test_mode, text, media, parser_slice)
+        .run()
 }
 
 pub(super) fn handle_test(

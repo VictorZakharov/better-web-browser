@@ -1,7 +1,6 @@
 //! Actual AppContainer AV1 decoding and native frame transfer.
 use super::{audio_codecs::completed_audio_page, support::*};
 use base64::Engine;
-use better_web_browser::renderer_process::RendererSession;
 
 fn packets() -> String {
     let source = include_str!("../video-codec-fixtures/eight-frames.ivf.base64");

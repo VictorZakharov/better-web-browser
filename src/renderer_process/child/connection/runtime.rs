@@ -114,6 +114,7 @@ impl ChildConnection {
             start,
         });
         self.activate_graph_pcm(document);
+        self.retire_streams();
         Ok(())
     }
 
@@ -182,6 +183,7 @@ impl ChildConnection {
         elapsed_micros: u64,
         max_callbacks: u32,
     ) -> Result<(), String> {
+        self.deliver_peer_video(document)?;
         self.advance_document_with_clock(document, elapsed_micros, max_callbacks, true)
     }
 

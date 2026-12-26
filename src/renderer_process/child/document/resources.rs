@@ -11,6 +11,7 @@ mod lifecycle;
 mod media_capture;
 mod media_devices;
 mod notifications;
+mod peer_sockets;
 mod permissions;
 pub(super) mod preloads;
 mod protocol_handlers;

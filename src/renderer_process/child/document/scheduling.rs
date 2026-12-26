@@ -39,6 +39,7 @@ impl DocumentRuntime {
         [
             runtime_timer,
             self.media_timer_micros(),
+            self.peer_video_timer_micros(),
             (self.pending_graph_audio_chunk.is_some()
                 || self.pending_graph_audio_start.is_some()
                 || self.pending_graph_audio_close.is_some())
@@ -69,10 +70,9 @@ impl DocumentRuntime {
             || !self.pending_credential_requests.is_empty()
             || !self.pending_worker_actions.is_empty()
             || self.workers.has_work()
-            || self
-                .script_runtime
-                .as_ref()
-                .is_some_and(ScriptRuntime::has_runnable_dynamic_scripts)
+            || self.script_runtime.as_ref().is_some_and(|runtime| {
+                runtime.has_runnable_dynamic_scripts() || runtime.has_peer_socket_actions()
+            })
             || self
                 .parser_scripts
                 .has_ready_with_styles(!self.parser_stylesheets_pending())

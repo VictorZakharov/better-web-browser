@@ -1,7 +1,7 @@
 //! Standards fixtures run inside the hidden AppContainer, not a standalone GL process.
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession, RendererState};
+use better_web_browser::renderer_process::{RendererEvent, RendererState};
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::time::{Duration, Instant};
 

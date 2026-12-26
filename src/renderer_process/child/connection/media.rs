@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::{Arc, Mutex, mpsc};
 mod graph;
+mod peer_video;
+mod stream_audio;
 mod video;
 use graph::GraphPcmPump;
 
@@ -15,6 +17,8 @@ pub(super) struct AsyncMediaClient {
     video: video::VideoPump,
     graph: Option<GraphPcmPump>,
     graph_document: u64,
+    peer_video: Option<peer_video::PeerVideoPump>,
+    stream_audio: Option<stream_audio::StreamAudio>,
 }
 
 impl AsyncMediaClient {
@@ -29,6 +33,8 @@ impl AsyncMediaClient {
             pending: None,
             graph: None,
             graph_document: 0,
+            peer_video: None,
+            stream_audio: None,
         }
     }
 

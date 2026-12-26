@@ -1,6 +1,6 @@
 //! Native streaming codecs execute inside the existing hidden AppContainer renderer.
 use super::support::*;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::time::{Duration, Instant};
 

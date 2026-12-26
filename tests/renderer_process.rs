@@ -62,6 +62,9 @@ mod native_diagnostics;
 mod notifications;
 #[path = "renderer_process/overflow_guess.rs"]
 mod overflow_guess;
+#[cfg(windows)]
+#[path = "renderer_process/peer_connections.rs"]
+mod peer_connections;
 #[path = "renderer_process/pointer_buttons.rs"]
 mod pointer_buttons;
 #[path = "renderer_process/pointer_lock.rs"]
@@ -110,9 +113,7 @@ mod webgpu;
 mod xhr_reuse;
 
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{
-    RendererEvent, RendererExitReason, RendererSession, RendererState,
-};
+use better_web_browser::renderer_process::{RendererEvent, RendererExitReason, RendererState};
 use better_web_browser::renderer_protocol::{BrowsingContextId, TestCommand};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};

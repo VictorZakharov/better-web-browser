@@ -1,7 +1,6 @@
 //! Real frame ownership, decoding and painted pixels cross isolated renderer IPC.
 use super::super::support::*;
 use super::modern_images::completed;
-use better_web_browser::renderer_process::RendererSession;
 
 fn fixtures() -> serde_json::Value {
     serde_json::from_str(include_str!("../../image-frame-fixtures/frames.json")).unwrap()

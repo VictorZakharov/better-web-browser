@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::engine::{ControlKind, DisplayItem};
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     DocumentInput, DocumentLifecycle, DocumentNodeId, FocusInput, InputModifiers, KeyPhase,
     KeyboardInput, LifecycleInput, NavigationCause, NavigationDisposition, PointerButton,
@@ -103,7 +103,7 @@ fn native_input_lifecycle_and_navigation_cross_the_real_renderer_boundary() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut session = RendererSession::launch(options()).expect("launch renderer");
-    let initial = load_html_document(
+    let initial = load_scripted_html_document(
         &session,
         101,
         r#"<!doctype html><title>input</title>
@@ -133,14 +133,6 @@ fn native_input_lifecycle_and_navigation_cross_the_real_renderer_boundary() {
             document.addEventListener('visibilitychange', () => record('visibility:' + document.visibilityState));
         </script>"#,
     );
-    session
-        .acknowledge_presentation(PresentationAcknowledgement {
-            document: initial.document,
-            revision: initial.revision,
-            presented: true,
-            controls_applied: true,
-        })
-        .unwrap();
 
     let target = initial
         .layout

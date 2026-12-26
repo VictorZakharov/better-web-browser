@@ -5,6 +5,7 @@ mod document;
 mod file_picker;
 mod incoming;
 mod navigation;
+mod peer_sockets;
 mod stream;
 mod video;
 mod worker_service;
@@ -105,6 +106,7 @@ pub(super) struct BrokerResources {
     pub(super) sensor_overflow: Arc<std::sync::atomic::AtomicBool>,
     pub(super) clipboard_updates: mpsc::Receiver<crate::renderer_protocol::ClipboardUpdate>,
     pub(super) credential_updates: mpsc::Receiver<crate::renderer_protocol::CredentialUpdate>,
+    pub(super) peer_socket_updates: mpsc::Receiver<crate::renderer_protocol::PeerSocketUpdate>,
     pub(super) worker_service_updates:
         mpsc::Receiver<crate::renderer_protocol::WorkerServiceUpdate>,
     pub(super) clipboard_overflow: Arc<std::sync::atomic::AtomicBool>,
@@ -204,6 +206,7 @@ impl Broker {
             self.process_clipboard_updates();
             self.process_credential_updates();
             self.process_worker_service_updates();
+            self.process_peer_socket_updates();
             self.process_file_picker_updates();
             if self.process_has_exited() {
                 self.finish_exit();

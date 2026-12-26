@@ -18,10 +18,23 @@ pub(super) fn dispatch(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
+    if operation == "mediaCaptureActivated" {
+        return Ok(Some(JsValue::from(state.user_input_active)));
+    }
     if operation == "mediaDevicesAvailable" {
         return Ok(Some(JsValue::from(
             state.document_origin.is_potentially_trustworthy(),
         )));
+    }
+    if operation == "mediaStreamPlay" {
+        let node = state
+            .node(argument_id(args, 1))
+            .ok_or_else(|| JsNativeError::typ().with_message("Invalid media element"))?;
+        let text = super::super::binding_helpers::argument_string(args, 2)?;
+        let tracks: Vec<u64> = serde_json::from_str(&text).unwrap_or_default();
+        let volume = args.get(3).and_then(JsValue::as_number).unwrap_or(0.0);
+        state.capture.play(node.id(), tracks, volume as f32);
+        return Ok(Some(JsValue::undefined()));
     }
     if matches!(
         operation,
@@ -75,7 +88,10 @@ pub(super) fn dispatch(
     }
     if !matches!(
         operation,
-        "mediaDeviceRequest" | "mediaCaptureStart" | "mediaCaptureStop"
+        "mediaDeviceRequest"
+            | "mediaCaptureStart"
+            | "mediaCaptureStartDisplay"
+            | "mediaCaptureStop"
     ) {
         return Ok(None);
     }
@@ -120,10 +136,14 @@ pub(super) fn dispatch(
             }),
         )
     } else {
-        let capture = (operation == "mediaCaptureStart").then(|| MediaCaptureAction::Start {
-            microphone: args.get(1).is_some_and(JsValue::to_boolean),
-            camera: args.get(2).is_some_and(JsValue::to_boolean),
-        });
+        let capture = match operation {
+            "mediaCaptureStart" => Some(MediaCaptureAction::Start {
+                microphone: args.get(1).is_some_and(JsValue::to_boolean),
+                camera: args.get(2).is_some_and(JsValue::to_boolean),
+            }),
+            "mediaCaptureStartDisplay" => Some(MediaCaptureAction::StartDisplay),
+            _ => None,
+        };
         let id = state
             .fetch_identifiers
             .borrow_mut()

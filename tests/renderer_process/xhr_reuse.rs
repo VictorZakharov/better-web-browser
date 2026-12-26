@@ -1,5 +1,5 @@
 use super::support::*;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession, RendererState};
+use better_web_browser::renderer_process::{RendererEvent, RendererState};
 use better_web_browser::renderer_protocol::{
     DocumentId, FetchResponseHead, FetchResponseResult, FetchResponseType, TransferChunk,
 };

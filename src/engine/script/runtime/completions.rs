@@ -2,6 +2,8 @@
 mod clipboard;
 mod credential;
 mod file_picker;
+#[cfg(windows)]
+mod peer_connections;
 mod worker_events;
 mod worker_service;
 

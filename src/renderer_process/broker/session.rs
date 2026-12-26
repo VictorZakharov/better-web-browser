@@ -216,6 +216,14 @@ impl RendererSession {
         )
     }
 
+    pub fn peer_socket_sink(&self, document: DocumentId) -> super::PeerSocketSink {
+        super::PeerSocketSink::new(
+            document,
+            self.peer_socket_updates.clone(),
+            self.wake.clone(),
+        )
+    }
+
     pub fn file_picker_update_sink(&self, document: DocumentId) -> super::FilePickerUpdateSink {
         super::FilePickerUpdateSink::new(
             document,

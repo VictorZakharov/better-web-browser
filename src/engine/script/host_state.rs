@@ -126,6 +126,8 @@ pub(super) struct HostState {
     /// Conservative per-realm keepalive admission until the browser acknowledges a transfer.
     pub(super) beacon_queued_bytes: usize,
     pub(super) beacon_queued_count: usize,
+    #[cfg(windows)]
+    pub(super) peer_connections: super::network::peer_connections::PeerConnections,
     pub(super) pending_websocket_actions: Vec<super::network::ScriptWebSocketAction>,
     pub(super) pending_database_actions: Vec<super::network::ScriptDatabaseAction>,
     pub(super) pending_speech_actions: Vec<super::types::ScriptSpeechAction>,
@@ -143,6 +145,7 @@ pub(super) struct HostState {
     pub(super) pending_geolocation_actions: Vec<super::types::ScriptGeolocationAction>,
     pub(super) pending_media_device_actions: Vec<super::types::ScriptMediaDeviceAction>,
     pub(super) capture: capture::CaptureBindings,
+    pub(super) capture_granted: bool,
     pub(super) pending_sensor_actions: Vec<super::types::ScriptSensorAction>,
     pub(super) pending_broadcast_actions: Vec<super::types::ScriptBroadcastAction>,
     pub(super) active_broadcast_channels: HashSet<u64>,
@@ -303,6 +306,8 @@ impl HostState {
             pending_fetch_actions: Vec::new(),
             beacon_queued_bytes: 0,
             beacon_queued_count: 0,
+            #[cfg(windows)]
+            peer_connections: Default::default(),
             pending_websocket_actions: Vec::new(),
             pending_database_actions: Vec::new(),
             pending_speech_actions: Vec::new(),
@@ -319,6 +324,7 @@ impl HostState {
             pending_geolocation_actions: Vec::new(),
             pending_media_device_actions: Vec::new(),
             capture: Default::default(),
+            capture_granted: false,
             pending_sensor_actions: Vec::new(),
             pending_broadcast_actions: Vec::new(),
             active_broadcast_channels: HashSet::new(),

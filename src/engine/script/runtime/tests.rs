@@ -14,6 +14,7 @@ mod broadcast_channel;
 mod canvas_presentation_native;
 mod clipboard;
 mod credential;
+mod display_capture;
 mod document_lifecycle;
 mod document_profile;
 mod dynamic_modules;
@@ -31,6 +32,8 @@ mod media_recorder;
 #[cfg(windows)]
 mod media_texture_capture;
 mod notification;
+#[cfg(windows)]
+mod peer_connections;
 mod permission;
 mod protocol_handler;
 mod scheduling;

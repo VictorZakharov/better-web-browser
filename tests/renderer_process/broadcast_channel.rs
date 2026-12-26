@@ -3,7 +3,7 @@
 use super::support::*;
 use better_web_browser::broadcast_channel::BroadcastRegistry;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{BrowsingContextId, DocumentId};
 use std::time::{Duration, Instant};
 

@@ -1,13 +1,23 @@
 //! Capture updates settle script promises; sample delivery is intentionally separate.
 
+use super::super::reporting::merge_outcome;
 use super::super::{AdvanceResult, DocumentRuntime};
-use crate::engine::DecodedImage;
+use crate::engine::dom::NodeId;
+use crate::engine::{DecodedImage, ScriptOutcome};
 use crate::media_frame_protocol::{MediaPixelFormat, MediaVideoFrameMetadata, nv12_to_bgra};
 use crate::renderer_process::child::connection::ChildConnection;
 use crate::renderer_protocol::{
     MediaCaptureFrame, MediaCaptureFrameKind, MediaCaptureUpdate, VideoFrameIdentity,
 };
 use std::time::Instant;
+
+/// New pixels for elements whose boxes stay as they are.
+pub(super) struct CapturePicture {
+    frame: u64,
+    width: u32,
+    height: u32,
+    nodes: Vec<(NodeId, std::sync::Arc<[u8]>)>,
+}
 
 impl DocumentRuntime {
     pub(in crate::renderer_process::child) fn deliver_media_capture_update(
@@ -44,28 +54,48 @@ impl DocumentRuntime {
         }
         let previous_timer_micros = self.next_timer_micros();
         let started = Instant::now();
+        let (outcome, picture) = self.present_capture_frame(frame, connection)?;
+        let result = self.complete_network_script_outcome(
+            outcome,
+            false,
+            previous_timer_micros,
+            started,
+            connection,
+        )?;
+        if let Some(picture) = picture {
+            self.send_capture_picture(picture, connection)?;
+        }
+        Ok(result)
+    }
+
+    /// Hands a captured or received frame to everything that uses its track. A picture that is
+    /// left has to be painted once the outcome was dealt with.
+    pub(super) fn present_capture_frame(
+        &mut self,
+        frame: MediaCaptureFrame,
+        connection: &mut ChildConnection,
+    ) -> Result<(ScriptOutcome, Option<CapturePicture>), String> {
+        let Some(runtime) = self.script_runtime.as_mut() else {
+            return Ok(Default::default());
+        };
+        let mut outcome = runtime.offer_peer_frame(&frame);
         if frame.kind == MediaCaptureFrameKind::AudioPcm16 {
-            let outcome = self
-                .script_runtime
-                .as_mut()
-                .map(|runtime| runtime.deliver_media_capture_audio_frame(frame))
-                .unwrap_or_default();
-            return self.complete_network_script_outcome(
-                outcome,
-                false,
-                previous_timer_micros,
-                started,
-                connection,
+            connection.play_stream_audio(
+                self.id,
+                frame.request_id,
+                runtime.stream_audio_gain(frame.request_id),
+                (frame.width_or_rate, frame.stride_or_channels),
+                &frame.bytes,
             );
+            merge_outcome(
+                &mut outcome,
+                runtime.deliver_media_capture_audio_frame(frame),
+                self.page.dom.document.id(),
+            );
+            return Ok((outcome, None));
         }
         if frame.kind != MediaCaptureFrameKind::VideoNv12 {
-            return self.complete_network_script_outcome(
-                Default::default(),
-                false,
-                previous_timer_micros,
-                started,
-                connection,
-            );
+            return Ok((outcome, None));
         }
 
         // The capture protocol already validated allocation shape and 2 MiB budget. The media
@@ -85,19 +115,14 @@ impl DocumentRuntime {
             .map_err(|error| format!("capture NV12 conversion failed: {error}"))?;
         // A loadeddata listener may upload the very first camera frame. Install
         // its granted, current track pixels before calling any author callback.
-        let mut outcome = self
-            .script_runtime
-            .as_mut()
-            .map(|runtime| {
-                runtime.set_capture_media_images(frame.request_id, &decoded);
-                runtime.deliver_media_capture_frame_info(
-                    frame.request_id,
-                    frame.width_or_rate,
-                    frame.height_or_frames,
-                    frame.timestamp_100ns,
-                )
-            })
-            .unwrap_or_default();
+        runtime.set_capture_media_images(frame.request_id, &decoded);
+        let informed = runtime.deliver_media_capture_frame_info(
+            frame.request_id,
+            frame.width_or_rate,
+            frame.height_or_frames,
+            frame.timestamp_100ns,
+        );
+        merge_outcome(&mut outcome, informed, self.page.dom.document.id());
         // Callbacks may detach srcObject, remove/disable tracks, or replace the
         // source. Re-read membership before painting or publishing new pixels.
         let nodes = self
@@ -163,30 +188,37 @@ impl DocumentRuntime {
         if needs_layout {
             outcome.request_full_render();
         }
-        let result = self.complete_network_script_outcome(
-            outcome,
-            false,
-            previous_timer_micros,
-            started,
-            connection,
-        )?;
+        let picture = CapturePicture {
+            frame: frame.sequence,
+            width: decoded.width,
+            height: decoded.height,
+            nodes: direct,
+        };
+        Ok((outcome, Some(picture)))
+    }
+
+    pub(super) fn send_capture_picture(
+        &self,
+        picture: CapturePicture,
+        connection: &mut ChildConnection,
+    ) -> Result<(), String> {
         // Pixel-only updates do not need a full display-list re-layout. Reuse the existing
         // revision-bound video frame path; any script-triggered presentation is ordered first.
         if self.revision != 0 {
-            for (node, pixels) in direct {
+            for (node, pixels) in picture.nodes {
                 connection.send_capture_video_frame(
                     VideoFrameIdentity {
                         document: self.id,
                         revision: self.revision,
-                        frame: frame.sequence,
+                        frame: picture.frame,
                         node: node.to_wire(),
-                        width: decoded.width,
-                        height: decoded.height,
+                        width: picture.width,
+                        height: picture.height,
                     },
                     &pixels,
                 )?;
             }
         }
-        Ok(result)
+        Ok(())
     }
 }

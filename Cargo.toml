@@ -8,8 +8,8 @@ license = "MIT"
 [workspace]
 # Engine areas that rarely depend upward live in their own crates so an edit
 # there rebuilds and tests only that crate. See docs/crate-layout.md.
-members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
-default-members = [".", "crates/platform", "crates/webgl", "crates/webgpu"]
+members = [".", "crates/platform", "crates/webgl", "crates/webgpu", "crates/webrtc"]
+default-members = [".", "crates/platform", "crates/webgl", "crates/webgpu", "crates/webrtc"]
 
 [workspace.dependencies]
 # BSD-3-Clause ANGLE/GLES2 + WebGL shader validation, built from locked source.
@@ -22,6 +22,8 @@ serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 # Already locked/vetted MIT/Apache-2.0 inline storage for owned GPU command arguments.
 smallvec = "=1.15.2"
 windows = { version = "0.62.2", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct2D",
@@ -41,6 +43,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
 ] }
@@ -49,6 +52,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     # The structures of webauthn.dll; the library itself is loaded on first use.
+    "Win32_Networking_WinSock",
     "Win32_Networking_WindowsWebServices",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -140,6 +144,7 @@ webm-iterable = "=0.7.1"
 
 [target.'cfg(windows)'.dependencies]
 breeze-webgl = { version = "0.1.0", path = "crates/webgl" }
+breeze-webrtc = { version = "0.1.0", path = "crates/webrtc" }
 breeze-webgpu = { version = "0.1.0", path = "crates/webgpu" }
 accesskit = "0.24.1"
 accesskit_windows = "0.34.0"

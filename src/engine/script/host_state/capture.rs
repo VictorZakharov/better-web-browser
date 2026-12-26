@@ -3,13 +3,15 @@
 use crate::engine::dom::NodeId;
 use std::collections::{HashMap, HashSet};
 
-const MAX_CAPTURE_ELEMENTS: usize = 4;
+const MAX_CAPTURE_ELEMENTS: usize = 32;
 
 #[derive(Default)]
 pub(in crate::engine::script) struct CaptureBindings {
     elements: HashMap<u64, HashSet<NodeId>>,
     enabled: HashMap<(u64, u8), bool>,
     ended_video: HashSet<u64>,
+    /// The tracks that each playing element lets hear, and how loud.
+    audible: HashMap<NodeId, (Vec<u64>, f32)>,
 }
 
 impl CaptureBindings {
@@ -58,6 +60,23 @@ impl CaptureBindings {
             .map_or_else(Vec::new, |nodes| {
                 nodes.iter().copied().map(|node| (node, enabled)).collect()
             })
+    }
+
+    pub(in crate::engine::script) fn play(&mut self, node: NodeId, tracks: Vec<u64>, volume: f32) {
+        if tracks.is_empty() || volume <= 0.0 {
+            self.audible.remove(&node);
+        } else {
+            self.audible.insert(node, (tracks, volume.min(1.0)));
+        }
+    }
+
+    /// How loud a track is in all elements together.
+    pub(in crate::engine::script) fn gain(&self, request_id: u64) -> f32 {
+        let elements = self.audible.values();
+        elements
+            .filter(|(tracks, _)| tracks.contains(&request_id))
+            .map(|(_, volume)| volume)
+            .sum()
     }
 
     pub(in crate::engine::script) fn retire(&mut self, request_id: u64) {

@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession, RendererState};
+use better_web_browser::renderer_process::{RendererEvent, RendererState};
 use better_web_browser::renderer_protocol::{
     DocumentId, DocumentInput, DocumentNodeId, FetchResponseHead, FetchResponseResult,
     FetchResponseType, InputModifiers, NavigationCause, NavigationDisposition, PointerButton,

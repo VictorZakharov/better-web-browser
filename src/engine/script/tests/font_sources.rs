@@ -72,8 +72,19 @@ fn download_and_decode_fallback_keep_one_promise_and_one_loading_period() {
     let third = next_request(&advance(&mut runtime), "https://example.com/three");
     assert_eq!(body(&dom), "loading");
     respond(&mut runtime, third, 200, AHEM);
-    let finished = advance(&mut runtime);
-    assert!(finished.fetch_actions.is_empty());
+    // Decoding runs beside the page, so it can take more than one turn.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let events = || {
+        dom.elements_named("body")
+            .next()
+            .unwrap()
+            .attr("data-events")
+    };
+    while !events().is_some_and(|events| events.ends_with("done:1")) {
+        assert!(std::time::Instant::now() < deadline, "{:?}", events());
+        assert!(advance(&mut runtime).fetch_actions.is_empty());
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(
         body(&dom),
         "loaded:60",

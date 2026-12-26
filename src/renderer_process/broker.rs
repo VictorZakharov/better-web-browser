@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 pub use stream::{
     ClipboardUpdateSink, CredentialUpdateSink, DatabaseEventSink, FetchResponseSink,
     FilePickerUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink, NotificationUpdateSink,
-    PermissionUpdateSink, SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
+    PeerSocketSink, PermissionUpdateSink, SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
     WorkerServiceSink,
 };
 
@@ -81,6 +81,7 @@ pub struct RendererSession {
     sensor_overflow: Arc<std::sync::atomic::AtomicBool>,
     clipboard_updates: mpsc::SyncSender<crate::renderer_protocol::ClipboardUpdate>,
     credential_updates: mpsc::SyncSender<crate::renderer_protocol::CredentialUpdate>,
+    peer_socket_updates: mpsc::SyncSender<crate::renderer_protocol::PeerSocketUpdate>,
     worker_service_updates: mpsc::SyncSender<crate::renderer_protocol::WorkerServiceUpdate>,
     clipboard_overflow: Arc<std::sync::atomic::AtomicBool>,
     credential_overflow: Arc<std::sync::atomic::AtomicBool>,
@@ -221,6 +222,8 @@ impl RendererSession {
         let sensor_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (clipboard_updates_tx, clipboard_updates_rx) = mpsc::sync_channel(256);
         let (credential_updates_tx, credential_updates_rx) = mpsc::sync_channel(256);
+        let (peer_socket_tx, peer_socket_rx) =
+            mpsc::sync_channel(stream::MAX_QUEUED_PEER_SOCKET_UPDATES);
         let (worker_service_tx, worker_service_rx) =
             mpsc::sync_channel(stream::MAX_QUEUED_WORKER_SERVICE_UPDATES);
         let clipboard_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -290,6 +293,7 @@ impl RendererSession {
                     sensor_overflow: worker_sensor_overflow,
                     clipboard_updates: clipboard_updates_rx,
                     credential_updates: credential_updates_rx,
+                    peer_socket_updates: peer_socket_rx,
                     worker_service_updates: worker_service_rx,
                     clipboard_overflow: worker_clipboard_overflow,
                     credential_overflow: worker_credential_overflow,
@@ -332,6 +336,7 @@ impl RendererSession {
             sensor_overflow,
             clipboard_updates: clipboard_updates_tx,
             credential_updates: credential_updates_tx,
+            peer_socket_updates: peer_socket_tx,
             worker_service_updates: worker_service_tx,
             clipboard_overflow,
             credential_overflow,

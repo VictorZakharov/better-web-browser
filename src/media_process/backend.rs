@@ -31,6 +31,7 @@ mod audio;
 mod flac;
 mod fragmented_mp4;
 mod h264;
+mod live_video;
 mod ogg_vorbis;
 mod opus;
 mod playback;
@@ -43,6 +44,7 @@ pub(super) use append::decode_append;
 pub(in crate::media_process) use audio::AudioDecoder;
 use capabilities::ActivationList;
 pub(super) use capabilities::probe;
+pub(in crate::media_process) use live_video::{LiveVideo, LiveVideoResult};
 pub(in crate::media_process) use playback::{DecodedVideoSample, VideoDecoder};
 use stream::read_stream;
 

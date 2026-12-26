@@ -1,5 +1,5 @@
 use super::*;
-use crate::media_protocol::{GraphPcmFormat, GraphPcmHealth, GraphPcmStatus};
+use crate::media_protocol::{GraphPcmFormat, GraphPcmHealth, GraphPcmStatus, STREAM_PCM_CONTEXT};
 
 impl MediaClient {
     pub(crate) fn queue_graph_pcm(
@@ -36,6 +36,20 @@ impl MediaClient {
         })?;
         self.receive_graph_pcm_status(request_id)
             .map(|(status, _)| status == GraphPcmStatus::Accepted)
+    }
+
+    /// Sound of streams in media elements, which has a voice of its own.
+    pub(crate) fn queue_stream_pcm(
+        &mut self,
+        document_id: u64,
+        format: GraphPcmFormat,
+        pcm: Vec<u8>,
+    ) -> Result<(GraphPcmStatus, GraphPcmHealth), String> {
+        self.queue_graph_pcm(document_id, STREAM_PCM_CONTEXT, format, pcm)
+    }
+
+    pub(crate) fn close_stream_pcm(&mut self, document_id: u64) -> Result<bool, String> {
+        self.close_graph_pcm(document_id, STREAM_PCM_CONTEXT)
     }
 
     fn receive_graph_pcm_status(

@@ -23,6 +23,8 @@ pub const RENDERER_DIAGNOSTIC_INTERNAL_ERROR: u16 = 70;
 pub const RENDERER_DIAGNOSTIC_PROTOCOL_ERROR: u16 = 71;
 pub const RENDERER_DIAGNOSTIC_TASK_STARTED: u16 = 72;
 pub const RENDERER_DIAGNOSTIC_TASK_STAGE: u16 = 73;
+/// Test mode only: the parser stopped because its time was up, not because it had to wait.
+pub const RENDERER_DIAGNOSTIC_PARSER_YIELDED: u16 = 74;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Nonce([u8; NONCE_LENGTH]);
@@ -161,6 +163,7 @@ pub enum BrowserMessage {
     ClipboardUpdate(super::ClipboardUpdate),
     CredentialUpdate(super::CredentialUpdate),
     WorkerServiceUpdate(super::WorkerServiceUpdate),
+    PeerSocketUpdate(super::PeerSocketUpdate),
     FilePickerUpdate(super::FilePickerUpdate),
     PermissionUpdate(super::PermissionUpdate),
     GeolocationUpdate(super::GeolocationUpdate),
@@ -222,6 +225,7 @@ pub enum RendererMessage {
     ClipboardRequest(super::ClipboardRequest),
     CredentialRequest(super::CredentialRequest),
     WorkerServiceRequest(super::WorkerServiceRequest),
+    PeerSocketCommand(super::PeerSocketCommand),
     FilePickerRequest(super::FilePickerRequest),
     PermissionRequest(super::PermissionRequest),
     GeolocationRequest(super::GeolocationRequest),

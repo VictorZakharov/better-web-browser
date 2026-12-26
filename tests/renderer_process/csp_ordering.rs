@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::fetch::csp::PolicyContainer;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     DocumentId, FetchInitiator, FetchResponseHead, FetchResponseResult, FetchResponseType,
 };

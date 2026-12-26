@@ -75,6 +75,7 @@ impl EventSender {
                 | RendererEvent::ClipboardRequest(_)
                 | RendererEvent::CredentialRequest(_)
                 | RendererEvent::WorkerServiceRequest(_)
+                | RendererEvent::PeerSocketCommand(_)
                 | RendererEvent::FilePickerRequest(_)
         ) {
             self.send_lossless(event)
@@ -277,6 +278,7 @@ fn event_document(event: &RendererEvent) -> Option<crate::renderer_protocol::Doc
         RendererEvent::ClipboardRequest(request) => Some(request.document),
         RendererEvent::CredentialRequest(request) => Some(request.document),
         RendererEvent::WorkerServiceRequest(request) => Some(request.document),
+        RendererEvent::PeerSocketCommand(command) => Some(command.document),
         RendererEvent::FilePickerRequest(request) => Some(request.document),
         RendererEvent::FullscreenRequested(request) => Some(request.document),
         RendererEvent::PointerLockRequested(request) => Some(request.document),

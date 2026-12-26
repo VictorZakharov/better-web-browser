@@ -158,6 +158,9 @@ impl BrowserState {
                 RendererEvent::WorkerServiceRequest(request) => {
                     self.handle_worker_service_request(id, request);
                 }
+                RendererEvent::PeerSocketCommand(command) => {
+                    self.handle_peer_socket_command(id, command);
+                }
                 RendererEvent::FilePickerRequest(request) => {
                     self.handle_file_picker_request(id, request);
                 }

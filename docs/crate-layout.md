@@ -88,6 +88,7 @@ Tooling changes:
 - `run-full-tests.ps1` runs each workspace crate's test executable whole in the serial native-worker slot. An unknown workspace library fails the gate instead of being skipped.
 - The impacted-test map assigns `crates/webgl/src/*` to the new `webgl-crate` group (`cargo test -p breeze-webgl --lib`) plus the existing browser and renderer WebGL groups. `crates/platform/*` selects the full suite, because every crate depends on it. Library groups now pass `-p better-web-browser` explicitly.
 - `crates/webgpu/src/*` selects the `webgpu-crate` group plus the browser and renderer WebGPU groups; its presentation code selects the full suite, like WebGL's shared frames.
+- `crates/webrtc` ([WebRTC](webrtc.md)) selects the `webrtc-crate` group and the script tests. It started as a crate of its own: it needs nothing of the browser, and its tests build in seconds.
 - `check-source-size.ps1` scans `crates/`. The third-party notices generator excludes all workspace members, not just the root package.
 
 ## Measurements

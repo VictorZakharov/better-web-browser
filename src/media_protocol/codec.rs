@@ -1,5 +1,6 @@
 mod decode;
 mod encode;
+mod live_video;
 mod wire;
 
 use super::{
@@ -36,6 +37,9 @@ pub(super) const WORKER_APPENDED: u16 = 23;
 pub(super) const BROWSER_QUEUE_GRAPH_PCM: u16 = 24;
 pub(super) const BROWSER_CLOSE_GRAPH_PCM: u16 = 25;
 pub(super) const WORKER_GRAPH_PCM_STATUS: u16 = 26;
+pub(super) const BROWSER_LIVE_VIDEO: u16 = 27;
+pub(super) const WORKER_LIVE_VIDEO_CHUNK: u16 = 28;
+pub(super) const BROWSER_CLOSE_LIVE_VIDEO: u16 = 29;
 pub(super) const BROWSER_TEST: u16 = 0x8001;
 pub(super) const WORKER_RESTRICTIONS: u16 = 0x8002;
 const FLAG_NONE: u16 = 0;
@@ -255,6 +259,8 @@ impl Direction {
                     | BROWSER_SEEK_PLAYBACK
                     | BROWSER_QUEUE_GRAPH_PCM
                     | BROWSER_CLOSE_GRAPH_PCM
+                    | BROWSER_LIVE_VIDEO
+                    | BROWSER_CLOSE_LIVE_VIDEO
                     | BROWSER_TEST
             ),
             Self::Worker => matches!(
@@ -271,6 +277,7 @@ impl Direction {
                     | WORKER_END_OF_STREAM
                     | WORKER_PLAYBACK_STATE
                     | WORKER_GRAPH_PCM_STATUS
+                    | WORKER_LIVE_VIDEO_CHUNK
                     | WORKER_RESTRICTIONS
             ),
         }

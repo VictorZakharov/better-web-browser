@@ -11,15 +11,23 @@ use better_web_browser::renderer_protocol::{
 };
 use std::sync::atomic::Ordering;
 
-struct Route {
+/// The live page that a capture belongs to.
+pub(in crate::windows_app) struct CaptureRoute {
     key: CaptureKey,
     client: RequestClient,
     origin: Option<Origin>,
     sink: MediaCaptureSink,
 }
 
-impl Route {
-    fn send(&self, event: MediaCaptureEvent) -> Result<(), String> {
+impl CaptureRoute {
+    pub(in crate::windows_app) fn send_frame(
+        &self,
+        frame: MediaCaptureFrame,
+    ) -> Result<(), String> {
+        self.sink.try_send_frame(frame)
+    }
+
+    pub(in crate::windows_app) fn send(&self, event: MediaCaptureEvent) -> Result<(), String> {
         self.sink.try_send_update(MediaCaptureUpdate {
             document: self.key.document,
             request_id: self.key.request_id,
@@ -29,7 +37,11 @@ impl Route {
 }
 
 impl BrowserState {
-    fn capture_route(&mut self, tab_id: TabId, request: &MediaCaptureRequest) -> Option<Route> {
+    fn capture_route(
+        &mut self,
+        tab_id: TabId,
+        request: &MediaCaptureRequest,
+    ) -> Option<CaptureRoute> {
         self.tabs.get_mut(tab_id).and_then(|tab| {
             if !tab.navigation.owns_document(request.document) {
                 return None;
@@ -40,7 +52,7 @@ impl BrowserState {
                 .renderer_fetches
                 .resolve_client(request.document, &tab.reader_url, request.client)
                 .ok();
-            Some(Route {
+            Some(CaptureRoute {
                 key: CaptureKey {
                     tab: tab_id,
                     document: request.document,
@@ -55,7 +67,10 @@ impl BrowserState {
         })
     }
 
-    fn live_capture_route(&mut self, context: &CaptureContext) -> Option<Route> {
+    pub(in crate::windows_app) fn live_capture_route(
+        &mut self,
+        context: &CaptureContext,
+    ) -> Option<CaptureRoute> {
         let request = MediaCaptureRequest {
             document: context.key.document,
             request_id: context.key.request_id,
@@ -94,7 +109,23 @@ impl BrowserState {
             return;
         };
         match request.action {
+            MediaCaptureAction::StartDisplay => {
+                let context = CaptureContext {
+                    key: route.key,
+                    client: route.client,
+                    origin,
+                    kinds: CaptureKinds {
+                        camera: true,
+                        microphone: false,
+                    },
+                };
+                self.start_display_capture(context, &route);
+            }
             MediaCaptureAction::Stop { track_id } => {
+                if self.stop_display_capture(route.key, &origin) {
+                    let _ = route.send(MediaCaptureEvent::Ended);
+                    return;
+                }
                 // A Stop is authorized only for its original document/session/client and origin.
                 let context = self
                     .app
@@ -200,6 +231,7 @@ impl BrowserState {
 
     /// Runs on the UI thread, but only drains bounded mailboxes; native capture is worker-owned.
     pub(in crate::windows_app) fn tick_capture(&mut self) {
+        self.tick_display_capture();
         let statuses = self.app.capture_service.borrow_mut().statuses();
         for status in statuses {
             let ticket = match status {

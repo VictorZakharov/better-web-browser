@@ -5,7 +5,7 @@ use crate::media_frame_protocol::MediaFrameWriter as DecodedFrameWriter;
 use crate::media_protocol::{
     BrowserMediaMessage, ContainmentReport, MEDIA_HEADER_LENGTH, MEDIA_PROTOCOL_MAJOR,
     MediaFrameReader, MediaFrameWriter, MediaLimits, MediaRestrictionReport, Nonce,
-    WorkerMediaMessage,
+    STREAM_PCM_CONTEXT, WorkerMediaMessage,
 };
 use std::fs::File;
 use std::io::Write;
@@ -27,6 +27,7 @@ use windows_sys::Win32::System::Threading::{
 
 mod audio;
 mod containment;
+mod live_video;
 use containment::*;
 mod options;
 mod playback;
@@ -148,7 +149,9 @@ fn command_loop(
     silent_audio: bool,
 ) -> Result<(), String> {
     let mut playback = Playback::new(silent_audio);
+    let mut live = backend::LiveVideo::default();
     let mut graph_audio = audio::graph::GraphAudio::new(silent_audio);
+    let mut stream_audio = audio::graph::GraphAudio::new(silent_audio);
     loop {
         match reader
             .read_browser()
@@ -305,11 +308,15 @@ fn command_loop(
                 format,
                 pcm,
             } => {
+                let voice = match context_id {
+                    STREAM_PCM_CONTEXT => &mut stream_audio,
+                    _ => &mut graph_audio,
+                };
                 // A graph voice failure must not terminate the worker's unrelated decode path.
-                let status = graph_audio
+                let status = voice
                     .queue(document_id, context_id, format, pcm)
                     .unwrap_or(crate::media_protocol::GraphPcmStatus::Rejected);
-                let health = graph_audio.health(document_id, context_id);
+                let health = voice.health(document_id, context_id);
                 writer
                     .send_worker(&WorkerMediaMessage::GraphPcmStatus {
                         request_id,
@@ -323,7 +330,11 @@ fn command_loop(
                 document_id,
                 context_id,
             } => {
-                let status = if graph_audio.close(document_id, context_id) {
+                let voice = match context_id {
+                    STREAM_PCM_CONTEXT => &mut stream_audio,
+                    _ => &mut graph_audio,
+                };
+                let status = if voice.close(document_id, context_id) {
                     crate::media_protocol::GraphPcmStatus::Accepted
                 } else {
                     crate::media_protocol::GraphPcmStatus::Rejected
@@ -336,6 +347,10 @@ fn command_loop(
                     })
                     .map_err(|error| error.to_string())?;
             }
+            BrowserMediaMessage::LiveVideo(picture) => {
+                live_video::process(&mut live, picture, data_reader, frame_writer, writer)?;
+            }
+            BrowserMediaMessage::CloseLiveVideo { stream_id } => live.close(stream_id),
             BrowserMediaMessage::Test(command) if test_mode => {
                 testing::handle(command, writer, frame_writer)?;
             }

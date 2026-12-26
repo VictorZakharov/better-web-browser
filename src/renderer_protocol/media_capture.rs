@@ -3,7 +3,10 @@
 use super::{DocumentId, ProtocolError};
 use crate::fetch::RequestClient;
 
-pub const MAX_CAPTURE_FRAME_BYTES: usize = 2 * 1024 * 1024;
+/// A shared screen of 1920 by 1080 pixels as NV12, with room for alignment.
+pub const MAX_CAPTURE_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1088;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaCaptureAction {
@@ -11,6 +14,8 @@ pub enum MediaCaptureAction {
         camera: bool,
         microphone: bool,
     },
+    /// Shares a window or screen that the user picks, as the video track.
+    StartDisplay,
     /// 0 stops both tracks; 1 camera; 2 microphone.
     Stop {
         track_id: u8,
@@ -128,12 +133,12 @@ impl MediaCaptureFrame {
                 if self.track_id != 1
                     || width == 0
                     || height == 0
-                    || width > 1280
-                    || height > 720
+                    || width > MAX_WIDTH
+                    || height > MAX_HEIGHT
                     || !width.is_multiple_of(2)
                     || !height.is_multiple_of(2)
                     || stride < width
-                    || stride > 1280 * 4
+                    || stride > MAX_WIDTH * 4
                     || !stride.is_multiple_of(2)
                 {
                     return Err(ProtocolError::InvalidPayload("capture NV12 shape"));
@@ -145,7 +150,7 @@ impl MediaCaptureFrame {
                 }
                 let storage_height = numerator / denominator;
                 if storage_height < u64::from(height)
-                    || storage_height > 720 + 64
+                    || storage_height > u64::from(MAX_HEIGHT) + 64
                     || !storage_height.is_multiple_of(2)
                 {
                     return Err(ProtocolError::InvalidPayload("capture NV12 storage height"));

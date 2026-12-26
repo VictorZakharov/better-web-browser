@@ -1,5 +1,6 @@
+use super::support::RendererSession;
 use super::{SERIAL, assert_handle_count_returns_to, options, process_handle_count};
-use better_web_browser::renderer_process::{RendererSession, StartupFault};
+use better_web_browser::renderer_process::StartupFault;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

@@ -3,7 +3,7 @@
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
 use better_web_browser::engine::motion::{Direction, Function, OpacityTrack, TransformMotion};
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -153,6 +153,12 @@ pub(super) fn browser(
             document_id: cursor.nonzero_u64("graph PCM document")?,
             context_id: cursor.nonzero_u64("graph PCM context")?,
         },
+        super::BROWSER_LIVE_VIDEO => {
+            BrowserMediaMessage::LiveVideo(super::live_video::decode_picture(&mut cursor)?)
+        }
+        super::BROWSER_CLOSE_LIVE_VIDEO => BrowserMediaMessage::CloseLiveVideo {
+            stream_id: cursor.nonzero_u64("live video stream")?,
+        },
         BROWSER_TEST => BrowserMediaMessage::Test(decode_test(&mut cursor)?),
         _ => return Err(MediaProtocolError::UnexpectedMessage(kind)),
     };
@@ -276,6 +282,9 @@ pub(super) fn worker(kind: u16, payload: &[u8]) -> Result<WorkerMediaMessage, Me
             }
             .validate()?,
         },
+        super::WORKER_LIVE_VIDEO_CHUNK => {
+            WorkerMediaMessage::LiveVideoChunk(super::live_video::decode_chunk(&mut cursor)?)
+        }
         WORKER_RESTRICTIONS => WorkerMediaMessage::Restrictions(MediaRestrictionReport {
             child_launch_denied: cursor.boolean()?,
             loopback_denied: cursor.boolean()?,

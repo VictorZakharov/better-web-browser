@@ -1,7 +1,6 @@
 //! A long document is laid out at the width it will have once its scrollbar shows.
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::RendererSession;
 use better_web_browser::renderer_protocol::{DocumentId, PresentedViewport, RendererPresentation};
 
 const WITH_SCROLLBAR: f32 = 784.0;

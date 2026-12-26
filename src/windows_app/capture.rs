@@ -10,6 +10,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 
+pub(super) use dispatch::CaptureRoute;
 pub(super) use service::{CaptureService, CaptureServiceStatus, WM_APP_CAPTURE};
 
 use super::tabs::TabId;
@@ -51,7 +52,7 @@ pub(super) struct CaptureContext {
 }
 
 impl CaptureContext {
-    fn admissible(&self) -> bool {
+    pub(super) fn admissible(&self) -> bool {
         self.kinds.any()
             && self.client.id == self.key.client_id
             && self.client.id == 0 // No child-frame Permissions Policy path exists yet.
@@ -142,6 +143,13 @@ impl CaptureCoordinator {
             .get(&ticket.key)
             .filter(|pending| pending.ticket == ticket && pending.ready)
             .map(|pending| &pending.context)
+    }
+
+    /// Whether the user lets this origin see or hear them in this tab now.
+    pub(super) fn is_capturing(&self, tab: TabId, origin: &Origin) -> bool {
+        self.active
+            .iter()
+            .any(|(key, active)| key.tab == tab && active.context.origin == *origin)
     }
 
     pub(super) fn active_context(&self, ticket: CaptureTicket) -> Option<&CaptureContext> {
