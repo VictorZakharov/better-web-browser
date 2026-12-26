@@ -30,133 +30,179 @@ pub(super) unsafe fn paint(
     else {
         return;
     };
-    let visible = clip.unwrap_or(*rect);
-    let screen_y = toolbar_height + (rect.y * scale).round() as i32 - scroll_y;
-    if !intersects(
-        &screen_rect(visible, scroll_y, toolbar_height, scale),
+    let view = PageView {
+        scroll_y,
+        toolbar_height,
+        scale,
         content,
-    ) {
+        dirty: content,
+    };
+    let visible = clip.unwrap_or(*rect);
+    if !intersects(&view.screen_rect(visible), content) {
         return;
     }
-    let saved = clip.map(|bounds| {
-        let saved = SaveDC(dc);
-        if saved != 0 {
-            let region = screen_rect(bounds, scroll_y, toolbar_height, scale);
-            if !super::affine::clip_rect(dc, region) {
-                IntersectClipRect(dc, 0, 0, 0, 0);
-            }
-        }
-        saved
-    });
+    let saved = clip.map(|bounds| clip_to(dc, view.screen_rect(bounds)));
     if saved == Some(0) {
         return;
     }
-    if !super::visibility::drawable(dc, screen_rect(*rect, scroll_y, toolbar_height, scale)) {
-        if let Some(saved) = saved {
-            RestoreDC(dc, saved);
-        }
-        return;
-    }
-    if let Some(image) = images.get(url) {
-        let bitmap = if let Some(color) = tint {
-            bitmaps.get_or_create_tinted(
+    if super::visibility::drawable(dc, view.screen_rect(*rect)) {
+        let screen_y = toolbar_height + (rect.y * scale).round() as i32 - scroll_y;
+        if let Some(image) = images.get(url) {
+            let painter = BitmapPainter {
+                dc,
+                source_dc,
                 url,
                 image,
-                [color.red, color.green, color.blue, color.alpha],
-                dc,
-            )
-        } else {
-            bitmaps.get_or_create(url, image, dc)
-        };
-        if !bitmap.is_null() {
-            let opaque = tint.is_none() && bitmaps.is_opaque(url);
-            let destination = image_rect(*rect, screen_y, scale);
-            let _timing = profile::ImageTiming::native(
-                [image.width, image.height],
-                dc,
-                destination,
-                opaque,
-                if url.starts_with("breeze-css-paint:") {
-                    "css-paint"
-                } else if url.starts_with("breeze-internal:canvas:") {
-                    "canvas"
-                } else {
-                    "image"
-                },
-            );
-            if tint.is_none()
-                && !opaque
-                && reflected::paint(dc, source_dc, bitmap, url, image, destination, bitmaps)
-            {
-                if let Some(saved) = saved {
-                    RestoreDC(dc, saved);
-                }
-                return;
-            }
-            let device_sampling = (tint.is_none() && !opaque)
-                .then(|| super::affine::ScaledDestination::new(dc, destination))
-                .flatten();
-            let destination = device_sampling
-                .as_ref()
-                .map_or(destination, |plan| plan.rect());
-            let coverage = tint
-                .is_none()
-                .then(|| bitmaps.sparse_coverage(url, image, &destination))
-                .flatten();
-            let scaled = if tint.is_none() && !opaque {
-                bitmaps.scaled_image(url, image, bitmap, &destination, dc)
-            } else {
-                None
+                bitmaps,
             };
-            if let Some(scaled) = scaled {
-                let sparse = scaled.coverage.as_deref().is_some_and(|coverage| {
-                    crate::windows_app::paint_primitives::paint_sparse_bitmap_from_dc(
-                        dc,
-                        source_dc,
-                        scaled.handle,
-                        &destination,
-                        coverage,
-                    )
-                });
-                if !sparse {
-                    crate::windows_app::paint_primitives::paint_alpha_bitmap_from_dc(
-                        dc,
-                        source_dc,
-                        scaled.handle,
-                        destination.width() as u32,
-                        destination.height() as u32,
-                        &destination,
-                    );
-                }
-            } else {
-                paint_alpha_image(
-                    dc,
-                    source_dc,
-                    bitmap,
-                    image,
-                    &destination,
-                    opaque,
-                    coverage.as_deref(),
-                );
+            let destination = image_rect(*rect, screen_y, scale);
+            match tint {
+                Some(color) => painter.paint_tinted(
+                    [color.red, color.green, color.blue, color.alpha],
+                    destination,
+                ),
+                None => painter.paint_plain(destination),
             }
+        } else if !alt.is_empty()
+            && let Some(fonts) = fonts
+        {
+            SelectObject(dc, fonts.body);
+            SetTextColor(dc, rgb(70, 70, 70));
+            let alt = wide_without_null(alt);
+            let left = (rect.x * scale).round() as i32;
+            TextOutW(dc, left, screen_y, alt.as_ptr(), alt.len() as i32);
         }
-    } else if !alt.is_empty()
-        && let Some(fonts) = fonts
-    {
-        SelectObject(dc, fonts.body);
-        SetTextColor(dc, rgb(70, 70, 70));
-        let alt = wide_without_null(alt);
-        TextOutW(
-            dc,
-            (rect.x * scale).round() as i32,
-            screen_y,
-            alt.as_ptr(),
-            alt.len() as i32,
+    }
+    if let Some(saved) = saved {
+        RestoreDC(dc, saved);
+    }
+}
+
+/// Saves the device state and clips to `region`. Returns 0 when the state could not be saved.
+unsafe fn clip_to(dc: Hdc, region: Rect) -> i32 {
+    let saved = SaveDC(dc);
+    if saved != 0 && !super::affine::clip_rect(dc, region) {
+        IntersectClipRect(dc, 0, 0, 0, 0);
+    }
+    saved
+}
+
+fn timing_label(url: &str) -> &'static str {
+    if url.starts_with("breeze-css-paint:") {
+        "css-paint"
+    } else if url.starts_with("breeze-internal:canvas:") {
+        "canvas"
+    } else {
+        "image"
+    }
+}
+
+struct BitmapPainter<'a> {
+    dc: Hdc,
+    source_dc: Hdc,
+    url: &'a str,
+    image: &'a DecodedImage,
+    bitmaps: &'a mut ImageBitmaps,
+}
+
+impl BitmapPainter<'_> {
+    unsafe fn start_timing(&self, destination: Rect, opaque: bool) -> profile::ImageTiming {
+        profile::ImageTiming::native(
+            [self.image.width, self.image.height],
+            self.dc,
+            destination,
+            opaque,
+            timing_label(self.url),
+        )
+    }
+
+    unsafe fn paint_tinted(self, tint: [u8; 4], destination: Rect) {
+        let bitmap = self
+            .bitmaps
+            .get_or_create_tinted(self.url, self.image, tint, self.dc);
+        if bitmap.is_null() {
+            return;
+        }
+        let _timing = self.start_timing(destination, false);
+        paint_alpha_image(
+            self.dc,
+            self.source_dc,
+            bitmap,
+            self.image,
+            &destination,
+            false,
+            None,
         );
     }
-    if let Some(saved) = saved
-        && saved != 0
-    {
-        RestoreDC(dc, saved);
+
+    unsafe fn paint_plain(self, destination: Rect) {
+        let bitmap = self.bitmaps.get_or_create(self.url, self.image, self.dc);
+        if bitmap.is_null() {
+            return;
+        }
+        let opaque = self.bitmaps.is_opaque(self.url);
+        let _timing = self.start_timing(destination, opaque);
+        if opaque {
+            paint_alpha_image(
+                self.dc,
+                self.source_dc,
+                bitmap,
+                self.image,
+                &destination,
+                true,
+                None,
+            );
+        } else {
+            self.paint_translucent(bitmap, destination);
+        }
+    }
+
+    unsafe fn paint_translucent(self, bitmap: Hbitmap, destination: Rect) {
+        let Self {
+            dc,
+            source_dc,
+            url,
+            image,
+            bitmaps,
+        } = self;
+        if reflected::paint(dc, source_dc, bitmap, url, image, destination, bitmaps) {
+            return;
+        }
+        let device_sampling = super::affine::ScaledDestination::new(dc, destination);
+        let destination = device_sampling
+            .as_ref()
+            .map_or(destination, |plan| plan.rect());
+        let coverage = bitmaps.sparse_coverage(url, image, &destination);
+        let Some(scaled) = bitmaps.scaled_image(url, image, bitmap, &destination, dc) else {
+            paint_alpha_image(
+                dc,
+                source_dc,
+                bitmap,
+                image,
+                &destination,
+                false,
+                coverage.as_deref(),
+            );
+            return;
+        };
+        let sparse = scaled.coverage.as_deref().is_some_and(|coverage| {
+            crate::windows_app::paint_primitives::paint_sparse_bitmap_from_dc(
+                dc,
+                source_dc,
+                scaled.handle,
+                &destination,
+                coverage,
+            )
+        });
+        if !sparse {
+            crate::windows_app::paint_primitives::paint_alpha_bitmap_from_dc(
+                dc,
+                source_dc,
+                scaled.handle,
+                destination.width() as u32,
+                destination.height() as u32,
+                &destination,
+            );
+        }
     }
 }

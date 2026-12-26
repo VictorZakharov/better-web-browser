@@ -111,142 +111,187 @@ impl Groups {
             return Err("GPU page group depth exceeds limit".into());
         }
         match item {
-            DisplayItem::BeginTransform { matrix: local, .. } => {
-                let next = self
-                    .matrix
-                    .then_local(super::super::painting::affine::screen_matrix(
-                        *local, scroll, 0, scale,
-                    ));
-                if next.inverse().is_none() {
-                    // The content collapses to a line or a point, which has no ink.
-                    self.skipped = 1;
-                    return Ok(true);
-                }
-                self.stack.push(Group::Transform(self.matrix));
-                self.matrix = next;
-                transform(&compositor.device, self.matrix);
+            DisplayItem::BeginTransform { matrix, .. } => {
+                self.begin_transform(
+                    &compositor.device,
+                    super::super::painting::affine::screen_matrix(*matrix, scroll, 0, scale),
+                );
             }
-            DisplayItem::EndTransform { .. } => {
-                let Some(Group::Transform(previous)) = self.stack.pop() else {
-                    return Err("unbalanced GPU transform".into());
-                };
-                self.matrix = previous;
-                transform(&compositor.device, self.matrix);
-            }
+            DisplayItem::EndTransform { .. } => self.end_transform(&compositor.device)?,
             DisplayItem::BeginClip { bounds } => {
-                let rect = primitives::rect(*bounds, scroll, scale);
-                if !self.visible(rect) {
-                    self.skipped = 1;
-                    return Ok(true);
-                }
-                let world = self.world(rect);
-                let previous = self.clip;
-                let shaped = !self.axis_aligned();
-                let bytes = if shaped { self.charge(rect)? } else { 0 };
-                self.clip = D2D_RECT_F {
-                    left: self.clip.left.max(world.left),
-                    top: self.clip.top.max(world.top),
-                    right: self.clip.right.min(world.right),
-                    bottom: self.clip.bottom.min(world.bottom),
-                };
-                if shaped {
-                    shaped_clip(&self.context, rect)?;
-                    self.stack.push(Group::ShapedClip(previous, bytes));
-                } else {
-                    self.stack.push(Group::Clip(previous));
-                    unsafe {
-                        self.context
-                            .PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
-                    }
-                }
+                self.begin_clip(primitives::rect(*bounds, scroll, scale))?;
             }
-            DisplayItem::EndClip { .. } => match self.stack.pop() {
-                Some(Group::Clip(previous)) => {
-                    self.clip = previous;
-                    unsafe {
-                        self.context.PopAxisAlignedClip();
-                    }
-                }
-                Some(Group::ShapedClip(previous, bytes)) => {
-                    self.clip = previous;
-                    self.bytes -= bytes;
-                    unsafe {
-                        self.context.PopLayer();
-                    }
-                }
-                _ => return Err("unbalanced GPU clip".into()),
-            },
+            DisplayItem::EndClip { .. } => self.end_clip()?,
             DisplayItem::BeginOpacity {
                 bounds, opacity, ..
             } => {
                 let rect = primitives::rect(*bounds, scroll, scale);
-                if *opacity <= 0.0 || !self.visible(rect) {
-                    self.skipped = 1;
-                    return Ok(true);
-                }
-                let bytes = self.charge(rect)?;
-                layer(&compositor.device, rect, *opacity, None);
-                self.stack.push(Group::Layer(bytes));
+                self.begin_opacity(&compositor.device, rect, *opacity)?;
             }
             DisplayItem::BeginMask { bounds, url } => {
                 let rect = primitives::rect(*bounds, scroll, scale);
-                if !self.visible(rect) {
-                    self.skipped = 1;
-                    return Ok(true);
-                }
-                let Some(mask) = images.get(url) else {
-                    // Missing/over-budget masks hide their group in the native
-                    // painter too. They do not invalidate unrelated Canvas pixels.
-                    // https://www.w3.org/TR/css-masking-1/#the-mask-image
-                    self.skipped = 1;
-                    return Ok(true);
-                };
-                let bitmap = compositor.images.get(&compositor.device, url, mask, None)?;
-                let mut properties = D2D1_BRUSH_PROPERTIES {
-                    opacity: 1.0,
-                    ..Default::default()
-                };
-                properties.transform.M11 = (rect.right - rect.left) / mask.width as f32;
-                properties.transform.M22 = (rect.bottom - rect.top) / mask.height as f32;
-                properties.transform.M31 = rect.left;
-                properties.transform.M32 = rect.top;
-                let image_properties = D2D1_IMAGE_BRUSH_PROPERTIES {
-                    sourceRectangle: D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: mask.width as f32,
-                        bottom: mask.height as f32,
-                    },
-                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-                };
-                let brush = unsafe {
-                    self.context
-                        .CreateImageBrush(&bitmap, &image_properties, Some(&properties))
-                }
-                .map_err(|error| error.to_string())?;
-                let bytes = self.charge(rect)?;
-                layer(
-                    &compositor.device,
-                    rect,
-                    1.0,
-                    Some(brush.cast().map_err(|error| error.to_string())?),
-                );
-                self.stack.push(Group::Layer(bytes));
+                self.begin_mask(compositor, rect, url, images.get(url))?;
             }
-            DisplayItem::EndOpacity { .. } | DisplayItem::EndMask { .. } => {
-                let Some(Group::Layer(bytes)) = self.stack.pop() else {
-                    return Err("unbalanced GPU paint layer".into());
-                };
+            DisplayItem::EndOpacity { .. } | DisplayItem::EndMask { .. } => self.end_layer()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn begin_transform(&mut self, device: &Device, local: Affine2D) {
+        let next = self.matrix.then_local(local);
+        if next.inverse().is_none() {
+            // The content collapses to a line or a point, which has no ink.
+            self.skipped = 1;
+            return;
+        }
+        self.stack.push(Group::Transform(self.matrix));
+        self.matrix = next;
+        transform(device, self.matrix);
+    }
+
+    fn end_transform(&mut self, device: &Device) -> Result<(), String> {
+        let Some(Group::Transform(previous)) = self.stack.pop() else {
+            return Err("unbalanced GPU transform".into());
+        };
+        self.matrix = previous;
+        transform(device, self.matrix);
+        Ok(())
+    }
+
+    fn begin_clip(&mut self, rect: D2D_RECT_F) -> Result<(), String> {
+        if !self.visible(rect) {
+            self.skipped = 1;
+            return Ok(());
+        }
+        let world = self.world(rect);
+        let previous = self.clip;
+        let shaped = !self.axis_aligned();
+        let bytes = if shaped { self.charge(rect)? } else { 0 };
+        self.clip = D2D_RECT_F {
+            left: self.clip.left.max(world.left),
+            top: self.clip.top.max(world.top),
+            right: self.clip.right.min(world.right),
+            bottom: self.clip.bottom.min(world.bottom),
+        };
+        if shaped {
+            shaped_clip(&self.context, rect)?;
+            self.stack.push(Group::ShapedClip(previous, bytes));
+        } else {
+            self.stack.push(Group::Clip(previous));
+            unsafe {
+                self.context
+                    .PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+        }
+        Ok(())
+    }
+
+    fn end_clip(&mut self) -> Result<(), String> {
+        match self.stack.pop() {
+            Some(Group::Clip(previous)) => {
+                self.clip = previous;
+                unsafe {
+                    self.context.PopAxisAlignedClip();
+                }
+            }
+            Some(Group::ShapedClip(previous, bytes)) => {
+                self.clip = previous;
                 self.bytes -= bytes;
                 unsafe {
                     self.context.PopLayer();
                 }
             }
-            _ => return Ok(false),
+            _ => return Err("unbalanced GPU clip".into()),
         }
-        Ok(true)
+        Ok(())
+    }
+
+    fn begin_opacity(
+        &mut self,
+        device: &Device,
+        rect: D2D_RECT_F,
+        opacity: f32,
+    ) -> Result<(), String> {
+        if opacity <= 0.0 || !self.visible(rect) {
+            self.skipped = 1;
+            return Ok(());
+        }
+        let bytes = self.charge(rect)?;
+        layer(device, rect, opacity, None);
+        self.stack.push(Group::Layer(bytes));
+        Ok(())
+    }
+
+    fn begin_mask(
+        &mut self,
+        compositor: &mut Compositor,
+        rect: D2D_RECT_F,
+        url: &str,
+        mask: Option<&DecodedImage>,
+    ) -> Result<(), String> {
+        // Missing/over-budget masks hide their group in the native
+        // painter too. They do not invalidate unrelated Canvas pixels.
+        // https://www.w3.org/TR/css-masking-1/#the-mask-image
+        let Some(mask) = mask.filter(|_| self.visible(rect)) else {
+            self.skipped = 1;
+            return Ok(());
+        };
+        let bitmap = compositor.images.get(&compositor.device, url, mask, None)?;
+        let brush = self.mask_brush(&bitmap, mask, rect)?;
+        let bytes = self.charge(rect)?;
+        layer(
+            &compositor.device,
+            rect,
+            1.0,
+            Some(brush.cast().map_err(|error| error.to_string())?),
+        );
+        self.stack.push(Group::Layer(bytes));
+        Ok(())
+    }
+
+    /// Stretches the mask image over `rect`.
+    fn mask_brush(
+        &self,
+        bitmap: &ID2D1Bitmap1,
+        mask: &DecodedImage,
+        rect: D2D_RECT_F,
+    ) -> Result<ID2D1ImageBrush, String> {
+        let mut properties = D2D1_BRUSH_PROPERTIES {
+            opacity: 1.0,
+            ..Default::default()
+        };
+        properties.transform.M11 = (rect.right - rect.left) / mask.width as f32;
+        properties.transform.M22 = (rect.bottom - rect.top) / mask.height as f32;
+        properties.transform.M31 = rect.left;
+        properties.transform.M32 = rect.top;
+        let image_properties = D2D1_IMAGE_BRUSH_PROPERTIES {
+            sourceRectangle: D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: mask.width as f32,
+                bottom: mask.height as f32,
+            },
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        unsafe {
+            self.context
+                .CreateImageBrush(bitmap, &image_properties, Some(&properties))
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    fn end_layer(&mut self) -> Result<(), String> {
+        let Some(Group::Layer(bytes)) = self.stack.pop() else {
+            return Err("unbalanced GPU paint layer".into());
+        };
+        self.bytes -= bytes;
+        unsafe {
+            self.context.PopLayer();
+        }
+        Ok(())
     }
 }
 

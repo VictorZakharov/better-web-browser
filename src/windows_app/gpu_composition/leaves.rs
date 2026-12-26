@@ -1,5 +1,20 @@
 use super::*;
+use better_web_browser::engine::css::Color;
+use better_web_browser::engine::{PositionedGlyph, RectF};
 use std::collections::HashMap;
+
+/// Where the page's CSS boxes land on the target.
+#[derive(Clone, Copy)]
+struct Placement {
+    scale: f32,
+    scroll: i32,
+}
+
+impl Placement {
+    fn rect(self, rect: RectF) -> D2D_RECT_F {
+        primitives::rect(rect, self.scroll, self.scale)
+    }
+}
 
 impl Compositor {
     pub(super) fn paint_leaf(
@@ -11,28 +26,19 @@ impl Compositor {
         scroll: i32,
         groups: &groups::Groups,
     ) -> Result<(), String> {
+        let placement = Placement { scale, scroll };
         match item {
             DisplayItem::SolidRect {
                 rect,
                 color,
                 radius,
             } => {
-                if groups.visible(primitives::rect(*rect, scroll, scale)) {
+                let rect = placement.rect(*rect);
+                if groups.visible(rect) {
                     if *radius > 0.0 {
-                        shapes::paint(
-                            self,
-                            primitives::rect(*rect, scroll, scale),
-                            *color,
-                            *radius * scale,
-                            None,
-                        )?;
+                        shapes::paint(self, rect, *color, *radius * scale, None)?;
                     } else {
-                        primitives::solid(
-                            &self.device,
-                            primitives::rect(*rect, scroll, scale),
-                            *color,
-                            *radius * scale,
-                        )?;
+                        primitives::solid(&self.device, rect, *color, *radius * scale)?;
                     }
                 }
             }
@@ -42,111 +48,19 @@ impl Compositor {
                 colors,
                 radius,
             } => {
-                if groups.visible(primitives::rect(*rect, scroll, scale)) {
-                    shapes::paint_border(
-                        self,
-                        primitives::rect(*rect, scroll, scale),
-                        *colors,
-                        widths.map(|width| width * scale),
-                        *radius * scale,
-                    )?;
+                let rect = placement.rect(*rect);
+                if groups.visible(rect) {
+                    let widths = widths.map(|width| width * scale);
+                    shapes::paint_border(self, rect, *colors, widths, *radius * scale)?;
                 }
             }
-            DisplayItem::Image {
-                rect,
-                clip,
-                url,
-                tint,
-                pixelated,
-                ..
-            } => {
-                if !groups.visible(primitives::rect(clip.unwrap_or(*rect), scroll, scale)) {
-                    return Ok(());
-                }
-                let bitmap = if let Some(bitmap) = self.frames.bitmap(url) {
-                    if tint.is_some() || !groups.axis_aligned() {
-                        return Err("GPU Canvas placement requires bitmap fallback".into());
-                    }
-                    Some(bitmap.clone())
-                } else {
-                    images
-                        .get(url)
-                        .map(|image| {
-                            self.images.get(
-                                &self.device,
-                                url,
-                                image,
-                                tint.map(|color| [color.red, color.green, color.blue, color.alpha]),
-                            )
-                        })
-                        .transpose()?
-                };
-                if let Some(bitmap) = bitmap {
-                    if let Some(clip) = clip {
-                        primitives::push_clip(
-                            &self.device,
-                            &primitives::rect(*clip, scroll, scale),
-                        );
-                    }
-                    primitives::draw(
-                        &self.device,
-                        &bitmap,
-                        primitives::image_rect(*rect, scroll, scale),
-                        primitives::Sampling::image(*pixelated),
-                    );
-                    if clip.is_some() {
-                        unsafe {
-                            self.device.d2d.PopAxisAlignedClip();
-                        }
-                    }
-                }
-            }
+            DisplayItem::Image { .. } => self.paint_image(item, images, placement, groups)?,
             DisplayItem::Text {
                 rect,
                 color,
                 glyphs: run,
                 ..
-            } => {
-                for glyph in run.iter() {
-                    let Some(resource) = glyphs
-                        .get(&glyph.raster_id)
-                        .filter(|resource| resource.color == glyph.color)
-                    else {
-                        continue;
-                    };
-                    // Glyph rasters already have final physical DPI. Match the
-                    // native run's independent placement rounding and draw 1:1.
-                    let left = (rect.x * scale).round() + (glyph.x * scale).round();
-                    let top = (rect.y * scale).round() + (glyph.y * scale).round() - scroll as f32;
-                    let destination = D2D_RECT_F {
-                        left,
-                        top,
-                        right: left + resource.image.width as f32,
-                        bottom: top + resource.image.height as f32,
-                    };
-                    if !groups.visible(destination) {
-                        continue;
-                    }
-                    let tint = (!resource.color).then_some([
-                        color.red,
-                        color.green,
-                        color.blue,
-                        color.alpha,
-                    ]);
-                    let bitmap = self.images.get(
-                        &self.device,
-                        &format!("glyph:{}", glyph.raster_id),
-                        &resource.image,
-                        tint,
-                    )?;
-                    primitives::draw(
-                        &self.device,
-                        &bitmap,
-                        destination,
-                        primitives::Sampling::Native,
-                    );
-                }
-            }
+            } => self.paint_glyphs(*rect, *color, run, glyphs, placement, groups)?,
             DisplayItem::BackgroundImage {
                 clip_rect,
                 tile_rect,
@@ -155,7 +69,7 @@ impl Compositor {
                 repeat_y,
                 pixelated,
             } => {
-                if groups.visible(primitives::rect(*clip_rect, scroll, scale)) {
+                if groups.visible(placement.rect(*clip_rect)) {
                     self.paint_background(
                         images,
                         *clip_rect,
@@ -169,10 +83,7 @@ impl Compositor {
                 }
             }
             DisplayItem::Control(spec) => {
-                if !spec.authored_content
-                    && !spec.kind.is_checkable()
-                    && groups.visible(primitives::rect(spec.rect, scroll, scale))
-                {
+                if needs_native_content(spec) && groups.visible(placement.rect(spec.rect)) {
                     return Err("GPU native control content requires bitmap fallback".into());
                 }
             }
@@ -186,4 +97,115 @@ impl Compositor {
         }
         Ok(())
     }
+
+    fn paint_image(
+        &mut self,
+        item: &DisplayItem,
+        images: &HashMap<String, DecodedImage>,
+        placement: Placement,
+        groups: &groups::Groups,
+    ) -> Result<(), String> {
+        let DisplayItem::Image {
+            rect,
+            clip,
+            url,
+            tint,
+            pixelated,
+            ..
+        } = item
+        else {
+            return Ok(());
+        };
+        if !groups.visible(placement.rect(clip.unwrap_or(*rect))) {
+            return Ok(());
+        }
+        let bitmap = if let Some(bitmap) = self.frames.bitmap(url) {
+            if tint.is_some() || !groups.axis_aligned() {
+                return Err("GPU Canvas placement requires bitmap fallback".into());
+            }
+            Some(bitmap.clone())
+        } else {
+            images
+                .get(url)
+                .map(|image| {
+                    self.images.get(
+                        &self.device,
+                        url,
+                        image,
+                        tint.map(|color| [color.red, color.green, color.blue, color.alpha]),
+                    )
+                })
+                .transpose()?
+        };
+        let Some(bitmap) = bitmap else {
+            return Ok(());
+        };
+        if let Some(clip) = clip {
+            primitives::push_clip(&self.device, &placement.rect(*clip));
+        }
+        primitives::draw(
+            &self.device,
+            &bitmap,
+            primitives::image_rect(*rect, placement.scroll, placement.scale),
+            primitives::Sampling::image(*pixelated),
+        );
+        if clip.is_some() {
+            unsafe {
+                self.device.d2d.PopAxisAlignedClip();
+            }
+        }
+        Ok(())
+    }
+
+    fn paint_glyphs(
+        &mut self,
+        rect: RectF,
+        color: Color,
+        run: &[PositionedGlyph],
+        glyphs: &HashMap<u32, better_web_browser::renderer_protocol::PresentedGlyphRaster>,
+        placement: Placement,
+        groups: &groups::Groups,
+    ) -> Result<(), String> {
+        let Placement { scale, scroll } = placement;
+        for glyph in run {
+            let Some(resource) = glyphs
+                .get(&glyph.raster_id)
+                .filter(|resource| resource.color == glyph.color)
+            else {
+                continue;
+            };
+            // Glyph rasters already have final physical DPI. Match the
+            // native run's independent placement rounding and draw 1:1.
+            let left = (rect.x * scale).round() + (glyph.x * scale).round();
+            let top = (rect.y * scale).round() + (glyph.y * scale).round() - scroll as f32;
+            let destination = D2D_RECT_F {
+                left,
+                top,
+                right: left + resource.image.width as f32,
+                bottom: top + resource.image.height as f32,
+            };
+            if !groups.visible(destination) {
+                continue;
+            }
+            let tint =
+                (!resource.color).then_some([color.red, color.green, color.blue, color.alpha]);
+            let bitmap = self.images.get(
+                &self.device,
+                &format!("glyph:{}", glyph.raster_id),
+                &resource.image,
+                tint,
+            )?;
+            primitives::draw(
+                &self.device,
+                &bitmap,
+                destination,
+                primitives::Sampling::Native,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn needs_native_content(spec: &better_web_browser::engine::ControlSpec) -> bool {
+    !spec.authored_content && !spec.kind.is_checkable()
 }

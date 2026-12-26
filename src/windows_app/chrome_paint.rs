@@ -122,33 +122,18 @@ impl BrowserState {
 
     pub(super) unsafe fn paint_chrome_button(&self, item: &DrawItemStruct) {
         let id = item.control_id as usize;
-        let hovered = GetWindowLongPtrW(item.item_window, GWLP_USERDATA) != 0;
-        let pressed = item.item_state & ODS_SELECTED != 0;
-        let disabled = item.item_state & ODS_DISABLED != 0;
-        let focused = item.item_state & ODS_FOCUS != 0;
-        let active = id == ID_READER && self.surface == Surface::Reader;
-        let primary = id == ID_GO;
+        let look = ButtonLook {
+            hovered: GetWindowLongPtrW(item.item_window, GWLP_USERDATA) != 0,
+            pressed: item.item_state & ODS_SELECTED != 0,
+            disabled: item.item_state & ODS_DISABLED != 0,
+            active: id == ID_READER && self.surface == Surface::Reader,
+            primary: id == ID_GO,
+        };
 
         fill_color_rect(item.dc, &item.item_rect, CHROME_THEME.toolbar);
-        let fill = if primary {
-            if pressed {
-                CHROME_THEME.accent_pressed
-            } else if hovered {
-                CHROME_THEME.accent_hover
-            } else {
-                CHROME_THEME.accent
-            }
-        } else if pressed {
-            CHROME_THEME.pressed
-        } else if active {
-            CHROME_THEME.accent_soft
-        } else if hovered {
-            CHROME_THEME.hover
-        } else {
-            CHROME_THEME.toolbar
-        };
+        let fill = look.fill();
         let mut button = item.item_rect.inset(self.scale(1), self.scale(1));
-        if focused {
+        if item.item_state & ODS_FOCUS != 0 {
             paint_rounded_panel(
                 item.dc,
                 &button,
@@ -162,19 +147,7 @@ impl BrowserState {
         }
 
         let compact = button.width() < self.scale(70);
-        let label = match id {
-            ID_BACK => "←",
-            ID_FORWARD => "→",
-            ID_RELOAD => "↻",
-            ID_READER if compact => "Aa",
-            ID_READER => "Reader",
-            ID_TASK_MANAGER if compact => "⋯",
-            ID_TASK_MANAGER => "Task manager",
-            ID_OPTIONS if compact => "⋮",
-            ID_OPTIONS => "Options",
-            ID_GO => "Go",
-            _ => "",
-        };
+        let label = button_label(id, compact);
         let Some(fonts) = self.fonts.as_ref() else {
             return;
         };
@@ -188,19 +161,8 @@ impl BrowserState {
             },
         );
         SetBkMode(item.dc, TRANSPARENT);
-        SetTextColor(
-            item.dc,
-            if disabled {
-                CHROME_THEME.disabled_text
-            } else if primary {
-                CHROME_THEME.field
-            } else if active {
-                CHROME_THEME.accent
-            } else {
-                CHROME_THEME.text
-            },
-        );
-        if pressed {
+        SetTextColor(item.dc, look.text_color());
+        if look.pressed {
             let offset = self.scale(1);
             button.top += offset;
             button.bottom += offset;
@@ -222,34 +184,7 @@ impl BrowserState {
         let pressed_step = self.scale(1);
         let dpi = self.dpi;
         let tab = self.tabs.active_mut();
-        let radius = spec.border_radius * scale;
-        fill_color_shape(
-            item.dc,
-            &item.item_rect,
-            spec.background_color.to_colorref(),
-            radius,
-        );
-        if spec.border_colors.iter().any(|c| c.alpha > 0)
-            && spec.border_width.iter().any(|width| *width > 0.0)
-        {
-            paint_border_colors(
-                item.dc,
-                &item.item_rect,
-                spec.border_width.map(|width| width * scale),
-                spec.border_colors,
-                radius,
-            );
-        }
-        if item.item_state & ODS_FOCUS != 0 {
-            let focus_rect = item.item_rect.inset(pressed_step, pressed_step);
-            paint_border(
-                item.dc,
-                &focus_rect,
-                [1.0; 4],
-                CHROME_THEME.focus,
-                (radius - 1.0).max(0.0),
-            );
-        }
+        paint_page_button_frame(item, &spec, scale, pressed_step);
 
         if spec.label.is_empty()
             && let Some(icon_url) = spec.icon_url.as_deref()
@@ -267,40 +202,11 @@ impl BrowserState {
                 item.dc,
             );
             if !bitmap.is_null() {
-                let horizontal_inset = (spec.padding[1]
-                    + spec.padding[3]
-                    + spec.border_width[1]
-                    + spec.border_width[3])
-                    * scale;
-                let vertical_inset = (spec.padding[0]
-                    + spec.padding[2]
-                    + spec.border_width[0]
-                    + spec.border_width[2])
-                    * scale;
-                let available_width = (item.item_rect.width() as f32 - horizontal_inset).max(1.0);
-                let available_height = (item.item_rect.height() as f32 - vertical_inset).max(1.0);
-                let requested_width = (spec.icon_width * scale).max(1.0);
-                let requested_height = (spec.icon_height * scale).max(1.0);
-                let fit = (available_width / requested_width)
-                    .min(available_height / requested_height)
-                    .min(1.0);
-                let width = (requested_width * fit).round().max(1.0) as i32;
-                let height = (requested_height * fit).round().max(1.0) as i32;
-                let pressed_offset = if item.item_state & ODS_SELECTED != 0 {
-                    pressed_step
-                } else {
-                    0
-                };
-                let icon_rect = Rect {
-                    left: item.item_rect.left + (item.item_rect.width() - width) / 2,
-                    top: item.item_rect.top
-                        + (item.item_rect.height() - height) / 2
-                        + pressed_offset,
-                    right: item.item_rect.left + (item.item_rect.width() + width) / 2,
-                    bottom: item.item_rect.top
-                        + (item.item_rect.height() + height) / 2
-                        + pressed_offset,
-                };
+                let mut icon_rect = page_button_icon_rect(&item.item_rect, &spec, scale);
+                if item.item_state & ODS_SELECTED != 0 {
+                    icon_rect.top += pressed_step;
+                    icon_rect.bottom += pressed_step;
+                }
                 paint_alpha_bitmap(item.dc, bitmap, image, &icon_rect);
             }
             return;
@@ -321,5 +227,126 @@ impl BrowserState {
             &mut text_rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
+    }
+}
+
+struct ButtonLook {
+    hovered: bool,
+    pressed: bool,
+    disabled: bool,
+    active: bool,
+    primary: bool,
+}
+
+impl ButtonLook {
+    fn fill(&self) -> u32 {
+        if self.primary {
+            if self.pressed {
+                CHROME_THEME.accent_pressed
+            } else if self.hovered {
+                CHROME_THEME.accent_hover
+            } else {
+                CHROME_THEME.accent
+            }
+        } else if self.pressed {
+            CHROME_THEME.pressed
+        } else if self.active {
+            CHROME_THEME.accent_soft
+        } else if self.hovered {
+            CHROME_THEME.hover
+        } else {
+            CHROME_THEME.toolbar
+        }
+    }
+
+    fn text_color(&self) -> u32 {
+        if self.disabled {
+            CHROME_THEME.disabled_text
+        } else if self.primary {
+            CHROME_THEME.field
+        } else if self.active {
+            CHROME_THEME.accent
+        } else {
+            CHROME_THEME.text
+        }
+    }
+}
+
+fn button_label(id: usize, compact: bool) -> &'static str {
+    match id {
+        ID_BACK => "←",
+        ID_FORWARD => "→",
+        ID_RELOAD => "↻",
+        ID_READER if compact => "Aa",
+        ID_READER => "Reader",
+        ID_TASK_MANAGER if compact => "⋯",
+        ID_TASK_MANAGER => "Task manager",
+        ID_OPTIONS if compact => "⋮",
+        ID_OPTIONS => "Options",
+        ID_GO => "Go",
+        _ => "",
+    }
+}
+
+unsafe fn paint_page_button_frame(
+    item: &DrawItemStruct,
+    spec: &better_web_browser::engine::ControlSpec,
+    scale: f32,
+    focus_inset: i32,
+) {
+    let radius = spec.border_radius * scale;
+    fill_color_shape(
+        item.dc,
+        &item.item_rect,
+        spec.background_color.to_colorref(),
+        radius,
+    );
+    if spec.border_colors.iter().any(|c| c.alpha > 0)
+        && spec.border_width.iter().any(|width| *width > 0.0)
+    {
+        paint_border_colors(
+            item.dc,
+            &item.item_rect,
+            spec.border_width.map(|width| width * scale),
+            spec.border_colors,
+            radius,
+        );
+    }
+    if item.item_state & ODS_FOCUS != 0 {
+        let focus_rect = item.item_rect.inset(focus_inset, focus_inset);
+        paint_border(
+            item.dc,
+            &focus_rect,
+            [1.0; 4],
+            CHROME_THEME.focus,
+            (radius - 1.0).max(0.0),
+        );
+    }
+}
+
+/// Centers the icon in the button's content box, shrinking it if it does not fit.
+fn page_button_icon_rect(
+    button: &Rect,
+    spec: &better_web_browser::engine::ControlSpec,
+    scale: f32,
+) -> Rect {
+    let horizontal_inset =
+        (spec.padding[1] + spec.padding[3] + spec.border_width[1] + spec.border_width[3]) * scale;
+    let vertical_inset =
+        (spec.padding[0] + spec.padding[2] + spec.border_width[0] + spec.border_width[2]) * scale;
+    let available_width = (button.width() as f32 - horizontal_inset).max(1.0);
+    let available_height = (button.height() as f32 - vertical_inset).max(1.0);
+    let requested_width = (spec.icon_width * scale).max(1.0);
+    let requested_height = (spec.icon_height * scale).max(1.0);
+    let fit = (available_width / requested_width)
+        .min(available_height / requested_height)
+        .min(1.0);
+    let width = (requested_width * fit).round().max(1.0) as i32;
+    let height = (requested_height * fit).round().max(1.0) as i32;
+    Rect {
+        left: button.left + (button.width() - width) / 2,
+        top: button.top + (button.height() - height) / 2,
+        right: button.left + (button.width() + width) / 2,
+        bottom: button.top + (button.height() + height) / 2,
     }
 }

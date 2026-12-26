@@ -8,14 +8,72 @@ mod sampling;
 
 pub(super) struct MaskLayer {
     destination: Hdc,
-    source: Hdc,
-    bitmap: Hbitmap,
-    previous: Hgdiobj,
-    pixels: *mut u8,
+    buffer: MaskBuffer,
     rect: Rect,
     full: Rect,
     mask: DecodedImage,
     matrix: better_web_browser::engine::affine::Affine2D,
+}
+
+/// The off-screen bitmap a masked group paints into.
+struct MaskBuffer {
+    source: Hdc,
+    bitmap: Hbitmap,
+    previous: Hgdiobj,
+    pixels: *mut u8,
+}
+
+impl MaskBuffer {
+    unsafe fn new(destination: Hdc, mask: &DecodedImage, rect: Rect, bytes: usize) -> Option<Self> {
+        let source = CreateCompatibleDC(destination);
+        if source.is_null() {
+            return None;
+        }
+        let mut info = bitmap_info(mask);
+        info.header.width = rect.width();
+        info.header.height = -rect.height();
+        info.header.size_image = bytes as u32;
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(destination, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() || bits.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(source);
+            return None;
+        }
+        let previous = SelectObject(source, bitmap);
+        SetViewportOrgEx(source, -rect.left, -rect.top, null_mut());
+        IntersectClipRect(source, rect.left, rect.top, rect.right, rect.bottom);
+        Some(Self {
+            source,
+            bitmap,
+            previous,
+            pixels: bits.cast(),
+        })
+    }
+
+    unsafe fn copy_backdrop(&self, destination: Hdc, rect: Rect) -> bool {
+        let identity = super::affine::IdentityScope::new(destination);
+        identity.is_some()
+            && BitBlt(
+                self.source,
+                rect.left,
+                rect.top,
+                rect.width(),
+                rect.height(),
+                destination,
+                rect.left,
+                rect.top,
+                SRCCOPY,
+            ) != 0
+    }
+
+    unsafe fn release(self) {
+        SelectObject(self.source, self.previous);
+        DeleteObject(self.bitmap);
+        DeleteDC(self.source);
+    }
 }
 
 impl MaskLayer {
@@ -42,58 +100,14 @@ impl MaskLayer {
         {
             return None;
         }
-        let source = CreateCompatibleDC(destination);
-        if source.is_null() {
-            return None;
-        }
-        let mut info = bitmap_info(mask);
-        info.header.width = rect.width();
-        info.header.height = -rect.height();
-        info.header.size_image = bytes as u32;
-        let mut bits = null_mut();
-        let bitmap = CreateDIBSection(destination, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if bitmap.is_null() || bits.is_null() {
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
-            DeleteDC(source);
-            return None;
-        }
-        let previous = SelectObject(source, bitmap);
-        SetViewportOrgEx(source, -rect.left, -rect.top, null_mut());
-        IntersectClipRect(source, rect.left, rect.top, rect.right, rect.bottom);
-        let identity = super::affine::IdentityScope::new(destination);
-        if identity.is_none()
-            || BitBlt(
-                source,
-                rect.left,
-                rect.top,
-                rect.width(),
-                rect.height(),
-                destination,
-                rect.left,
-                rect.top,
-                SRCCOPY,
-            ) == 0
-        {
-            SelectObject(source, previous);
-            DeleteObject(bitmap);
-            DeleteDC(source);
-            return None;
-        }
-        drop(identity);
-        if !super::affine::set(source, matrix) {
-            SelectObject(source, previous);
-            DeleteObject(bitmap);
-            DeleteDC(source);
+        let buffer = MaskBuffer::new(destination, mask, rect, bytes)?;
+        if !buffer.copy_backdrop(destination, rect) || !super::affine::set(buffer.source, matrix) {
+            buffer.release();
             return None;
         }
         Some(Self {
             destination,
-            source,
-            bitmap,
-            previous,
-            pixels: bits.cast(),
+            buffer,
             rect,
             full,
             mask: mask.clone(),
@@ -102,14 +116,14 @@ impl MaskLayer {
     }
 
     pub(super) fn dc(&self) -> Hdc {
-        self.source
+        self.buffer.source
     }
 
     pub(super) unsafe fn finish(self) {
         // GDI batches commands. Synchronize before accessing DIB bytes on the CPU.
         if GdiFlush() != 0 {
             let pixels = std::slice::from_raw_parts_mut(
-                self.pixels,
+                self.buffer.pixels,
                 self.rect.width() as usize * self.rect.height() as usize * 4,
             );
             if self.matrix == better_web_browser::engine::affine::Affine2D::IDENTITY {
@@ -118,7 +132,7 @@ impl MaskLayer {
                 sampling::apply_affine(pixels, self.rect, self.full, &self.mask, self.matrix);
             }
             let destination_identity = super::affine::IdentityScope::new(self.destination);
-            let source_identity = super::affine::IdentityScope::new(self.source);
+            let source_identity = super::affine::IdentityScope::new(self.buffer.source);
             if destination_identity.is_some() && source_identity.is_some() {
                 AlphaBlend(
                     self.destination,
@@ -126,7 +140,7 @@ impl MaskLayer {
                     self.rect.top,
                     self.rect.width(),
                     self.rect.height(),
-                    self.source,
+                    self.buffer.source,
                     self.rect.left,
                     self.rect.top,
                     self.rect.width(),
@@ -142,9 +156,7 @@ impl MaskLayer {
             drop(source_identity);
             drop(destination_identity);
         }
-        SelectObject(self.source, self.previous);
-        DeleteObject(self.bitmap);
-        DeleteDC(self.source);
+        self.buffer.release();
     }
 }
 
