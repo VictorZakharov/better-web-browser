@@ -389,7 +389,9 @@ impl BrowserState {
             return;
         }
         self.schedule_script_runtime_wakeup();
-        if first_presentation && !self.schedule_benchmark_navigation() {
+        if (first_presentation && !self.schedule_benchmark_navigation())
+            || self.early_scroll_awaits_content()
+        {
             self.schedule_benchmark_finish();
         }
         if benchmark_completed {

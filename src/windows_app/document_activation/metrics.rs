@@ -88,6 +88,11 @@ impl BrowserState {
         let Some(benchmark) = self.benchmark.as_mut() else {
             return false;
         };
+        benchmark.activity.record_renderer_work(
+            runtime.scripts_executed as usize,
+            load.layout.passes as usize,
+            [script_time, style_time, layout_time],
+        );
         benchmark.script_time += script_time;
         benchmark.script_fetch_time += script_fetch_time;
         benchmark.style_refresh_time += style_time;
@@ -201,6 +206,9 @@ impl BrowserState {
             benchmark.invalidation_fallbacks = benchmark
                 .invalidation_fallbacks
                 .saturating_add(presentation.style.invalidation_fallbacks);
+            benchmark.activity.invalidated_nodes += presentation.style.invalidated_nodes as usize;
+            benchmark.activity.full_style_rebuilds += usize::from(presentation.style.full_rebuild);
+            benchmark.activity.display_items_invalidated += damage.changed_items;
             benchmark.full_layout_rebuilds = benchmark.full_layout_rebuilds.saturating_add(1);
             benchmark.display_items_invalidated = benchmark
                 .display_items_invalidated

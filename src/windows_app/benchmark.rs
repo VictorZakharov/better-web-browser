@@ -134,6 +134,9 @@ impl BrowserState {
             .as_ref()
             .is_some_and(|benchmark| benchmark.early_scroll.is_some());
         if traces_early_scroll {
+            if self.defer_early_scroll_until_scrollable() {
+                return;
+            }
             self.note_scroll_activity();
             if let Err(error) = self.prepare_benchmark_scroll_surface()
                 && let Some(benchmark) = self.benchmark.as_mut()

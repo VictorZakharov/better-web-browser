@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $resourceTests = @(
     'streaming_network::eight_streams_report_progress_and_an_abort_can_retry_without_blocking',
-    'early_scroll_stays_responsive_during_post_load_selector_queries',
+    'early_scroll::early_scroll_stays_responsive_during_a_long_post_load_script',
     'wheel_timing::continuous::rapid_wheel_input_keeps_one_continuous_native_animation',
     'wheel_timing::backlog::delayed_older_defaults_never_restart_after_a_physical_reverse',
     'wheel_timing::backlog::a_cancelled_physical_reverse_still_retires_older_viewport_defaults',
