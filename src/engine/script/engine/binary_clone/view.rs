@@ -1,4 +1,29 @@
 //! Read typed-array slots through V8, never author constructors or byte getters.
+type Brand = (fn(&v8::Value) -> bool, &'static str);
+
+const BRANDS: [Brand; 13] = [
+    (v8::Value::is_uint8_clamped_array, "Uint8ClampedArray"),
+    (v8::Value::is_uint8_array, "Uint8Array"),
+    (v8::Value::is_int8_array, "Int8Array"),
+    (v8::Value::is_uint16_array, "Uint16Array"),
+    (v8::Value::is_int16_array, "Int16Array"),
+    (v8::Value::is_uint32_array, "Uint32Array"),
+    (v8::Value::is_int32_array, "Int32Array"),
+    (v8::Value::is_float16_array, "Float16Array"),
+    (v8::Value::is_float32_array, "Float32Array"),
+    (v8::Value::is_float64_array, "Float64Array"),
+    (v8::Value::is_big_int64_array, "BigInt64Array"),
+    (v8::Value::is_big_uint64_array, "BigUint64Array"),
+    (v8::Value::is_data_view, "DataView"),
+];
+
+fn brand(value: &v8::Value) -> Option<&'static str> {
+    BRANDS
+        .iter()
+        .find(|(matches, _)| matches(value))
+        .map(|(_, name)| *name)
+}
+
 pub(super) fn snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     input: v8::Local<'s, v8::Value>,
@@ -17,35 +42,7 @@ pub(super) fn snapshot<'s>(
     if buffer.was_detached() {
         return Err("clone view is detached");
     }
-    let name = if input.is_uint8_clamped_array() {
-        "Uint8ClampedArray"
-    } else if input.is_uint8_array() {
-        "Uint8Array"
-    } else if input.is_int8_array() {
-        "Int8Array"
-    } else if input.is_uint16_array() {
-        "Uint16Array"
-    } else if input.is_int16_array() {
-        "Int16Array"
-    } else if input.is_uint32_array() {
-        "Uint32Array"
-    } else if input.is_int32_array() {
-        "Int32Array"
-    } else if input.is_float16_array() {
-        "Float16Array"
-    } else if input.is_float32_array() {
-        "Float32Array"
-    } else if input.is_float64_array() {
-        "Float64Array"
-    } else if input.is_big_int64_array() {
-        "BigInt64Array"
-    } else if input.is_big_uint64_array() {
-        "BigUint64Array"
-    } else if input.is_data_view() {
-        "DataView"
-    } else {
-        return Err("unsupported clone view brand");
-    };
+    let name = brand(&input).ok_or("unsupported clone view brand")?;
     let length = if input.is_data_view() {
         view.byte_length()
     } else {

@@ -33,74 +33,107 @@ impl Drop for Serialized {
     }
 }
 
+/// The objects of a transfer list, by kind.
+#[derive(Default)]
+struct Transfers<'s> {
+    buffers: Vec<v8::Local<'s, v8::ArrayBuffer>>,
+    ports: Vec<v8::Global<v8::Object>>,
+    port_ids: Vec<u32>,
+    audio: Vec<v8::Global<v8::Object>>,
+}
+
+impl<'s> Transfers<'s> {
+    /// Returns `None` after throwing when an object cannot be transferred.
+    fn read(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Array>,
+        endpoints: &super::ports::Ports,
+    ) -> Option<Self> {
+        let mut transfers = Self::default();
+        for index in 0..list.length() {
+            let value = list.get_index(scope, index)?;
+            let added = transfers.add(scope, value, endpoints);
+            if let Err(message) = added {
+                throw_named(scope, "DataCloneError", message);
+                return None;
+            }
+        }
+        Some(transfers)
+    }
+
+    fn add(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        endpoints: &super::ports::Ports,
+    ) -> Result<(), &'static str> {
+        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
+            if super::ports::id(scope, object).is_some() {
+                return self.add_port(scope, object, endpoints);
+            }
+            if platform::is_audio(scope, object) == Some(true) {
+                return self.add_audio(scope, object);
+            }
+        }
+        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(value)
+            .map_err(|_| "This object is not a supported transferable")?;
+        if buffer.was_detached() || self.buffers.contains(&buffer) {
+            return Err("A transfer list contains a duplicate or detached ArrayBuffer");
+        }
+        self.buffers.push(buffer);
+        Ok(())
+    }
+
+    fn add_port(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        endpoints: &super::ports::Ports,
+    ) -> Result<(), &'static str> {
+        let id = endpoints
+            .valid(scope, object)
+            .filter(|id| !self.port_ids.contains(id))
+            .ok_or("Duplicate or detached MessagePort transfer")?;
+        self.ports.push(v8::Global::new(scope, object));
+        self.port_ids.push(id);
+        Ok(())
+    }
+
+    fn add_audio(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Result<(), &'static str> {
+        if platform::transferable_audio(scope, object) != Some(true)
+            || self
+                .audio
+                .iter()
+                .any(|audio| v8::Local::new(scope, audio) == object)
+        {
+            return Err("Duplicate or non-transferable audio resource");
+        }
+        self.audio.push(v8::Global::new(scope, object));
+        Ok(())
+    }
+}
+
+fn total_length(blocks: &[Vec<u8>]) -> usize {
+    blocks.iter().map(Vec::len).sum()
+}
+
 impl Serialized {
     pub(super) fn write<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         value: v8::Local<'s, v8::Value>,
         transfers: v8::Local<'s, v8::Array>,
     ) -> Option<Self> {
-        let mut buffers = Vec::new();
-        let mut ports = Vec::new();
-        let mut port_ids = Vec::new();
-        let mut pending_audio = Vec::new();
         let tree = super::frames::tree(scope.get_current_context())?;
-        for index in 0..transfers.length() {
-            let value = transfers.get_index(scope, index)?;
-            if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && super::ports::id(scope, object).is_some()
-            {
-                let Some(id) = tree
-                    .ports
-                    .valid(scope, object)
-                    .filter(|id| !port_ids.contains(id))
-                else {
-                    throw_named(
-                        scope,
-                        "DataCloneError",
-                        "Duplicate or detached MessagePort transfer",
-                    );
-                    return None;
-                };
-                ports.push(v8::Global::new(scope, object));
-                port_ids.push(id);
-                continue;
-            }
-            if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && platform::is_audio(scope, object) == Some(true)
-            {
-                if platform::transferable_audio(scope, object) != Some(true)
-                    || pending_audio
-                        .iter()
-                        .any(|audio| v8::Local::new(scope, audio) == object)
-                {
-                    throw_named(
-                        scope,
-                        "DataCloneError",
-                        "Duplicate or non-transferable audio resource",
-                    );
-                    return None;
-                }
-                pending_audio.push(v8::Global::new(scope, object));
-                continue;
-            }
-            let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) else {
-                throw_named(
-                    scope,
-                    "DataCloneError",
-                    "This object is not a supported transferable",
-                );
-                return None;
-            };
-            if buffer.was_detached() || buffers.contains(&buffer) {
-                throw_named(
-                    scope,
-                    "DataCloneError",
-                    "A transfer list contains a duplicate or detached ArrayBuffer",
-                );
-                return None;
-            }
-            buffers.push(buffer);
-        }
+        let Transfers {
+            buffers,
+            ports,
+            port_ids,
+            audio: pending_audio,
+        } = Transfers::read(scope, transfers, &tree.ports)?;
         let snapshots = Rc::new(RefCell::new(Vec::new()));
         let audio_snapshots = Rc::new(RefCell::new(Vec::new()));
         let serializer = v8::ValueSerializer::new(
@@ -125,8 +158,8 @@ impl Serialized {
         let audio = std::mem::take(&mut *audio_snapshots.borrow_mut());
         if bytes
             .len()
-            .saturating_add(blobs.iter().map(Vec::len).sum::<usize>())
-            .saturating_add(audio.iter().map(Vec::len).sum::<usize>())
+            .saturating_add(total_length(&blobs))
+            .saturating_add(total_length(&audio))
             .saturating_add(
                 buffers
                     .iter()

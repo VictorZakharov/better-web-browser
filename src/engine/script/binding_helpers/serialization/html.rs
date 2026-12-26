@@ -1,6 +1,9 @@
 //! HTML fragment serialization for innerHTML, outerHTML, and getHTML().
 
 use super::super::*;
+use crate::engine::dom::ElementData;
+use crate::engine::dom::node::ShadowRootData;
+use html5ever::Attribute;
 use std::collections::HashSet;
 
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -99,6 +102,20 @@ fn append_selected_shadow_root(
     output.push_str("<template shadowrootmode=\"");
     output.push_str(shadow.mode.as_str());
     output.push('"');
+    append_shadow_attributes(&root, shadow, output, options);
+    output.push('>');
+    for child in root.children.borrow().iter() {
+        append_node(child, output, false, options);
+    }
+    output.push_str("</template>");
+}
+
+fn append_shadow_attributes(
+    root: &NodeRef,
+    shadow: &ShadowRootData,
+    output: &mut String,
+    options: &HtmlSerializationOptions<'_>,
+) {
     if shadow.delegates_focus {
         output.push_str(" shadowrootdelegatesfocus=\"\"");
     }
@@ -115,17 +132,87 @@ fn append_selected_shadow_root(
     // global. A scoped registry object itself cannot be serialized in markup.
     let (document_is_global, document_is_null) = options
         .document_registry_kind
-        .map_or((true, false), |kind| kind(&root));
+        .map_or((true, false), |kind| kind(root));
     let both_global = document_is_global && shadow.registry_is_global.get();
     let both_null = document_is_null && shadow.registry_is_null.get();
     if !both_global && !both_null {
         output.push_str(" shadowrootcustomelementregistry=\"\"");
     }
-    output.push('>');
-    for child in root.children.borrow().iter() {
-        append_node(child, output, false, options);
+}
+
+/// The prefix and colon of an element's name. HTML elements are written without one.
+fn append_element_prefix(element: &ElementData, output: &mut String) {
+    if element.name.ns.as_ref() != HTML_NS
+        && let Some(prefix) = &element.name.prefix
+    {
+        output.push_str(prefix.as_ref());
+        output.push(':');
     }
-    output.push_str("</template>");
+}
+
+fn append_attribute(attribute: &Attribute, output: &mut String) {
+    output.push(' ');
+    let prefix = match attribute.name.ns.as_ref() {
+        XML_NS => Some("xml"),
+        XMLNS_NS if attribute.name.local.as_ref() != "xmlns" => Some("xmlns"),
+        XLINK_NS => Some("xlink"),
+        _ => attribute.name.prefix.as_ref().map(|prefix| prefix.as_ref()),
+    };
+    if let Some(prefix) = prefix {
+        output.push_str(prefix);
+        output.push(':');
+    }
+    output.push_str(attribute.name.local.as_ref());
+    output.push_str("=\"");
+    escape_html(&attribute.value, output, true);
+    output.push('"');
+}
+
+fn append_element(
+    node: &NodeRef,
+    element: &ElementData,
+    output: &mut String,
+    options: &HtmlSerializationOptions<'_>,
+) {
+    let namespace = element.name.ns.as_ref();
+    let tag = element.name.local.as_ref();
+    output.push('<');
+    append_element_prefix(element, output);
+    output.push_str(tag);
+    for attribute in element.attrs.borrow().iter() {
+        append_attribute(attribute, output);
+    }
+    output.push('>');
+    if namespace == HTML_NS && is_void(tag) {
+        return;
+    }
+    let target = contents(node);
+    let raw_children = is_raw_text(namespace, tag);
+    append_selected_shadow_root(&target, output, options);
+    for child in target.children.borrow().iter() {
+        append_node(child, output, raw_children, options);
+    }
+    output.push_str("</");
+    append_element_prefix(element, output);
+    output.push_str(tag);
+    output.push('>');
+}
+
+fn append_doctype(name: &str, public_id: &str, system_id: &str, output: &mut String) {
+    output.push_str("<!DOCTYPE ");
+    output.push_str(name);
+    if !public_id.is_empty() {
+        output.push_str(" PUBLIC \"");
+        output.push_str(public_id);
+        output.push_str("\" \"");
+        output.push_str(system_id);
+        output.push('"');
+    } else if !system_id.is_empty() {
+        output.push_str(" SYSTEM \"");
+        output.push_str(system_id);
+        output.push('"');
+    }
+    output.push('>');
 }
 
 fn append_node(
@@ -135,55 +222,7 @@ fn append_node(
     options: &HtmlSerializationOptions<'_>,
 ) {
     match &node.data {
-        NodeData::Element(element) => {
-            let namespace = element.name.ns.as_ref();
-            let tag = element.name.local.as_ref();
-            output.push('<');
-            if namespace != HTML_NS
-                && let Some(prefix) = &element.name.prefix
-            {
-                output.push_str(prefix.as_ref());
-                output.push(':');
-            }
-            output.push_str(tag);
-            for attribute in element.attrs.borrow().iter() {
-                output.push(' ');
-                let namespace = attribute.name.ns.as_ref();
-                let prefix = match namespace {
-                    XML_NS => Some("xml"),
-                    XMLNS_NS if attribute.name.local.as_ref() != "xmlns" => Some("xmlns"),
-                    XLINK_NS => Some("xlink"),
-                    _ => attribute.name.prefix.as_ref().map(|prefix| prefix.as_ref()),
-                };
-                if let Some(prefix) = prefix {
-                    output.push_str(prefix);
-                    output.push(':');
-                }
-                output.push_str(attribute.name.local.as_ref());
-                output.push_str("=\"");
-                escape_html(&attribute.value, output, true);
-                output.push('"');
-            }
-            output.push('>');
-            if namespace == HTML_NS && is_void(tag) {
-                return;
-            }
-            let target = contents(node);
-            let raw_children = is_raw_text(namespace, tag);
-            append_selected_shadow_root(&target, output, options);
-            for child in target.children.borrow().iter() {
-                append_node(child, output, raw_children, options);
-            }
-            output.push_str("</");
-            if namespace != HTML_NS
-                && let Some(prefix) = &element.name.prefix
-            {
-                output.push_str(prefix.as_ref());
-                output.push(':');
-            }
-            output.push_str(tag);
-            output.push('>');
-        }
+        NodeData::Element(element) => append_element(node, element, output, options),
         NodeData::Text(text) | NodeData::Cdata(text) => {
             let text = text.borrow();
             if raw_text {
@@ -201,22 +240,7 @@ fn append_node(
             name,
             public_id,
             system_id,
-        } => {
-            output.push_str("<!DOCTYPE ");
-            output.push_str(name);
-            if !public_id.is_empty() {
-                output.push_str(" PUBLIC \"");
-                output.push_str(public_id);
-                output.push_str("\" \"");
-                output.push_str(system_id);
-                output.push('"');
-            } else if !system_id.is_empty() {
-                output.push_str(" SYSTEM \"");
-                output.push_str(system_id);
-                output.push('"');
-            }
-            output.push('>');
-        }
+        } => append_doctype(name, public_id, system_id, output),
         NodeData::ProcessingInstruction { target, contents } => {
             output.push_str("<?");
             output.push_str(target);

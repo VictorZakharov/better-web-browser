@@ -21,6 +21,7 @@ mod gpu_packet;
 mod image_decode;
 mod operation;
 mod paint;
+mod realm_answers;
 mod values;
 mod worker;
 pub(super) use values::{value_from_v8, value_to_v8};
@@ -55,78 +56,79 @@ impl HostBridge {
         operation: &str,
         arguments: &[JsValue],
     ) -> JsResult<JsValue> {
-        if operation == "cryptoRandomBytes" {
-            return super::crypto::random_bytes(arguments);
-        }
-        if operation == "cryptoSecureContext" {
-            let url = match self {
-                Self::Document(host) => host
-                    .upgrade()
-                    .ok_or_else(inactive_host)?
-                    .borrow()
-                    .document_url
-                    .clone(),
-                Self::Worker(host) => {
-                    let host = host.upgrade().ok_or_else(inactive_host)?;
-                    let state = host.borrow();
-                    if !state.creator_secure_context {
-                        return Ok(JsValue::from(false));
-                    }
-                    state.source_url.clone()
-                }
-            };
-            return Ok(JsValue::from(super::crypto::trustworthy_url(&url)));
-        }
-        if matches!(
-            operation,
+        match operation {
+            "cryptoRandomBytes" => super::crypto::random_bytes(arguments),
+            "cryptoSecureContext" => self.has_secure_crypto().map(JsValue::from),
+            "webGpuSecureContext" if !cfg!(windows) => Ok(JsValue::from(false)),
             "cacheStorageSecureContext"
-                | "imageDecoderSecureContext"
-                | "audioCodecSecureContext"
-                | "videoCodecSecureContext"
-                | "storageManagerSecureContext"
-                | "mediaCapabilitiesSecureContext"
-                | "webGpuSecureContext"
-        ) {
-            if operation == "webGpuSecureContext" && !cfg!(windows) {
-                return Ok(JsValue::from(false));
+            | "imageDecoderSecureContext"
+            | "audioCodecSecureContext"
+            | "videoCodecSecureContext"
+            | "storageManagerSecureContext"
+            | "mediaCapabilitiesSecureContext"
+            | "webGpuSecureContext" => self.is_secure_context().map(JsValue::from),
+            "cryptoSubtleAvailable" => Ok(JsValue::from(cfg!(target_os = "windows"))),
+            "gamepadAvailable" => Ok(JsValue::from(cfg!(windows))),
+            #[cfg(windows)]
+            "gamepadPoll" => self.poll_gamepads(),
+            #[cfg(target_os = "windows")]
+            _ if operation.starts_with("cryptoSubtle") => {
+                super::web_crypto::dispatch(operation, arguments)
             }
-            let secure = match self {
-                Self::Document(host) => {
-                    let host = host.upgrade().ok_or_else(inactive_host)?;
-                    let state = host.borrow();
-                    // Secure Contexts also requires trustworthy ancestors. The frame
-                    // host has no ancestor-trust bit yet, so fail closed for embeds.
-                    !state.embedded && state.document_origin.is_potentially_trustworthy()
+            _ => self.dispatch_to_host(operation, arguments),
+        }
+    }
+
+    fn has_secure_crypto(&self) -> JsResult<bool> {
+        let url = match self {
+            Self::Document(host) => host
+                .upgrade()
+                .ok_or_else(inactive_host)?
+                .borrow()
+                .document_url
+                .clone(),
+            Self::Worker(host) => {
+                let host = host.upgrade().ok_or_else(inactive_host)?;
+                let state = host.borrow();
+                if !state.creator_secure_context {
+                    return Ok(false);
                 }
-                Self::Worker(host) => {
-                    let host = host.upgrade().ok_or_else(inactive_host)?;
-                    let state = host.borrow();
-                    state.creator_secure_context
-                        && crate::fetch::Origin::parse(&state.source_url)
-                            .is_ok_and(|origin| origin.is_potentially_trustworthy())
-                }
-            };
-            return Ok(JsValue::from(secure));
+                state.source_url.clone()
+            }
+        };
+        Ok(super::crypto::trustworthy_url(&url))
+    }
+
+    fn is_secure_context(&self) -> JsResult<bool> {
+        Ok(match self {
+            Self::Document(host) => {
+                let host = host.upgrade().ok_or_else(inactive_host)?;
+                let state = host.borrow();
+                // Secure Contexts also requires trustworthy ancestors. The frame
+                // host has no ancestor-trust bit yet, so fail closed for embeds.
+                !state.embedded && state.document_origin.is_potentially_trustworthy()
+            }
+            Self::Worker(host) => {
+                let host = host.upgrade().ok_or_else(inactive_host)?;
+                let state = host.borrow();
+                state.creator_secure_context
+                    && crate::fetch::Origin::parse(&state.source_url)
+                        .is_ok_and(|origin| origin.is_potentially_trustworthy())
+            }
+        })
+    }
+
+    #[cfg(windows)]
+    fn poll_gamepads(&self) -> JsResult<JsValue> {
+        match self {
+            Self::Document(_) => Ok(super::gamepad::poll()),
+            Self::Worker(_) => Err(JsNativeError::typ()
+                .with_message("Gamepads are not exposed in workers")
+                .into()),
         }
-        if operation == "cryptoSubtleAvailable" {
-            return Ok(JsValue::from(cfg!(target_os = "windows")));
-        }
-        if operation == "gamepadAvailable" {
-            return Ok(JsValue::from(cfg!(windows)));
-        }
-        #[cfg(windows)]
-        if operation == "gamepadPoll" {
-            return match self {
-                Self::Document(_) => Ok(super::gamepad::poll()),
-                Self::Worker(_) => Err(JsNativeError::typ()
-                    .with_message("Gamepads are not exposed in workers")
-                    .into()),
-            };
-        }
-        #[cfg(target_os = "windows")]
-        if operation.starts_with("cryptoSubtle") {
-            return super::web_crypto::dispatch(operation, arguments);
-        }
+    }
+
+    fn dispatch_to_host(&self, operation: &str, arguments: &[JsValue]) -> JsResult<JsValue> {
         match self {
             Self::Document(host) => {
                 let host = host.upgrade().ok_or_else(inactive_host)?;
@@ -212,48 +214,8 @@ fn host_call_callback(
     if direct::answer(scope, operation, &arguments, &mut return_value) {
         return;
     }
-    if matches!(
-        operation,
-        "canvasPaintPaths"
-            | "canvasPaintLater"
-            | "canvasDrawImage"
-            | "canvasSettle"
-            | "canvasArcPointsDirect"
-    ) {
-        canvas_direct::dispatch(scope, operation, arguments, return_value);
-        return;
-    }
-    if matches!(operation, "canvasDecodeStart" | "canvasDecodeTake") {
-        image_decode::dispatch(scope, operation, arguments, return_value);
-        return;
-    }
-    if operation == "nodeChangeCounts" {
-        change_count::dispatch(scope, return_value);
-        return;
-    }
-    if operation == "canvasBitmapHasHiddenRgb" {
-        canvas_inspect::dispatch(scope, arguments, return_value);
-        return;
-    }
-    #[cfg(windows)]
-    if operation == "webglCommandPacket" {
-        gpu_packet::dispatch(scope, arguments, return_value);
-        return;
-    }
-    #[cfg(windows)]
-    if operation == "webglCommandValues" {
-        gpu_numeric::dispatch(scope, arguments, return_value);
-        return;
-    }
-    if matches!(operation, "workerPostMessageValue" | "workerPostValue") {
-        worker::dispatch(scope, operation, arguments, return_value);
-        return;
-    }
-    if matches!(
-        operation,
-        "clonePacketBinaryEncode" | "clonePacketBufferEncode" | "clonePacketBinaryDecode"
-    ) {
-        super::worker_packets::dispatch(scope, operation, arguments, return_value);
+    if let Some(answer) = realm_answers::find(operation) {
+        answer(scope, operation, arguments, return_value);
         return;
     }
     if matches!(
@@ -267,88 +229,37 @@ fn host_call_callback(
     {
         return;
     }
-    if matches!(
-        operation,
-        "bindNodeWrapper"
-            | "nodeHandle"
-            | "nodeWrapper"
-            | "bindAttributeWrapper"
-            | "attributeComparisonData"
-    ) {
-        super::node_wrappers::dispatch(scope, operation, arguments, return_value);
-        return;
-    }
-    if operation == "controlValidation" {
-        super::control_validation::dispatch(scope, arguments, return_value);
-        return;
-    }
-    if matches!(
-        operation,
-        "frameWindow" | "frameDocument" | "discardFrame" | "frameActive" | "objectResourceChanged"
-    ) {
-        super::frames::dispatch(scope, operation, arguments, return_value);
-        return;
-    }
-    if operation == "queueMicrotask" {
-        // HTML microtasks share V8's job queue, not the author's replaceable Promise API.
-        // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing
-        match v8::Local::<v8::Function>::try_from(arguments.get(1)) {
-            Ok(callback) => scope.enqueue_microtask(callback),
-            Err(_) => throw_error(
-                scope,
-                JsError {
-                    kind: JsErrorKind::Type,
-                    message: "queueMicrotask requires a callback".into(),
-                },
-            ),
-        }
-        return;
-    }
-    if operation == "compileEventHandler" {
-        super::event_handlers::compile(scope, arguments, return_value);
-        return;
-    }
-    if operation == "runParserScript" {
-        super::parser_scripts::run(scope, arguments, return_value);
-        return;
-    }
-    if operation == "runWorkerScript" {
-        super::parser_scripts::run_imported(scope, arguments);
-        return;
-    }
-    if operation == "parserMicrotaskCheckpoint" {
-        // Parser continuations invoke author callbacks from the bootstrap's private
-        // plumbing, not an author script. No HostState borrow may span these jobs.
-        scope.perform_microtask_checkpoint();
-        return;
-    }
     // Check lengths before copying untrusted strings into native allocations.
-    if matches!(operation, "storageGet" | "storageSet" | "storageRemove") {
-        let units: usize = (2..arguments.length())
-            .filter_map(|index| v8::Local::<v8::String>::try_from(arguments.get(index)).ok())
-            .map(|value| value.length())
-            .sum();
-        if units > crate::limits::MAX_STORAGE_BYTES_PER_ORIGIN {
-            return_value.set(match operation {
-                "storageSet" => v8::Boolean::new(scope, false).into(),
-                "storageGet" => v8::null(scope).into(),
-                _ => v8::undefined(scope).into(),
-            });
-            return;
-        }
-    }
-    if matches!(
-        operation,
-        "arrayBufferDetach"
-            | "arrayBufferLock"
-            | "cloneBinaryEncode"
-            | "cloneBinaryDecode"
-            | "cloneBinaryView"
-            | "cloneBufferEncode"
-    ) {
-        super::binary_clone::dispatch(scope, operation, arguments, return_value);
+    if is_storage_access(operation) && exceeds_storage_limit(&arguments) {
+        return_value.set(match operation {
+            "storageSet" => v8::Boolean::new(scope, false).into(),
+            "storageGet" => v8::null(scope).into(),
+            _ => v8::undefined(scope).into(),
+        });
         return;
     }
+    call_bridge(scope, operation, &arguments, return_value);
+}
+
+fn is_storage_access(operation: &str) -> bool {
+    matches!(operation, "storageGet" | "storageSet" | "storageRemove")
+}
+
+fn exceeds_storage_limit(arguments: &v8::FunctionCallbackArguments) -> bool {
+    let units: usize = (2..arguments.length())
+        .filter_map(|index| v8::Local::<v8::String>::try_from(arguments.get(index)).ok())
+        .map(|value| value.length())
+        .sum();
+    units > crate::limits::MAX_STORAGE_BYTES_PER_ORIGIN
+}
+
+/// Converts the arguments and the result for an operation that the document or worker answers.
+fn call_bridge(
+    scope: &mut v8::PinScope,
+    operation: &str,
+    arguments: &v8::FunctionCallbackArguments,
+    mut return_value: v8::ReturnValue,
+) {
     let Some(bridge) = scope.get_current_context().get_slot::<HostBridge>() else {
         throw_error(
             scope,
@@ -360,25 +271,53 @@ fn host_call_callback(
         return;
     };
     let bridge_started = bridge.profile_start();
+    let mut values = match read_values(scope, operation, arguments) {
+        Ok(values) => values,
+        Err(error) => {
+            throw_error(scope, error);
+            return;
+        }
+    };
+    let result = host_answer(scope, &bridge, operation, &mut values);
+    bridge.profile_bridge(operation, bridge_started);
+    #[cfg(windows)]
+    if operation == "webGpuDrain" {
+        bridge.report_gpu_memory(scope);
+    }
+    match result {
+        Ok(value) => return_value.set(value),
+        Err(error) => throw_error(scope, error),
+    }
+}
+
+/// The first value stands for the operation, which handlers get by name.
+fn read_values(
+    scope: &mut v8::PinScope,
+    operation: &str,
+    arguments: &v8::FunctionCallbackArguments,
+) -> JsResult<Vec<JsValue>> {
+    let is_storage = is_storage_access(operation);
     let mut values = Vec::with_capacity(arguments.length().max(1) as usize);
     values.push(JsValue::Undefined);
     for index in 1..arguments.length() {
-        let value =
-            if index >= 2 && matches!(operation, "storageGet" | "storageSet" | "storageRemove") {
-                storage_value_from_v8(scope, arguments.get(index))
-            } else {
-                value_from_v8(scope, arguments.get(index))
-            };
-        match value {
-            Ok(value) => values.push(value),
-            Err(error) => {
-                throw_error(scope, error);
-                return;
-            }
-        }
+        let value = arguments.get(index);
+        values.push(if index >= 2 && is_storage {
+            storage_value_from_v8(scope, value)?
+        } else {
+            value_from_v8(scope, value)?
+        });
     }
+    Ok(values)
+}
+
+fn host_answer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bridge: &HostBridge,
+    operation: &str,
+    values: &mut [JsValue],
+) -> JsResult<v8::Local<'s, v8::Value>> {
     let routed = (operation == "intersectionGeometry")
-        .then(|| super::frames::intersection_geometry(scope, &values))
+        .then(|| super::frames::intersection_geometry(scope, values))
         .flatten();
     let policy_updates_before = matches!(
         operation,
@@ -387,7 +326,7 @@ fn host_call_callback(
     .then(|| bridge.policy_update_count())
     .flatten();
     let result = routed
-        .map_or_else(|| bridge.dispatch_owned(operation, &mut values), Ok)
+        .map_or_else(|| bridge.dispatch_owned(operation, values), Ok)
         .and_then(|value| values::value_to_v8_owned(scope, value));
     // A dynamically inserted meta CSP takes effect before appendChild/insertBefore (or an
     // HTML-fragment setter) returns to author code. V8's string-code-generation gate must
@@ -402,15 +341,7 @@ fn host_call_callback(
             .get_current_context()
             .set_allow_generation_from_strings(allowed);
     }
-    bridge.profile_bridge(operation, bridge_started);
-    #[cfg(windows)]
-    if operation == "webGpuDrain" {
-        bridge.report_gpu_memory(scope);
-    }
-    match result {
-        Ok(value) => return_value.set(value),
-        Err(error) => throw_error(scope, error),
-    }
+    result
 }
 
 fn storage_value_from_v8(

@@ -100,82 +100,122 @@ fn number(value: &Value) -> u32 {
 
 fn call(peer: &mut Peer, method: &str, value: &Value) -> Result<Value, Error> {
     let now = Instant::now();
-    let text = |name: &str| value[name].as_str();
-    let id = number(&value["id"]);
-    let kind = || match text("type") {
+    connection_call(peer, method, value, now)
+        .or_else(|| description_call(peer, method, value, now))
+        .or_else(|| transceiver_call(peer, method, value))
+        .unwrap_or_else(|| Err(invalid("unknown connection operation")))
+}
+
+/// The answer of a call that has none.
+fn done(result: Result<(), Error>) -> Result<Value, Error> {
+    result.map(|()| Value::Null)
+}
+
+fn description_kind(value: &Value) -> Result<Option<DescriptionKind>, Error> {
+    match value["type"].as_str() {
         None => Ok(None),
         Some(name) => DescriptionKind::parse(name)
             .map(Some)
             .ok_or_else(|| invalid("unknown description type")),
-    };
-    Ok(match method {
+    }
+}
+
+fn description_call(
+    peer: &mut Peer,
+    method: &str,
+    value: &Value,
+    now: Instant,
+) -> Option<Result<Value, Error>> {
+    Some(match method {
+        "createOffer" => peer
+            .create_offer(value["iceRestart"] == true)
+            .map(|offer| json!(offer)),
+        "createAnswer" => peer.create_answer().map(|answer| json!(answer)),
+        "setLocal" => description_kind(value)
+            .and_then(|kind| peer.set_local(now, kind, value["sdp"].as_str().unwrap_or_default())),
+        "setRemote" => set_remote(peer, value, now),
+        "addCandidate" => done(add_candidate(peer, value, now)),
+        _ => return None,
+    })
+}
+
+fn set_remote(peer: &mut Peer, value: &Value, now: Instant) -> Result<Value, Error> {
+    let kind = description_kind(value)?.ok_or_else(|| invalid("a description needs a type"))?;
+    peer.set_remote(now, kind, value["sdp"].as_str().unwrap_or_default())
+}
+
+fn add_candidate(peer: &mut Peer, value: &Value, now: Instant) -> Result<(), Error> {
+    let text = |name: &str| value[name].as_str();
+    let index = value["index"].as_u64().map(|index| index as usize);
+    peer.add_candidate(
+        now,
+        text("candidate").unwrap_or_default(),
+        text("mid"),
+        index,
+        text("user"),
+    )
+}
+
+fn transceiver_call(peer: &mut Peer, method: &str, value: &Value) -> Option<Result<Value, Error>> {
+    let id = number(&value["id"]);
+    Some(match method {
+        "addTransceiver" => transceiver_options(value)
+            .and_then(|options| peer.add_transceiver(options))
+            .map(|added| json!(added)),
+        "addTrack" => add_track(peer, value),
+        "setDirection" => done(
+            direction(&value["direction"]).and_then(|direction| peer.set_direction(id, direction)),
+        ),
+        "setStreams" => done(peer.set_streams(id, strings(&value["streams"]))),
+        "setCodecs" => done(set_codecs(peer, id, value)),
+        "stopTransceiver" => done(peer.stop_transceiver(id)),
+        _ => return None,
+    })
+}
+
+fn add_track(peer: &mut Peer, value: &Value) -> Result<Value, Error> {
+    let used: Vec<u32> = value["used"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(number)
+        .collect();
+    let added = peer.add_track(transceiver_options(value)?, &used)?;
+    Ok(json!(added))
+}
+
+fn set_codecs(peer: &mut Peer, id: u32, value: &Value) -> Result<(), Error> {
+    let codecs = value["codecs"].as_array().into_iter().flatten();
+    let codecs = codecs.map(codec).collect::<Option<Vec<_>>>();
+    let codecs = codecs.ok_or_else(|| invalid("invalid codec"))?;
+    peer.set_codec_preferences(id, codecs)
+}
+
+fn connection_call(
+    peer: &mut Peer,
+    method: &str,
+    value: &Value,
+    now: Instant,
+) -> Option<Result<Value, Error>> {
+    Some(match method {
         "step" => {
             peer.step(now);
-            Value::Null
+            Ok(Value::Null)
         }
         "configure" => {
-            peer.configure(configuration(value)?)?;
-            Value::Null
+            done(configuration(value).and_then(|configuration| peer.configure(configuration)))
         }
-        "createOffer" => json!(peer.create_offer(value["iceRestart"] == true)?),
-        "createAnswer" => json!(peer.create_answer()?),
-        "setLocal" => peer.set_local(now, kind()?, text("sdp").unwrap_or_default())?,
-        "setRemote" => {
-            let kind = kind()?.ok_or_else(|| invalid("a description needs a type"))?;
-            peer.set_remote(now, kind, text("sdp").unwrap_or_default())?
-        }
-        "addCandidate" => {
-            let index = value["index"].as_u64().map(|index| index as usize);
-            peer.add_candidate(
-                now,
-                text("candidate").unwrap_or_default(),
-                text("mid"),
-                index,
-                text("user"),
-            )?;
-            Value::Null
-        }
-        "addTransceiver" => json!(peer.add_transceiver(transceiver_options(value)?)?),
-        "addTrack" => {
-            let used: Vec<u32> = value["used"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(number)
-                .collect();
-            json!(peer.add_track(transceiver_options(value)?, &used)?)
-        }
-        "setDirection" => {
-            peer.set_direction(id, direction(&value["direction"])?)?;
-            Value::Null
-        }
-        "setStreams" => {
-            peer.set_streams(id, strings(&value["streams"]))?;
-            Value::Null
-        }
-        "setCodecs" => {
-            let codecs = value["codecs"].as_array().into_iter().flatten();
-            let codecs = codecs.map(codec).collect::<Option<Vec<_>>>();
-            let codecs = codecs.ok_or_else(|| invalid("invalid codec"))?;
-            peer.set_codec_preferences(id, codecs)?;
-            Value::Null
-        }
-        "stopTransceiver" => {
-            peer.stop_transceiver(id)?;
-            Value::Null
-        }
-        "restartIce" => {
-            peer.restart_ice()?;
-            Value::Null
-        }
-        "createChannel" => json!(peer.create_channel(now, channel_options(value))?),
+        "restartIce" => done(peer.restart_ice()),
+        "createChannel" => peer
+            .create_channel(now, channel_options(value))
+            .map(|channel| json!(channel)),
         "closeChannel" => {
-            peer.close_channel(now, id);
-            Value::Null
+            peer.close_channel(now, number(&value["id"]));
+            Ok(Value::Null)
         }
-        "needsNegotiation" => json!(peer.needs_negotiation()),
-        "statistics" => peer.statistics(),
-        _ => return Err(invalid("unknown connection operation")),
+        "needsNegotiation" => Ok(json!(peer.needs_negotiation())),
+        "statistics" => Ok(peer.statistics()),
+        _ => return None,
     })
 }
 

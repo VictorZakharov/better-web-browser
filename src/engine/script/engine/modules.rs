@@ -4,6 +4,8 @@ use crate::engine::script::module_loader::resolve_specifier;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+mod graph;
+use graph::Graph;
 
 pub(super) enum EngineModuleEvaluation {
     Ready,
@@ -34,147 +36,33 @@ pub(super) fn evaluate(
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let tc, scope);
 
-    // A realm owns its module map. Retain compiled records across fetch completions and roots;
-    // re-creating this map would recompile graphs and evaluate shared dependencies twice.
-    let registry = context.get_slot::<ModuleRegistry>().unwrap_or_else(|| {
-        let registry = Rc::new(ModuleRegistry::default());
-        context.set_slot(Rc::clone(&registry));
-        registry
-    });
-    let mut queue = VecDeque::from([root_url.to_string()]);
-    let mut queued = HashSet::from([root_url.to_string()]);
-    let mut missing = Vec::new();
-
-    while let Some(url) = queue.pop_front() {
-        let imports = context
+    let graph = Graph {
+        context,
+        registry: registry(context),
+        imports: context
             .get_slot::<super::dynamic_imports::Imports>()
-            .unwrap();
-        let inherited = imports.origins.borrow().get(root_url).cloned();
-        if let Some(mut origin) = inherited {
-            if url != root_url {
-                origin.base = url.clone();
-            }
-            imports
-                .origins
-                .borrow_mut()
-                .entry(url.clone())
-                .or_insert(origin);
-        }
-        let cached_error = registry.errors.borrow().get(&url).cloned();
-        if let Some(error) = cached_error {
-            let error = v8::Local::new(tc, error);
-            registry
-                .errors
-                .borrow_mut()
-                .insert(root_url.into(), v8::Global::new(tc, error));
-            return Err(type_error(error.to_rust_string_lossy(tc)));
-        }
-        let cached = registry.by_url.borrow().get(&url).cloned();
-        let module = if let Some(cached) = cached {
-            v8::Local::new(tc, cached)
-        } else {
-            let source = if url == root_url {
-                root_source
-            } else {
-                loaded_sources
-                    .get(&url)
-                    .expect("queued module source is present")
-            };
-            match compile_module(tc, &url, source) {
-                Ok(module) => module,
-                Err(error) => {
-                    if let Some(exception) = tc.exception() {
-                        registry
-                            .errors
-                            .borrow_mut()
-                            .insert(root_url.into(), v8::Global::new(tc, exception));
-                        registry
-                            .errors
-                            .borrow_mut()
-                            .insert(url.clone(), v8::Global::new(tc, exception));
-                    }
-                    return Err(error);
-                }
-            }
-        };
-        let script_id = module
-            .script_id()
-            .ok_or_else(|| type_error("compiled source-text module has no script ID"))?;
-        registry
-            .url_by_script_id
-            .borrow_mut()
-            .insert(script_id, url.clone());
-        registry
-            .by_url
-            .borrow_mut()
-            .insert(url.clone(), v8::Global::new(tc, module));
-
-        let requests = module.get_module_requests();
-        for index in 0..requests.length() {
-            let request = requests
-                .get(tc, index)
-                .and_then(|request| v8::Local::<v8::ModuleRequest>::try_from(request).ok())
-                .ok_or_else(|| type_error("V8 returned an invalid module request"))?;
-            if request.get_phase() != v8::ModuleImportPhase::kEvaluation {
-                return Err(type_error("source-phase module imports are not supported"));
-            }
-            let specifier = request.get_specifier().to_rust_string_lossy(tc);
-            if request.get_import_attributes().length() != 0 {
-                return Err(type_error("import attributes are not supported"));
-            }
-            let base = imports
-                .origins
-                .borrow()
-                .get(&url)
-                .map(|origin| origin.base.clone())
-                .unwrap_or_else(|| url.clone());
-            let dependency = resolve_in_context(context, &base, &specifier).map_err(type_error)?;
-            if dependency != root_url
-                && !loaded_sources.contains_key(&dependency)
-                && !registry.by_url.borrow().contains_key(&dependency)
-            {
-                if !missing.contains(&dependency) {
-                    missing.push(dependency);
-                }
-            } else if queued.insert(dependency.clone()) {
-                queue.push_back(dependency);
-            }
-        }
-    }
-
+            .unwrap(),
+        root_url,
+        root_source,
+        loaded_sources,
+    };
+    let missing = graph.prepare(tc)?;
     if !missing.is_empty() {
         return Ok(EngineModuleEvaluation::Missing(missing));
     }
     if prepare_only {
         return Ok(EngineModuleEvaluation::Ready);
     }
-    let root = registry
-        .by_url
-        .borrow()
-        .get(root_url)
-        .cloned()
-        .ok_or_else(|| type_error("root module was not compiled"))?;
-    let root = v8::Local::new(tc, root);
-    if root.get_status() == v8::ModuleStatus::Uninstantiated {
-        root.instantiate_module(tc, resolve_module)
-            .filter(|instantiated| *instantiated)
-            .ok_or_else(|| caught_error(tc, "instantiate module graph"))?;
-    }
-    let promise = root
-        .evaluate(tc)
-        .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())
-        .ok_or_else(|| caught_error(tc, "evaluate module graph"))?;
-    tc.perform_microtask_checkpoint();
-    Ok(match promise.state() {
-        v8::PromiseState::Fulfilled => EngineModuleEvaluation::Fulfilled,
-        v8::PromiseState::Rejected => EngineModuleEvaluation::Rejected(
-            promise
-                .result(tc)
-                .to_string(tc)
-                .map(|value| value.to_rust_string_lossy(tc))
-                .unwrap_or_else(|| "module evaluation rejected".into()),
-        ),
-        v8::PromiseState::Pending => EngineModuleEvaluation::Pending(v8::Global::new(tc, promise)),
+    graph.run(tc)
+}
+
+/// A realm owns its module map. Retain compiled records across fetch completions and roots;
+/// re-creating this map would recompile graphs and evaluate shared dependencies twice.
+fn registry(context: v8::Local<v8::Context>) -> Rc<ModuleRegistry> {
+    context.get_slot::<ModuleRegistry>().unwrap_or_else(|| {
+        let registry = Rc::new(ModuleRegistry::default());
+        context.set_slot(Rc::clone(&registry));
+        registry
     })
 }
 

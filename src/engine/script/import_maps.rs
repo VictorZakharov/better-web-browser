@@ -46,6 +46,17 @@ pub(crate) struct ImportMap {
     diagnostics: Vec<String>,
 }
 
+/// The entries of a top-level object of the map, if it is there.
+fn section<'a>(map: &'a JsonNode, name: &str) -> Result<Option<&'a [(String, JsonNode)]>, String> {
+    map.field(name)
+        .map(|section| {
+            section
+                .object()
+                .ok_or_else(|| format!("import map '{name}' must be a JSON object"))
+        })
+        .transpose()
+}
+
 impl ImportMap {
     pub(crate) fn parse(source: &str, base_url: &str) -> Result<Self, String> {
         if source.len() > MAX_IMPORT_MAP_BYTES {
@@ -58,66 +69,7 @@ impl ImportMap {
             .object()
             .ok_or("import map top-level value must be a JSON object")?;
         let mut map = Self::default();
-        let mut entries = 0;
-
-        if let Some(imports) = value.field("imports") {
-            let imports = imports
-                .object()
-                .ok_or("import map 'imports' must be a JSON object")?;
-            map.imports = normalize_specifiers(imports, &base, &mut entries, &mut map.diagnostics)?;
-        }
-        if let Some(scopes) = value.field("scopes") {
-            let scopes = scopes
-                .object()
-                .ok_or("import map 'scopes' must be a JSON object")?;
-            for (prefix, imports) in scopes {
-                count_entry(&mut entries)?;
-                let imports = imports
-                    .object()
-                    .ok_or_else(|| format!("import map scope '{prefix}' must be a JSON object"))?;
-                let Some(scope_url) = base.join(prefix).ok() else {
-                    warn(
-                        &mut map.diagnostics,
-                        format!("ignored invalid scope URL: {prefix}"),
-                    );
-                    continue;
-                };
-                let normalized =
-                    normalize_specifiers(imports, &base, &mut entries, &mut map.diagnostics)?;
-                let scope_url = scope_url.to_string();
-                if let Some((_, previous)) =
-                    map.scopes.iter_mut().find(|(url, _)| url == &scope_url)
-                {
-                    *previous = normalized;
-                } else {
-                    map.scopes.push((scope_url, normalized));
-                }
-            }
-            sort_descending(&mut map.scopes);
-        }
-        if let Some(integrity) = value.field("integrity") {
-            let integrity = integrity
-                .object()
-                .ok_or("import map 'integrity' must be a JSON object")?;
-            for (key, value) in integrity {
-                count_entry(&mut entries)?;
-                let Some(url) = resolve_url_like(key, &base) else {
-                    warn(
-                        &mut map.diagnostics,
-                        format!("ignored invalid integrity URL: {key}"),
-                    );
-                    continue;
-                };
-                let Some(metadata) = value.string() else {
-                    warn(
-                        &mut map.diagnostics,
-                        format!("ignored non-string integrity metadata for: {key}"),
-                    );
-                    continue;
-                };
-                map.integrity.insert(url.to_string(), metadata.to_owned());
-            }
-        }
+        map.read_sections(&value, &base)?;
         for (key, _) in root {
             if !matches!(key.as_str(), "imports" | "scopes" | "integrity") {
                 warn(
@@ -127,6 +79,74 @@ impl ImportMap {
             }
         }
         Ok(map)
+    }
+
+    fn read_sections(&mut self, value: &JsonNode, base: &Url) -> Result<(), String> {
+        let mut entries = 0;
+        if let Some(imports) = section(value, "imports")? {
+            self.imports =
+                normalize_specifiers(imports, base, &mut entries, &mut self.diagnostics)?;
+        }
+        if let Some(scopes) = section(value, "scopes")? {
+            self.read_scopes(scopes, base, &mut entries)?;
+        }
+        if let Some(integrity) = section(value, "integrity")? {
+            self.read_integrity(integrity, base, &mut entries)?;
+        }
+        Ok(())
+    }
+
+    fn read_scopes(
+        &mut self,
+        scopes: &[(String, JsonNode)],
+        base: &Url,
+        entries: &mut usize,
+    ) -> Result<(), String> {
+        for (prefix, imports) in scopes {
+            count_entry(entries)?;
+            let imports = imports
+                .object()
+                .ok_or_else(|| format!("import map scope '{prefix}' must be a JSON object"))?;
+            let Some(scope_url) = base.join(prefix).ok() else {
+                self.warn(format!("ignored invalid scope URL: {prefix}"));
+                continue;
+            };
+            let normalized = normalize_specifiers(imports, base, entries, &mut self.diagnostics)?;
+            let scope_url = scope_url.to_string();
+            let previous = self.scopes.iter_mut().find(|(url, _)| url == &scope_url);
+            if let Some((_, previous)) = previous {
+                *previous = normalized;
+            } else {
+                self.scopes.push((scope_url, normalized));
+            }
+        }
+        sort_descending(&mut self.scopes);
+        Ok(())
+    }
+
+    fn read_integrity(
+        &mut self,
+        integrity: &[(String, JsonNode)],
+        base: &Url,
+        entries: &mut usize,
+    ) -> Result<(), String> {
+        for (key, value) in integrity {
+            count_entry(entries)?;
+            let Some(url) = resolve_url_like(key, base) else {
+                self.warn(format!("ignored invalid integrity URL: {key}"));
+                continue;
+            };
+            let Some(metadata) = value.string() else {
+                self.warn(format!("ignored non-string integrity metadata for: {key}"));
+                continue;
+            };
+            self.integrity.insert(url.to_string(), metadata.to_owned());
+        }
+        Ok(())
+    }
+
+    fn warn(&mut self, message: String) {
+        warn(&mut self.diagnostics, message);
     }
 
     /// Merge a later map, filtering rules that would alter already-resolved modules. Existing

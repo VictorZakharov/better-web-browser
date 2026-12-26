@@ -20,67 +20,98 @@ pub(super) fn answer(
     arguments: &v8::FunctionCallbackArguments,
     return_value: &mut v8::ReturnValue,
 ) -> bool {
-    let ids = match operation {
-        "performanceNow" => 0,
-        "parent" | "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
-        | "documentHead" | "documentBody" | "isConnected" | "nodeVersion" | "nodeSlot"
-        | "query" | "closest" | "matches" => 1,
-        "isInclusiveAncestor" => 2,
-        _ => return false,
-    };
-    let mut nodes = [0; 2];
-    for (index, node) in nodes.iter_mut().enumerate().take(ids) {
-        let Ok(id) = v8::Local::<v8::Uint32>::try_from(arguments.get(index as i32 + 1)) else {
-            return false;
-        };
-        *node = id.value();
-    }
-    let selector = match operation {
-        "query" | "closest" | "matches" => {
-            let text = arguments.get(2);
-            // The general path reports what is wrong with other values.
-            if !text.is_string() {
-                return false;
-            }
-            Some(Operation::read(scope, text))
-        }
-        _ => None,
+    try_answer(scope, operation, arguments, return_value).is_some()
+}
+
+fn try_answer(
+    scope: &mut v8::PinScope,
+    operation: &str,
+    arguments: &v8::FunctionCallbackArguments,
+    return_value: &mut v8::ReturnValue,
+) -> Option<()> {
+    let nodes = read_nodes(arguments, node_count(operation)?)?;
+    let selector = if matches!(operation, "query" | "closest" | "matches") {
+        Some(read_selector(scope, arguments)?)
+    } else {
+        None
     };
     let selector = selector.as_deref().unwrap_or_default();
-    let Some(bridge) = scope.get_current_context().get_slot::<HostBridge>() else {
-        return false;
-    };
+    let bridge = scope.get_current_context().get_slot::<HostBridge>()?;
     let HostBridge::Document(host) = &*bridge else {
-        return false;
+        return None;
     };
-    let Some(host) = host.upgrade() else {
-        return false;
-    };
+    let host = host.upgrade()?;
     let mut state = host.borrow_mut();
     let started = state.host_call_profile.start();
-    let [first, second] = nodes;
-    let answer = match operation {
-        "performanceNow" => Answer::Number(state.performance_clock.now()),
-        "parent" => Answer::Id(dom_queries::parent(&mut state, first)),
-        "firstChild" => Answer::Id(dom_queries::end_child(&mut state, first, true)),
-        "lastChild" => Answer::Id(dom_queries::end_child(&mut state, first, false)),
-        "nextSibling" => Answer::Id(sibling_id(&mut state, first, true)),
-        "previousSibling" => Answer::Id(sibling_id(&mut state, first, false)),
-        "query" => Answer::Id(dom_queries::query(&mut state, first, selector)),
-        "closest" => Answer::Id(dom_queries::closest(&mut state, first, selector)),
-        "matches" => Answer::Boolean(dom_queries::matches(&state, first, selector)),
-        "nodeSlot" => Answer::Id(dom_queries::slot(&state, first)),
-        "documentHead" => Answer::Id(dom_queries::document_head(&mut state, first)),
-        "documentBody" => Answer::Id(dom_queries::document_body(&mut state, first)),
-        "isConnected" => Answer::Boolean(dom_queries::is_connected(&state, first)),
-        "nodeVersion" => Answer::Number(dom_queries::version(&state, first)),
-        _ => Answer::Boolean(dom_queries::is_inclusive_ancestor(&state, first, second)),
-    };
+    let answer = evaluate(&mut state, operation, nodes, selector);
     state.host_call_profile.record(operation, started);
     match answer {
         Answer::Number(value) => return_value.set_double(value),
         Answer::Id(value) => return_value.set_uint32(value),
         Answer::Boolean(value) => return_value.set_bool(value),
     }
-    true
+    Some(())
+}
+
+/// How many node ids an operation takes, or `None` for one that the general path answers.
+fn node_count(operation: &str) -> Option<usize> {
+    match operation {
+        "performanceNow" => Some(0),
+        "parent" | "firstChild" | "lastChild" | "nextSibling" | "previousSibling"
+        | "documentHead" | "documentBody" | "isConnected" | "nodeVersion" | "nodeSlot"
+        | "query" | "closest" | "matches" => Some(1),
+        "isInclusiveAncestor" => Some(2),
+        _ => None,
+    }
+}
+
+fn read_nodes(arguments: &v8::FunctionCallbackArguments, count: usize) -> Option<[u32; 2]> {
+    let mut nodes = [0; 2];
+    for (index, node) in nodes.iter_mut().enumerate().take(count) {
+        let id = v8::Local::<v8::Uint32>::try_from(arguments.get(index as i32 + 1)).ok()?;
+        *node = id.value();
+    }
+    Some(nodes)
+}
+
+fn read_selector(
+    scope: &mut v8::PinScope,
+    arguments: &v8::FunctionCallbackArguments,
+) -> Option<Operation> {
+    let text = arguments.get(2);
+    // The general path reports what is wrong with other values.
+    text.is_string().then(|| Operation::read(scope, text))
+}
+
+fn evaluate(
+    state: &mut HostState,
+    operation: &str,
+    [first, second]: [u32; 2],
+    selector: &str,
+) -> Answer {
+    match operation {
+        "performanceNow" => Answer::Number(state.performance_clock.now()),
+        "query" => Answer::Id(dom_queries::query(state, first, selector)),
+        "closest" => Answer::Id(dom_queries::closest(state, first, selector)),
+        "matches" => Answer::Boolean(dom_queries::matches(state, first, selector)),
+        "isConnected" => Answer::Boolean(dom_queries::is_connected(state, first)),
+        "nodeVersion" => Answer::Number(dom_queries::version(state, first)),
+        "isInclusiveAncestor" => {
+            Answer::Boolean(dom_queries::is_inclusive_ancestor(state, first, second))
+        }
+        _ => Answer::Id(related_node(state, operation, first)),
+    }
+}
+
+fn related_node(state: &mut HostState, operation: &str, node: u32) -> u32 {
+    match operation {
+        "parent" => dom_queries::parent(state, node),
+        "firstChild" => dom_queries::end_child(state, node, true),
+        "lastChild" => dom_queries::end_child(state, node, false),
+        "nextSibling" => sibling_id(state, node, true),
+        "previousSibling" => sibling_id(state, node, false),
+        "nodeSlot" => dom_queries::slot(state, node),
+        "documentHead" => dom_queries::document_head(state, node),
+        _ => dom_queries::document_body(state, node),
+    }
 }

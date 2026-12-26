@@ -6,45 +6,91 @@ pub(super) fn install<'s>(
     window: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
     let key = v8::String::new(scope, "location")?;
+    let original = keep_original(scope, window, key)?;
+    let template = super::super::v8_api::window_template(scope);
+    let location = template.new_instance(scope)?;
+    copy_members(scope, original, location, window)?;
+    install_hook(scope, location, window, true)?;
+    let location_key = private(scope, "Breeze.Location")?;
+    window.set_private(scope, location_key, location.into())?;
+    define_accessor(scope, window, key)
+}
+
+fn keep_original<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    key: v8::Local<'s, v8::String>,
+) -> Option<v8::Local<'s, v8::Object>> {
     let original = window.get(scope, key.into())?;
     let original = v8::Local::<v8::Object>::try_from(original).ok()?;
     let original_key = private(scope, "Breeze.OriginalLocation")?;
     window.set_private(scope, original_key, original.into())?;
-    let template = super::super::v8_api::window_template(scope);
-    let location = template.new_instance(scope)?;
+    Some(original)
+}
+
+fn copy_members<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    original: v8::Local<'s, v8::Object>,
+    location: v8::Local<'s, v8::Object>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<()> {
     let names = original.get_own_property_names(scope, Default::default())?;
     for index in 0..names.length() {
         let name = v8::Local::<v8::Name>::try_from(names.get_index(scope, index)?).ok()?;
-        let desc = original.get_own_property_descriptor(scope, name)?;
-        let desc = v8::Local::<v8::Object>::try_from(desc).ok()?;
-        let value_key = v8::String::new(scope, "value")?;
-        let property = name.to_rust_string_lossy(scope);
-        let mut desc = if matches!(property.as_str(), "assign" | "replace" | "reload") {
-            let method = function(scope, window, name.into(), "call")?;
-            v8::PropertyDescriptor::new_from_value_writable(method.into(), false)
-        } else if desc.has_own_property(scope, value_key.into())? {
-            v8::PropertyDescriptor::new_from_value_writable(
-                desc.get(scope, value_key.into())?,
-                true,
-            )
-        } else {
-            let get_key = v8::String::new(scope, "get")?;
-            let set_key = v8::String::new(scope, "set")?;
-            let set = if property == "href" {
-                function(scope, window, name.into(), "set")?.into()
-            } else if property == "hash" {
-                function(scope, window, name.into(), "hash")?.into()
-            } else {
-                desc.get(scope, set_key.into())?
-            };
-            v8::PropertyDescriptor::new_from_get_set(desc.get(scope, get_key.into())?, set)
-        };
+        let mut desc = guarded_member(scope, window, original, name)?;
         desc.set_enumerable(true);
         location.define_property(scope, name, &desc)?;
     }
-    install_hook(scope, location, window, true)?;
-    let location_key = private(scope, "Breeze.Location")?;
-    window.set_private(scope, location_key, location.into())?;
+    Some(())
+}
+
+fn guarded_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    original: v8::Local<'s, v8::Object>,
+    name: v8::Local<'s, v8::Name>,
+) -> Option<v8::PropertyDescriptor> {
+    let desc = original.get_own_property_descriptor(scope, name)?;
+    let desc = v8::Local::<v8::Object>::try_from(desc).ok()?;
+    let value_key = v8::String::new(scope, "value")?;
+    let property = name.to_rust_string_lossy(scope);
+    if matches!(property.as_str(), "assign" | "replace" | "reload") {
+        let method = function(scope, window, name.into(), "call")?;
+        let desc = v8::PropertyDescriptor::new_from_value_writable(method.into(), false);
+        return Some(desc);
+    }
+    if desc.has_own_property(scope, value_key.into())? {
+        let value = desc.get(scope, value_key.into())?;
+        return Some(v8::PropertyDescriptor::new_from_value_writable(value, true));
+    }
+    guarded_accessor(scope, window, desc, name)
+}
+
+fn guarded_accessor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    desc: v8::Local<'s, v8::Object>,
+    name: v8::Local<'s, v8::Name>,
+) -> Option<v8::PropertyDescriptor> {
+    let property = name.to_rust_string_lossy(scope);
+    let get_key = v8::String::new(scope, "get")?;
+    let set_key = v8::String::new(scope, "set")?;
+    let set = if property == "href" {
+        function(scope, window, name.into(), "set")?.into()
+    } else if property == "hash" {
+        function(scope, window, name.into(), "hash")?.into()
+    } else {
+        desc.get(scope, set_key.into())?
+    };
+    let get = desc.get(scope, get_key.into())?;
+    Some(v8::PropertyDescriptor::new_from_get_set(get, set))
+}
+
+fn define_accessor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    key: v8::Local<'s, v8::String>,
+) -> Option<()> {
     let get = function(scope, window, key.into(), "get")?;
     let set = function(scope, window, key.into(), "set")?;
     let mut desc = v8::PropertyDescriptor::new_from_get_set(get.into(), set.into());

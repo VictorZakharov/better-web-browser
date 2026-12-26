@@ -7,10 +7,12 @@ pub(super) mod font_request;
 mod local_image;
 #[cfg(windows)]
 pub(crate) mod peer_connections;
+mod request;
 pub(crate) mod response;
 pub(super) mod websocket_host;
 pub(super) use base64::decode_base64;
 pub use database_host::ScriptDatabaseAction;
+pub(super) use request::request_from_serialized;
 pub use websocket_host::ScriptWebSocketAction;
 
 use super::binding_helpers::{argument_id, argument_string, js_string};
@@ -20,7 +22,7 @@ use crate::fetch::{
     Referrer, ReferrerPolicy, RequestCache, RequestMode, ResponseType,
 };
 use crate::limits::MAX_RESPONSE_BODY_BYTES;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Debug, Clone)]
 pub enum ScriptFetchAction {
@@ -36,25 +38,6 @@ pub enum ScriptFetchEvent {
     Chunk(Vec<u8>),
     End,
     Abort(FetchError),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SerializedRequest {
-    url: String,
-    method: String,
-    #[serde(default)]
-    headers: Vec<(String, String)>,
-    #[serde(default)]
-    body_base64: Option<String>,
-    mode: String,
-    credentials: String,
-    cache: String,
-    redirect: String,
-    referrer: String,
-    referrer_policy: String,
-    #[serde(default)]
-    keepalive: bool,
 }
 
 #[derive(Serialize)]
@@ -76,175 +59,77 @@ pub(super) fn network_host_call(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if operation == "localImageAllowed" {
-        return local_image::allowed(args, state).map(Some);
-    }
     match operation {
-        "integrityVerify" => {
-            let metadata = argument_string(args, 1)?;
-            let bytes = args
-                .get(2)
-                .and_then(JsValue::as_bytes)
-                .ok_or_else(|| type_error("integrity verification requires bytes"))?;
-            let eligible = args.get(3).and_then(JsValue::as_boolean).unwrap_or(false);
-            Ok(Some(JsValue::Boolean(
-                metadata.len() <= 16 * 1024
-                    && bytes.len() <= MAX_RESPONSE_BODY_BYTES
-                    && crate::fetch::integrity::verify(&metadata, bytes, eligible).is_ok(),
-            )))
+        "localImageAllowed" => local_image::allowed(args, state),
+        "integrityVerify" => verify_integrity(args),
+        "fetchStart" | "fontFetchStart" => start_fetch(operation, args, state),
+        "beaconStart" => {
+            argument_string(args, 1).and_then(|request| beacon::queue(&request, state))
         }
-        "fetchStart" | "fontFetchStart" => {
-            let serialized = argument_string(args, 1)?;
-            let mut request = request_from_serialized(
-                state
-                    .inherited_url
-                    .as_deref()
-                    .unwrap_or(&state.document_url),
-                &serialized,
-            )?;
-            if operation == "fontFetchStart" {
-                font_request::prepare(&mut request)?;
-            }
-            request.origin = Some(state.document_origin.clone());
-            request.client = state.fetch_client;
-            request.policy = state.policy.clone();
-            let id = state
-                .fetch_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            state.pending_fetch_actions.push(ScriptFetchAction::Start {
-                id,
-                request: Box::new(request),
-            });
-            Ok(Some(JsValue::from(id)))
-        }
-        "beaconStart" => Ok(Some(beacon::queue(&argument_string(args, 1)?, state)?)),
-        "fetchBufferLimit" => Ok(Some(JsValue::from(
+        "fetchBufferLimit" => Ok(JsValue::from(
             crate::limits::MAX_FETCH_STREAM_WINDOW_BYTES as u32,
-        ))),
+        )),
         "fetchConsumed" => {
-            let id = argument_id(args, 1);
-            if state.fetch_identifiers.borrow().owner(id) != Some(state.document.id()) {
-                return Ok(Some(JsValue::undefined()));
-            }
-            state
-                .pending_fetch_actions
-                .push(ScriptFetchAction::Consume {
-                    id,
-                    total: argument_id(args, 2),
-                });
-            Ok(Some(JsValue::undefined()))
+            let total = argument_id(args, 2);
+            queue_for_fetch(args, state, |id| ScriptFetchAction::Consume { id, total })
         }
-        "fetchAbort" => {
-            let id = argument_id(args, 1);
-            if state.fetch_identifiers.borrow().owner(id) != Some(state.document.id()) {
-                return Ok(Some(JsValue::undefined()));
-            }
-            state
-                .pending_fetch_actions
-                .push(ScriptFetchAction::Abort { id });
-            Ok(Some(JsValue::undefined()))
-        }
-        _ => Ok(None),
+        "fetchAbort" => queue_for_fetch(args, state, |id| ScriptFetchAction::Abort { id }),
+        _ => return Ok(None),
     }
+    .map(Some)
 }
 
-pub(super) fn request_from_serialized(
-    document_url: &str,
-    serialized: &str,
-) -> JsResult<FetchRequest> {
-    let init: SerializedRequest = serde_json::from_str(serialized).map_err(|error| {
-        JsNativeError::typ().with_message(format!("invalid Fetch request: {error}"))
-    })?;
-    let mut request = FetchRequest::script(&init.url, document_url).map_err(fetch_error)?;
-    request.set_method(&init.method).map_err(fetch_error)?;
-    request.mode = match init.mode.as_str() {
-        "same-origin" => RequestMode::SameOrigin,
-        "no-cors" => RequestMode::NoCors,
-        "cors" => RequestMode::Cors,
-        _ => {
-            return Err(type_error(format!(
-                "unsupported request mode `{}`",
-                init.mode
-            )));
-        }
-    };
-    request.credentials = match init.credentials.as_str() {
-        "omit" => CredentialsMode::Omit,
-        "same-origin" => CredentialsMode::SameOrigin,
-        "include" => CredentialsMode::Include,
-        _ => {
-            return Err(type_error(format!(
-                "unsupported credentials mode `{}`",
-                init.credentials
-            )));
-        }
-    };
-    request.cache = match init.cache.as_str() {
-        "default" => RequestCache::Default,
-        "no-store" => RequestCache::NoStore,
-        "reload" => RequestCache::Reload,
-        "no-cache" => RequestCache::NoCache,
-        "force-cache" => RequestCache::ForceCache,
-        "only-if-cached" => RequestCache::OnlyIfCached,
-        _ => {
-            return Err(type_error(format!(
-                "unsupported request cache mode `{}`",
-                init.cache
-            )));
-        }
-    };
-    request.redirect = match init.redirect.as_str() {
-        "follow" => RedirectMode::Follow,
-        "error" => RedirectMode::Error,
-        "manual" => RedirectMode::Manual,
-        _ => {
-            return Err(type_error(format!(
-                "unsupported redirect mode `{}`",
-                init.redirect
-            )));
-        }
-    };
-    request.referrer = match init.referrer.as_str() {
-        "" => Referrer::NoReferrer,
-        "about:client" => request.referrer.clone(),
-        value => Referrer::Url(crate::fetch::FetchUrl::parse(value).map_err(fetch_error)?),
-    };
-    request.referrer_policy = match init.referrer_policy.as_str() {
-        "" | "strict-origin-when-cross-origin" => ReferrerPolicy::StrictOriginWhenCrossOrigin,
-        "no-referrer" => ReferrerPolicy::NoReferrer,
-        "no-referrer-when-downgrade" => ReferrerPolicy::NoReferrerWhenDowngrade,
-        "same-origin" => ReferrerPolicy::SameOrigin,
-        "origin" => ReferrerPolicy::Origin,
-        "strict-origin" => ReferrerPolicy::StrictOrigin,
-        "origin-when-cross-origin" => ReferrerPolicy::OriginWhenCrossOrigin,
-        "unsafe-url" => ReferrerPolicy::UnsafeUrl,
-        _ => {
-            return Err(type_error(format!(
-                "unsupported referrer policy `{}`",
-                init.referrer_policy
-            )));
-        }
-    };
-    request.keepalive = init.keepalive;
-    for (name, value) in init.headers {
-        request
-            .set_script_header(&name, &value)
-            .map_err(fetch_error)?;
+fn verify_integrity(args: &[JsValue]) -> JsResult<JsValue> {
+    let metadata = argument_string(args, 1)?;
+    let bytes = args
+        .get(2)
+        .and_then(JsValue::as_bytes)
+        .ok_or_else(|| type_error("integrity verification requires bytes"))?;
+    let eligible = args.get(3).and_then(JsValue::as_boolean).unwrap_or(false);
+    Ok(JsValue::Boolean(
+        metadata.len() <= 16 * 1024
+            && bytes.len() <= MAX_RESPONSE_BODY_BYTES
+            && crate::fetch::integrity::verify(&metadata, bytes, eligible).is_ok(),
+    ))
+}
+
+fn start_fetch(operation: &str, args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let serialized = argument_string(args, 1)?;
+    let mut request = request_from_serialized(
+        state
+            .inherited_url
+            .as_deref()
+            .unwrap_or(&state.document_url),
+        &serialized,
+    )?;
+    if operation == "fontFetchStart" {
+        font_request::prepare(&mut request)?;
     }
-    if let Some(encoded) = init.body_base64 {
-        let bytes = decode_base64(&encoded).map_err(type_error)?;
-        if bytes.len() > MAX_RESPONSE_BODY_BYTES {
-            return Err(JsNativeError::range()
-                .with_message(format!(
-                    "request body exceeds the {MAX_RESPONSE_BODY_BYTES}-byte limit"
-                ))
-                .into());
-        }
-        request.body = Some(Body::from_bytes(bytes));
+    request.origin = Some(state.document_origin.clone());
+    request.client = state.fetch_client;
+    request.policy = state.policy.clone();
+    let id = state
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    state.pending_fetch_actions.push(ScriptFetchAction::Start {
+        id,
+        request: Box::new(request),
+    });
+    Ok(JsValue::from(id))
+}
+
+/// Queues an action for a fetch that this document started, and ignores any other fetch.
+fn queue_for_fetch(
+    args: &[JsValue],
+    state: &mut HostState,
+    action: impl FnOnce(u32) -> ScriptFetchAction,
+) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    if state.fetch_identifiers.borrow().owner(id) == Some(state.document.id()) {
+        state.pending_fetch_actions.push(action(id));
     }
-    request.validate().map_err(fetch_error)?;
-    Ok(request)
+    Ok(JsValue::undefined())
 }
 
 pub(super) fn deliver_completion(
@@ -357,38 +242,42 @@ fn response_type(response_type: ResponseType) -> &'static str {
     }
 }
 
+const STATUS_TEXTS: &[(u16, &str)] = &[
+    (200, "OK"),
+    (201, "Created"),
+    (202, "Accepted"),
+    (204, "No Content"),
+    (206, "Partial Content"),
+    (301, "Moved Permanently"),
+    (302, "Found"),
+    (303, "See Other"),
+    (304, "Not Modified"),
+    (307, "Temporary Redirect"),
+    (308, "Permanent Redirect"),
+    (400, "Bad Request"),
+    (401, "Unauthorized"),
+    (403, "Forbidden"),
+    (404, "Not Found"),
+    (405, "Method Not Allowed"),
+    (408, "Request Timeout"),
+    (409, "Conflict"),
+    (410, "Gone"),
+    (413, "Content Too Large"),
+    (415, "Unsupported Media Type"),
+    (418, "I'm a Teapot"),
+    (422, "Unprocessable Content"),
+    (429, "Too Many Requests"),
+    (500, "Internal Server Error"),
+    (502, "Bad Gateway"),
+    (503, "Service Unavailable"),
+    (504, "Gateway Timeout"),
+];
+
 fn status_text(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        204 => "No Content",
-        206 => "Partial Content",
-        301 => "Moved Permanently",
-        302 => "Found",
-        303 => "See Other",
-        304 => "Not Modified",
-        307 => "Temporary Redirect",
-        308 => "Permanent Redirect",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        408 => "Request Timeout",
-        409 => "Conflict",
-        410 => "Gone",
-        413 => "Content Too Large",
-        415 => "Unsupported Media Type",
-        418 => "I'm a Teapot",
-        422 => "Unprocessable Content",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        _ => "",
-    }
+    STATUS_TEXTS
+        .iter()
+        .find(|(known, _)| *known == status)
+        .map_or("", |(_, text)| text)
 }
 
 fn fetch_error(error: FetchError) -> JsError {
