@@ -8,30 +8,46 @@ use summary::TraceSummary;
 
 const TRACE_INTERVAL: Duration = Duration::from_millis(16);
 const COMPLETION_GRACE: Duration = Duration::from_millis(250);
+/// How long to wait for a page that has nothing to scroll in its first presentation.
+const CONTENT_WAIT: Duration = Duration::from_secs(10);
+/// Trace ticks count from one, so zero can announce that `CONTENT_WAIT` is over.
+const CONTENT_WAIT_OVER: usize = 0;
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::windows_app) struct BenchmarkActivity {
     pub(in crate::windows_app) style_time: Duration,
     pub(in crate::windows_app) layout_time: Duration,
     pub(in crate::windows_app) paint_time: Duration,
-    pub(in crate::windows_app) resource_time: Duration,
     pub(in crate::windows_app) script_time: Duration,
     pub(in crate::windows_app) layout_rebuilds: usize,
     pub(in crate::windows_app) display_items_invalidated: usize,
     pub(in crate::windows_app) paint_count: usize,
-    pub(in crate::windows_app) resource_completions: usize,
     pub(in crate::windows_app) script_tasks: usize,
     pub(in crate::windows_app) invalidated_nodes: usize,
     pub(in crate::windows_app) full_style_rebuilds: usize,
 }
 
 impl BenchmarkActivity {
+    /// Adds work that the page's own process reported. Its script, style and layout never run
+    /// on the browser's thread, but a report can still arrive between two scroll frames.
+    pub(in crate::windows_app) fn record_renderer_work(
+        &mut self,
+        scripts: usize,
+        layout_passes: usize,
+        [script, style, layout]: [Duration; 3],
+    ) {
+        self.script_tasks += scripts;
+        self.layout_rebuilds += layout_passes;
+        self.script_time += script;
+        self.style_time += style;
+        self.layout_time += layout;
+    }
+
     fn since(self, previous: Self) -> ActivityDelta {
         ActivityDelta {
             style_time: self.style_time.saturating_sub(previous.style_time),
             layout_time: self.layout_time.saturating_sub(previous.layout_time),
             paint_time: self.paint_time.saturating_sub(previous.paint_time),
-            resource_time: self.resource_time.saturating_sub(previous.resource_time),
             script_time: self.script_time.saturating_sub(previous.script_time),
             layout_rebuilds: self
                 .layout_rebuilds
@@ -40,9 +56,6 @@ impl BenchmarkActivity {
                 .display_items_invalidated
                 .saturating_sub(previous.display_items_invalidated),
             paint_count: self.paint_count.saturating_sub(previous.paint_count),
-            resource_completions: self
-                .resource_completions
-                .saturating_sub(previous.resource_completions),
             script_tasks: self.script_tasks.saturating_sub(previous.script_tasks),
             invalidated_nodes: self
                 .invalidated_nodes
@@ -59,12 +72,10 @@ struct ActivityDelta {
     style_time: Duration,
     layout_time: Duration,
     paint_time: Duration,
-    resource_time: Duration,
     script_time: Duration,
     layout_rebuilds: usize,
     display_items_invalidated: usize,
     paint_count: usize,
-    resource_completions: usize,
     script_tasks: usize,
     invalidated_nodes: usize,
     full_style_rebuilds: usize,
@@ -82,6 +93,7 @@ struct EarlyScrollSample {
 pub(in crate::windows_app) struct EarlyScrollTrace {
     duration: Duration,
     started: Option<Instant>,
+    awaits_content: bool,
     initial_scroll_y: Option<i32>,
     previous_activity: BenchmarkActivity,
     samples: Vec<EarlyScrollSample>,
@@ -93,6 +105,7 @@ impl EarlyScrollTrace {
         Self {
             duration: Duration::from_secs(6),
             started: None,
+            awaits_content: false,
             initial_scroll_y: None,
             previous_activity: BenchmarkActivity::default(),
             samples: Vec::new(),
@@ -142,6 +155,7 @@ impl EarlyScrollTrace {
     fn begin(&mut self, activity: BenchmarkActivity, initial_scroll_y: i32) -> Instant {
         let started = Instant::now();
         self.started = Some(started);
+        self.awaits_content = false;
         self.initial_scroll_y = Some(initial_scroll_y);
         self.previous_activity = activity;
         started
@@ -217,8 +231,7 @@ impl EarlyScrollTrace {
                     "\"input_to_paint_ms\": {:.3}, \"frame_work_ms\": {:.3}, ",
                     "\"scroll_y\": {}, \"style_ms\": {:.3}, \"layout_ms\": {:.3}, ",
                     "\"display_items_invalidated\": {}, \"paint_ms\": {:.3}, ",
-                    "\"paint_count\": {}, \"resource_ms\": {:.3}, ",
-                    "\"resource_completions\": {}, \"script_ms\": {:.3}, ",
+                    "\"paint_count\": {}, \"script_ms\": {:.3}, ",
                     "\"script_tasks\": {}, \"invalidated_nodes\": {}, ",
                     "\"layout_rebuilds\": {}, \"full_style_rebuilds\": {}}}"
                 ),
@@ -232,8 +245,6 @@ impl EarlyScrollTrace {
                 activity.display_items_invalidated,
                 milliseconds(activity.paint_time),
                 activity.paint_count,
-                milliseconds(activity.resource_time),
-                activity.resource_completions,
                 milliseconds(activity.script_time),
                 activity.script_tasks,
                 activity.invalidated_nodes,
@@ -251,7 +262,64 @@ fn milliseconds(duration: Duration) -> f64 {
 }
 
 impl BrowserState {
+    /// The first presentation can precede the content that makes a page scrollable. Starting
+    /// then would record frames that had nothing to paint, so the trace waits for a later one.
+    pub(super) unsafe fn defer_early_scroll_until_scrollable(&mut self) -> bool {
+        let scrollable = self.content_height > self.viewport_height();
+        let window = self.window;
+        let Some(benchmark) = self.benchmark.as_mut() else {
+            return false;
+        };
+        if scrollable || benchmark.error.is_some() {
+            return false;
+        }
+        let Some(trace) = benchmark.early_scroll.as_mut() else {
+            return false;
+        };
+        if !std::mem::replace(&mut trace.awaits_content, true) {
+            let window = window as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(CONTENT_WAIT);
+                unsafe {
+                    PostMessageW(
+                        window as Hwnd,
+                        WM_APP_EARLY_SCROLL_TICK,
+                        CONTENT_WAIT_OVER,
+                        0,
+                    );
+                }
+            });
+        }
+        true
+    }
+
+    pub(in crate::windows_app) fn early_scroll_awaits_content(&self) -> bool {
+        self.benchmark
+            .as_ref()
+            .and_then(|benchmark| benchmark.early_scroll.as_ref())
+            .is_some_and(|trace| trace.awaits_content)
+    }
+
+    fn give_up_waiting_for_scrollable_content(&mut self) {
+        if !self.early_scroll_awaits_content() {
+            return;
+        }
+        if let Some(benchmark) = self.benchmark.as_mut() {
+            benchmark.error.get_or_insert_with(|| {
+                format!(
+                    "early-scroll trace: the page had nothing to scroll after {} s",
+                    CONTENT_WAIT.as_secs()
+                )
+            });
+        }
+        self.finish_benchmark_after_completion();
+    }
+
     pub(in crate::windows_app) unsafe fn handle_early_scroll_tick(&mut self, sequence: usize) {
+        if sequence == CONTENT_WAIT_OVER {
+            self.give_up_waiting_for_scrollable_content();
+            return;
+        }
         let maximum = (self.content_height - self.viewport_height()).max(0);
         let step = self.scale(42);
         let current = self.scroll_y;

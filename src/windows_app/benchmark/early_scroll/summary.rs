@@ -48,8 +48,9 @@ impl TraceSummary {
             .iter()
             .map(|sample| sample.activity.full_style_rebuilds)
             .sum();
+        // Event handlers and timers report script time without a script task.
         let scrolling_only = window.iter().filter(|sample| {
-            sample.activity.resource_completions == 0 && sample.activity.script_tasks == 0
+            sample.activity.script_tasks == 0 && sample.activity.script_time.is_zero()
         });
         let (scrolling_only_layout_rebuilds, scrolling_only_style_rebuilds) =
             scrolling_only.fold((0_usize, 0_usize), |(layouts, styles), sample| {
