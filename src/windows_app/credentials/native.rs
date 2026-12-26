@@ -35,6 +35,12 @@ type GetAssertion = unsafe extern "system" fn(
     *const WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS,
     *mut *mut WEBAUTHN_ASSERTION,
 ) -> HRESULT;
+type FreeAttestation = unsafe extern "system" fn(*const WEBAUTHN_CREDENTIAL_ATTESTATION);
+type FreeAssertion = unsafe extern "system" fn(*const WEBAUTHN_ASSERTION);
+type NewCancellation = unsafe extern "system" fn(*mut GUID) -> HRESULT;
+type Cancel = unsafe extern "system" fn(*const GUID) -> HRESULT;
+type VerifierAvailable = unsafe extern "system" fn(*mut BOOL) -> HRESULT;
+type ErrorName = unsafe extern "system" fn(HRESULT) -> PCWSTR;
 
 /// webauthn.dll is loaded by the first request: Windows 10 before 1903 does not have it, and no
 /// other start-up should pay for it.
@@ -42,12 +48,12 @@ struct Library {
     version: u32,
     make_credential: MakeCredential,
     get_assertion: GetAssertion,
-    free_attestation: unsafe extern "system" fn(*const WEBAUTHN_CREDENTIAL_ATTESTATION),
-    free_assertion: unsafe extern "system" fn(*const WEBAUTHN_ASSERTION),
-    new_cancellation: unsafe extern "system" fn(*mut GUID) -> HRESULT,
-    cancel: unsafe extern "system" fn(*const GUID) -> HRESULT,
-    verifier_available: unsafe extern "system" fn(*mut BOOL) -> HRESULT,
-    error_name: unsafe extern "system" fn(HRESULT) -> PCWSTR,
+    free_attestation: FreeAttestation,
+    free_assertion: FreeAssertion,
+    new_cancellation: NewCancellation,
+    cancel: Cancel,
+    verifier_available: VerifierAvailable,
+    error_name: ErrorName,
 }
 
 fn library() -> Option<&'static Library> {
@@ -62,24 +68,29 @@ fn library() -> Option<&'static Library> {
                 return None;
             }
             macro_rules! function {
-                ($name:literal) => {
-                    std::mem::transmute(GetProcAddress(module, $name.as_ptr().cast())?)
+                ($signature:ty, $name:literal) => {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, $signature>(
+                        GetProcAddress(module, $name.as_ptr().cast())?,
+                    )
                 };
             }
-            let version: unsafe extern "system" fn() -> u32 =
-                function!(c"WebAuthNGetApiVersionNumber");
+            let version = function!(
+                unsafe extern "system" fn() -> u32,
+                c"WebAuthNGetApiVersionNumber"
+            );
             Some(Library {
                 version: version(),
-                make_credential: function!(c"WebAuthNAuthenticatorMakeCredential"),
-                get_assertion: function!(c"WebAuthNAuthenticatorGetAssertion"),
-                free_attestation: function!(c"WebAuthNFreeCredentialAttestation"),
-                free_assertion: function!(c"WebAuthNFreeAssertion"),
-                new_cancellation: function!(c"WebAuthNGetCancellationId"),
-                cancel: function!(c"WebAuthNCancelCurrentOperation"),
+                make_credential: function!(MakeCredential, c"WebAuthNAuthenticatorMakeCredential"),
+                get_assertion: function!(GetAssertion, c"WebAuthNAuthenticatorGetAssertion"),
+                free_attestation: function!(FreeAttestation, c"WebAuthNFreeCredentialAttestation"),
+                free_assertion: function!(FreeAssertion, c"WebAuthNFreeAssertion"),
+                new_cancellation: function!(NewCancellation, c"WebAuthNGetCancellationId"),
+                cancel: function!(Cancel, c"WebAuthNCancelCurrentOperation"),
                 verifier_available: function!(
+                    VerifierAvailable,
                     c"WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable"
                 ),
-                error_name: function!(c"WebAuthNGetErrorName"),
+                error_name: function!(ErrorName, c"WebAuthNGetErrorName"),
             })
         })
         .as_ref()
