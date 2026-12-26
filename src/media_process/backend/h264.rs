@@ -17,6 +17,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_MixedInterlaceOrProgressive,
 };
+use windows::core::GUID;
 
 pub(super) struct TransformVideoDecoder {
     transform: IMFTransform,
@@ -239,20 +240,28 @@ enum Pull {
     NeedInput,
 }
 
-fn activate() -> Result<IMFTransform, String> {
-    let input = MFT_REGISTER_TYPE_INFO {
+pub(super) fn activate() -> Result<IMFTransform, String> {
+    activate_as(
+        MFT_CATEGORY_VIDEO_DECODER,
+        MFVideoFormat_H264,
+        MFVideoFormat_NV12,
+    )
+}
+
+pub(super) fn activate_as(
+    category: GUID,
+    input: GUID,
+    output: GUID,
+) -> Result<IMFTransform, String> {
+    let [input, output] = [input, output].map(|subtype| MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
-    };
-    let output = MFT_REGISTER_TYPE_INFO {
-        guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_NV12,
-    };
+        guidSubtype: subtype,
+    });
     let mut pointer: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0_u32;
     unsafe {
         windows::Win32::Media::MediaFoundation::MFTEnumEx(
-            MFT_CATEGORY_VIDEO_DECODER,
+            category,
             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER_WEB_ONLY,
             Some(&raw const input),
             Some(&raw const output),
@@ -265,7 +274,7 @@ fn activate() -> Result<IMFTransform, String> {
     let activation = unsafe { std::slice::from_raw_parts(pointer, count as usize) }
         .first()
         .and_then(Option::as_ref)
-        .ok_or_else(|| "Windows exposed no synchronous H.264 decoder".to_string())?;
+        .ok_or_else(|| "Windows exposed no synchronous H.264 transform".to_string())?;
     let transform = unsafe { activation.ActivateObject::<IMFTransform>() }
         .map_err(|error| format!("activate H.264 transform: {error}"));
     drop(activations);
@@ -297,7 +306,7 @@ fn input_type(track: &VideoTrack) -> Result<IMFMediaType, String> {
     Ok(media_type)
 }
 
-fn set_nv12_output(transform: &IMFTransform) -> Result<(), String> {
+pub(super) fn set_nv12_output(transform: &IMFTransform) -> Result<(), String> {
     for index in 0..64 {
         let Ok(candidate) = (unsafe { transform.GetOutputAvailableType(0, index) }) else {
             break;
@@ -312,7 +321,7 @@ fn set_nv12_output(transform: &IMFTransform) -> Result<(), String> {
     Err("H.264 transform exposed no NV12 output".into())
 }
 
-fn media_sample(
+pub(super) fn media_sample(
     bytes: &[u8],
     timestamp: i64,
     duration: u64,
@@ -344,7 +353,7 @@ fn media_sample(
     Ok(sample)
 }
 
-fn empty_sample(size: u32) -> Result<IMFSample, String> {
+pub(super) fn empty_sample(size: u32) -> Result<IMFSample, String> {
     let buffer = unsafe { MFCreateMemoryBuffer(size) }
         .map_err(|error| format!("allocate H.264 output buffer: {error}"))?;
     let sample = unsafe { MFCreateSample() }

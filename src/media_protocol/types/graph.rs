@@ -28,6 +28,9 @@ impl GraphPcmHealth {
     }
 }
 
+/// The context of the voice for streams in media elements. An `AudioContext` has 32 bits.
+pub const STREAM_PCM_CONTEXT: u64 = 1 << 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GraphPcmStatus {

@@ -23,6 +23,8 @@ impl ScriptRuntime {
             MediaCaptureEvent::Ended | MediaCaptureEvent::Error(_)
         );
         let host = Rc::clone(&self.host);
+        host.borrow_mut().capture_granted |=
+            matches!(update.event, MediaCaptureEvent::Started { .. });
         if let MediaCaptureEvent::TrackEnded { track_id } = update.event {
             host.borrow_mut()
                 .capture

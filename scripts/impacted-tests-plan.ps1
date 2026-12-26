@@ -15,6 +15,7 @@ function Get-TestImpactCatalog {
         # Lib groups without Package test the browser library; workspace crates name theirs.
         'webgl-crate' = @{ Target='lib'; Package='breeze-webgl'; Filter=''; Covers=@() }
         'webgpu-crate' = @{ Target='lib'; Package='breeze-webgpu'; Filter=''; Covers=@() }
+        'webrtc-crate' = @{ Target='lib'; Package='breeze-webrtc'; Filter=''; Covers=@() }
         'webgpu-lib' = @{ Target='lib'; Filter='webgpu'; Covers=@() }
         'webgl-lib' = @{ Target='lib'; Filter='webgl'; Covers=$images }
         'script-lib' = @{ Target='lib'; Filter='engine::script::'; Covers=@('canvas-lib','webgl-lib','webgpu-lib')+$images }
@@ -36,6 +37,7 @@ function Get-TestImpactCatalog {
             'src/engine/script/audio_render.rs','src/engine/script/audio_render/*',
             'src/engine/script/bootstrap/web_audio_render_*.js',
             'src/renderer_process/child/connection/media/graph.rs',
+            'src/renderer_process/child/connection/media/stream_audio.rs',
             'src/renderer_process/child/connection/media/graph/*',
             'src/renderer_process/child/document/graph_audio.rs',
             'src/media_protocol/types/graph.rs','src/media_protocol/tests/graph_pcm.rs',
@@ -69,6 +71,7 @@ function Get-TestImpactCatalog {
         # The foundation crate's limits and budgets reach every engine crate.
         @{ Id='platform'; Paths=@('crates/platform/*'); Groups=@('full'); Consumers=@() }
         @{ Id='webgpu'; Paths=@('crates/webgpu/*'); Groups=@('webgpu-crate'); Consumers=@('webgpu-bindings') }
+        @{ Id='webrtc'; Paths=@('crates/webrtc/*'); Groups=@('webrtc-crate','script-lib'); Consumers=@() }
         @{ Id='webgpu-bindings'; Paths=@('src/engine/script/webgpu_bootstrap.rs','src/engine/script/bootstrap/webgpu/*',
             'src/engine/script/canvas_host/webgpu.rs',
             'src/engine/script/tests/webgpu*','tests/renderer_process/webgpu.rs');

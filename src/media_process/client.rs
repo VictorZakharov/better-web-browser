@@ -1,7 +1,10 @@
 //! Renderer-side client for a browser-launched contained media worker.
 mod append;
 mod graph;
+mod live_video;
 mod retirement;
+
+pub(crate) use live_video::LiveVideoAnswer;
 
 use super::broker::DecodedMediaFrame;
 use crate::media_data_protocol::{MediaDataWriter, MediaSourceId};

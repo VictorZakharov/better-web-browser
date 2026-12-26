@@ -24,6 +24,7 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
         "__receiveMediaCaptureUpdate",
         "__receiveMediaCaptureFrame",
         "__receiveMediaCaptureAudioFrame",
+        "__receivePeerConnection",
         "__completeWorkerEvent",
         "__flushAudioRender",
     ] {

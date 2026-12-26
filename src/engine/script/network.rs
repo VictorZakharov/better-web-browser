@@ -5,6 +5,8 @@ mod beacon;
 pub(super) mod database_host;
 pub(super) mod font_request;
 mod local_image;
+#[cfg(windows)]
+pub(crate) mod peer_connections;
 pub(crate) mod response;
 pub(super) mod websocket_host;
 pub(super) use base64::decode_base64;

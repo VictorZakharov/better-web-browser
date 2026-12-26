@@ -1,4 +1,4 @@
-# Camera and microphone capture
+# Camera, microphone and screen capture
 
 Breeze's `getUserMedia()` path is owned by the browser process. The renderer sends a document-
 scoped request, not a device handle or an origin string. The browser resolves the registered
@@ -29,7 +29,8 @@ frames use the direct video presentation path. A microphone track feeds
 `AudioContext.createMediaStreamSource(stream)` through a bounded PCM ring and the existing Web
 Audio graph. It does not play through speakers merely because capture began. Disabled or stopped
 tracks clear queued speech, and a source remains bound to its selected track if the track is
-later removed from the stream. The HTML `<audio srcObject>` monitoring path is not implemented.
+later removed from the stream. An `<audio>` or `<video>` that plays a stream with `srcObject`
+lets its sound be heard, as described under [WebRTC](webrtc.md#media).
 
 The same granted microphone track can feed the bounded audio-only
 `MediaRecorder` path. It emits real lossless FLAC Blob chunks; video and
@@ -37,6 +38,12 @@ multi-track recording remain unsupported. Track changes, stopping, and grant
 revocation end or fault the recording instead of preserving access to a retired
 device. See the [encoded-audio and recording contract](audio-codecs-and-recording.md)
 for MIME, chunk, resource, and test details.
+
+`getDisplayMedia()` shares a window or a screen. Windows shows the picker, so a page learns only
+what the user chose there, for one request, and Windows draws a border around it. The request
+needs a user gesture. Sharing goes on while the user works in other windows and ends with the
+track, the document or the shared window. The sound of the computer is not captured, so the
+stream has a picture only.
 
 Current scope deliberately does not claim advanced constraint selection, device picking, or
 capture from child frames. Unsupported optional `advanced` preference sets are skipped, while

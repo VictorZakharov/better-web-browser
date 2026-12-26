@@ -7,7 +7,14 @@ use crate::limits::{
 };
 
 mod graph;
-pub use graph::{GraphPcmFormat, GraphPcmHealth, GraphPcmStatus, MAX_GRAPH_PCM_FRAMES};
+mod live_video;
+pub use graph::{
+    GraphPcmFormat, GraphPcmHealth, GraphPcmStatus, MAX_GRAPH_PCM_FRAMES, STREAM_PCM_CONTEXT,
+};
+pub use live_video::{
+    LiveVideoChunk, LiveVideoPicture, LiveVideoWork, MAX_LIVE_VIDEO_CHUNK_BYTES,
+    MAX_LIVE_VIDEO_PICTURE_BYTES, MAX_LIVE_VIDEO_PIXELS,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaSessionId(u64);
@@ -284,6 +291,10 @@ pub enum BrowserMediaMessage {
         document_id: u64,
         context_id: u64,
     },
+    LiveVideo(LiveVideoPicture),
+    CloseLiveVideo {
+        stream_id: u64,
+    },
     Test(MediaTestCommand),
 }
 
@@ -355,5 +366,6 @@ pub enum WorkerMediaMessage {
         status: GraphPcmStatus,
         health: GraphPcmHealth,
     },
+    LiveVideoChunk(LiveVideoChunk),
     Restrictions(MediaRestrictionReport),
 }

@@ -88,18 +88,18 @@
             audioContextState.get(context).captureSources++;
             audioNodeState.get(this).render = (_frame, frames) =>
                 renderCaptureAudio(this, frames);
-            let sources = audioCaptureSources.get(stream);
+            let sources = audioCaptureSources.get(tracks[0]);
             if (!sources) {
                 sources = new Set();
-                audioCaptureSources.set(stream, sources);
+                audioCaptureSources.set(tracks[0], sources);
             }
             sources.add(this);
             tracks[0].addEventListener('ended', () => clearCaptureAudio(state));
         }
     }
 
-    const receiveCaptureAudio = (stream, sequence, timestamp, rate, channels, frames, bytes) => {
-        const sources = audioCaptureSources.get(stream);
+    const receiveCaptureAudio = (track, sequence, timestamp, rate, channels, frames, bytes) => {
+        const sources = audioCaptureSources.get(track);
         if (!sources?.size) return;
         if (!Number.isSafeInteger(sequence) || sequence < 1 ||
             !Number.isSafeInteger(timestamp) || timestamp < 0 ||
@@ -146,18 +146,18 @@
         }
     };
 
-    const clearCaptureAudioForStream = stream => {
-        for (const node of audioCaptureSources.get(stream) ?? [])
+    const clearCaptureAudioForTrack = track => {
+        for (const node of audioCaptureSources.get(track) ?? [])
             clearCaptureAudio(audioCaptureState.get(node));
     };
     const clearCaptureAudioForContext = context => {
         for (const node of audioContextState.get(context).nodes)
             if (node instanceof MediaStreamAudioSourceNode) {
                 clearCaptureAudio(audioCaptureState.get(node));
-                audioCaptureSources.get(node.mediaStream)?.delete(node);
+                audioCaptureSources.get(audioCaptureState.get(node).track)?.delete(node);
             }
     };
     Object.defineProperties(globalThis, {
         __webAudioCaptureFrame: { value: receiveCaptureAudio },
-        __webAudioCaptureStopped: { value: clearCaptureAudioForStream }
+        __webAudioCaptureStopped: { value: clearCaptureAudioForTrack }
     });

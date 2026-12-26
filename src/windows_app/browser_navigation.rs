@@ -157,6 +157,7 @@ impl BrowserState {
                 .record("navigation", format!("begin {history_mode:?}: {url}"));
             tab.document_fetch.abort();
             tab.renderer_websockets.cancel_all();
+            tab.peer_sockets.close_all();
             tab.document_fetch = FetchController::new();
             let generation = match history_mode {
                 HistoryMode::Recovery => {

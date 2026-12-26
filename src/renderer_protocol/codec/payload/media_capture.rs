@@ -19,6 +19,7 @@ pub(super) fn encode_request(request: &MediaCaptureRequest) -> Result<Vec<u8>, P
             writer.bool(camera);
             writer.bool(microphone);
         }
+        MediaCaptureAction::StartDisplay => writer.u8(3),
         MediaCaptureAction::Stop { track_id } => {
             writer.u8(2);
             writer.u8(track_id);
@@ -40,6 +41,7 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<MediaCaptureRequest, Protoc
             camera: reader.bool()?,
             microphone: reader.bool()?,
         },
+        3 => MediaCaptureAction::StartDisplay,
         2 => MediaCaptureAction::Stop {
             track_id: reader.u8()?,
         },

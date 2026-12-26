@@ -13,6 +13,7 @@ use std::sync::mpsc;
 mod control_updates;
 pub(super) mod database;
 mod file_picker;
+mod peer_sockets;
 pub(super) mod responses;
 mod sensor;
 mod worker_service;
@@ -21,6 +22,8 @@ pub use control_updates::{
     PermissionUpdateSink,
 };
 pub use file_picker::FilePickerUpdateSink;
+pub(super) use peer_sockets::MAX_QUEUED_PEER_SOCKET_UPDATES;
+pub use peer_sockets::PeerSocketSink;
 pub(crate) use sensor::QueuedSensorUpdate;
 pub use sensor::{SensorDeliveryGate, SensorSinkError, SensorUpdateSink};
 pub(super) use worker_service::MAX_QUEUED_WORKER_SERVICE_UPDATES;

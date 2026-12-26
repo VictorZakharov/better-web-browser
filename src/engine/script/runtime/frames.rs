@@ -31,6 +31,12 @@ pub(super) struct ChildRuntimes {
     pending: ScriptOutcome,
 }
 
+impl ChildRuntimes {
+    pub(super) fn hosts(&self) -> impl Iterator<Item = &Rc<RefCell<HostState>>> {
+        self.children.values().map(|child| &child.host)
+    }
+}
+
 impl ScriptRuntime {
     pub(super) fn set_child_rendering_environment(
         &mut self,
@@ -106,11 +112,19 @@ impl ScriptRuntime {
                 .push(ScriptFetchAction::Abort { id: *id });
             false
         });
-        frames.children.retain(|id, _| {
+        frames.children.retain(|id, child| {
             if active.contains(id) {
                 return true;
             }
             let mut host = self.host.borrow_mut();
+            #[cfg(windows)]
+            {
+                let mut removed = child.host.borrow_mut();
+                let client = removed.fetch_client;
+                removed.peer_connections.close_all(client);
+                host.peer_connections
+                    .adopt(removed.peer_connections.take_outgoing());
+            }
             let ids = host.fetch_identifiers.borrow_mut().cancel_document(*id);
             host.pending_fetch_actions
                 .extend(ids.into_iter().map(|id| ScriptFetchAction::Abort { id }));

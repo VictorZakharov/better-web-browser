@@ -20,6 +20,7 @@ impl ChildConnection {
             self.incoming_document = None;
         }
         self.retire_video();
+        self.retire_streams();
         self.retire_graph_pcm(document);
         self.cancel_document_fetches(document);
         if self

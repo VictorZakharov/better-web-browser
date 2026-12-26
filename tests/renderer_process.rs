@@ -62,6 +62,9 @@ mod native_diagnostics;
 mod notifications;
 #[path = "renderer_process/overflow_guess.rs"]
 mod overflow_guess;
+#[cfg(windows)]
+#[path = "renderer_process/peer_connections.rs"]
+mod peer_connections;
 #[path = "renderer_process/pointer_buttons.rs"]
 mod pointer_buttons;
 #[path = "renderer_process/pointer_lock.rs"]

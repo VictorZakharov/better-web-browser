@@ -14,6 +14,7 @@ mod media_devices;
 mod mutations;
 mod navigation;
 mod notification;
+mod peer_sockets;
 mod permission;
 mod policy;
 mod protocol_handler;
@@ -230,6 +231,7 @@ impl ChildConnection {
             BrowserMessage::ClipboardUpdate(update) => self.deliver_clipboard_update(update),
             BrowserMessage::CredentialUpdate(update) => self.deliver_credential_update(update),
             BrowserMessage::WorkerServiceUpdate(update) => self.deliver_worker_service(update),
+            BrowserMessage::PeerSocketUpdate(update) => self.deliver_peer_socket_update(update),
             BrowserMessage::FilePickerUpdate(update) => self.deliver_file_picker_update(update),
             BrowserMessage::BroadcastDelivery(delivery) => self.deliver_broadcast(delivery),
             BrowserMessage::AdvanceTime {
@@ -347,6 +349,7 @@ impl ChildConnection {
         detail: String,
     ) -> Result<(), String> {
         self.retire_video();
+        self.retire_streams();
         self.retire_graph_pcm(document);
         self.document.take();
         self.failed_document = Some(document);
@@ -358,6 +361,7 @@ impl ChildConnection {
 
     fn shutdown(&mut self) -> Result<(), String> {
         self.retire_video();
+        self.retire_streams();
         self.retire_all_graph_pcm();
         self.document.take();
         self.incoming_document.take();

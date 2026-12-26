@@ -8,6 +8,7 @@
     const BlobCtor = globalThis.Blob;
     const makeBlob = BlobCtor.__fromOwnedBytes;
     const CaptureStream = globalThis.MediaStream;
+    const mediaTracks = globalThis.__mediaTracks;
     const mimeFor = kind => kind === 'opus' ? 'audio/ogg;codecs=opus' :
         kind === 'webm-opus' ? 'audio/webm;codecs=opus' : 'audio/flac';
     const MAX_BLOB_BYTES = 16 * 1024 * 1024;
@@ -59,8 +60,7 @@
     const queueEvent = (recorder, event) => queueTask(() =>
         recorder.dispatchEvent(markTrusted(event)), 0);
     const removeTrackListeners = session => {
-        session.stream.removeEventListener('addtrack', session.trackChanged);
-        session.stream.removeEventListener('removetrack', session.trackChanged);
+        mediaTracks.observers.delete(session.trackChanged);
         session.stream.removeEventListener('inactive', session.inactive);
         const sessions = byTrack.get(session.track);
         sessions?.delete(session);
@@ -238,11 +238,12 @@
                 lastPacket: null, chunkTimestamp: null, emitted: 0, slice, sliceElapsed: 0,
                 sliceQueued: false, collecting: true, closing: false,
                 nativeClosed: false, finished: false };
-            session.trackChanged = () => fail(this, session, 'InvalidModificationError',
-                'MediaStream tracks changed during recording');
+            session.trackChanged = changed => {
+                if (changed === session.stream) fail(this, session, 'InvalidModificationError',
+                    'MediaStream tracks changed during recording');
+            };
             session.inactive = () => { if (!session.closing) this.stop(); };
-            state.stream.addEventListener('addtrack', session.trackChanged);
-            state.stream.addEventListener('removetrack', session.trackChanged);
+            mediaTracks.observers.add(session.trackChanged);
             state.stream.addEventListener('inactive', session.inactive);
             let sessions = byTrack.get(session.track);
             if (!sessions) byTrack.set(session.track, sessions = new Set());
@@ -311,7 +312,7 @@
         });
     }
 
-    globalThis.__installMediaRecorderCapture?.((track, sequence, timestamp,
+    mediaTracks.watchers.add((track, sequence, timestamp,
         sampleRate, channels, frames, pcm) => {
         const sessions = byTrack.get(track);
         if (!sessions) return;
@@ -333,6 +334,5 @@
             }
         }
     });
-    delete globalThis.__installMediaRecorderCapture;
     Object.assign(globalThis, { MediaRecorder, BlobEvent });
 })();

@@ -36,6 +36,10 @@
     const mediaStates = new WeakMap();
     let nextMediaRequest = 1;
     const pendingMediaRequests = new Map();
+    const configureVolume = (element, state) => {
+        if (state.srcObject) globalThis.__playCaptureStream?.(element);
+        else mediaCommand(element, 0, 'configure', effectiveVolumeMillis(state));
+    };
     const effectiveVolumeMillis = state => state.muted || state.audioTrackEnabled === false
         ? 0 : Math.round(state.volume * 1000);
     const mediaCommand = (element, requestId, command, ...args) => {
@@ -148,7 +152,7 @@
             if (state.volume === value) return;
             state.volume = value;
             this.dispatchEvent(new Event('volumechange'));
-            mediaCommand(this, 0, 'configure', effectiveVolumeMillis(state));
+            configureVolume(this, state);
         }
         get muted() { return mediaStateFor(this).muted; }
         set muted(value) {
@@ -157,7 +161,7 @@
             if (state.muted === value) return;
             state.muted = value;
             this.dispatchEvent(new Event('volumechange'));
-            mediaCommand(this, 0, 'configure', effectiveVolumeMillis(state));
+            configureVolume(this, state);
         }
         get preservesPitch() { return mediaStateFor(this).preservesPitch; }
         set preservesPitch(value) { mediaStateFor(this).preservesPitch = !!value; }
@@ -205,6 +209,7 @@
                 const state = mediaStateFor(this);
                 if (!state.paused) return Promise.resolve();
                 state.paused = false;
+                globalThis.__playCaptureStream?.(this);
                 this.dispatchEvent(markTrusted(new Event('play')));
                 if (state.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
                     this.dispatchEvent(markTrusted(new Event('playing')));
@@ -238,6 +243,7 @@
             if (state.srcObject) {
                 if (!state.paused) {
                     state.paused = true;
+                    globalThis.__playCaptureStream?.(this);
                     this.dispatchEvent(markTrusted(new Event('pause')));
                 }
                 return;
@@ -470,6 +476,7 @@
             element.dispatchEvent(markTrusted(new Event('canplay')));
             element.dispatchEvent(markTrusted(new Event('canplaythrough')));
             if (!state.paused) element.dispatchEvent(markTrusted(new Event('playing')));
+            else if (element.autoplay) element.play();
         }
         element.dispatchEvent(markTrusted(new Event('timeupdate')));
     };

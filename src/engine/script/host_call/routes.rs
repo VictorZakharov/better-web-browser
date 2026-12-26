@@ -17,6 +17,8 @@ const HANDLERS: &[Handler] = &[
     super::super::network::network_host_call,
     super::super::network::websocket_host::dispatch,
     super::super::network::database_host::dispatch,
+    #[cfg(windows)]
+    super::super::network::peer_connections::dispatch,
     user_capabilities::dispatch,
     protocol_handler::dispatch,
     popover::dispatch,

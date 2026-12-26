@@ -196,6 +196,11 @@ impl ScriptRuntime {
         host.prepared_script_external.clear();
         host.completed_module_evaluations.clear();
         host.pending_fetch_actions.clear();
+        #[cfg(windows)]
+        {
+            let client = host.fetch_client;
+            host.peer_connections.close_all(client);
+        }
         host.pending_websocket_actions.clear();
         host.pending_database_actions.clear();
         host.pending_speech_actions.clear();

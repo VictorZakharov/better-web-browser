@@ -263,6 +263,12 @@ impl Broker {
                     self.emit_event(RendererEvent::WorkerServiceRequest(request))?;
                 }
             }
+            RendererMessage::PeerSocketCommand(command) => {
+                command.validate()?;
+                if self.active_document == Some(command.document) {
+                    self.emit_event(RendererEvent::PeerSocketCommand(command))?;
+                }
+            }
             RendererMessage::CredentialRequest(request) => {
                 request.validate()?;
                 if self.active_document == Some(request.document) {

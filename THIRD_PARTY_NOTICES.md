@@ -3,8 +3,8 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `36af18bca3ccc7646eb742033d05494a3518e0d381512f47cddd0d2f9c9de278`
-- Third-party packages: 344
+- Cargo.lock SHA-256: `06c44e4cf80ead656caa8429588e2339c2be6fa26d80cf45262dbe6f20a0f8f1`
+- Third-party packages: 364
 
 | Package | Version | License expression | Source |
 |---|---:|---|---|
@@ -25,6 +25,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `avif-parse` | 2.0.0 | MPL-2.0 | [upstream](https://github.com/kornelski/avif-parse) |
 | `base64` | 0.22.1 | MIT OR Apache-2.0 | [upstream](https://github.com/marshallpierce/rust-base64) |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 | [upstream](https://github.com/marshallpierce/rust-base64) |
+| `base64ct` | 1.8.3 | Apache-2.0 OR MIT | [upstream](https://github.com/RustCrypto/formats) |
 | `bindgen` | 0.72.1 | BSD-3-Clause | [upstream](https://github.com/rust-lang/rust-bindgen) |
 | `bit-set` | 0.11.1 | Apache-2.0 OR MIT | [upstream](https://github.com/contain-rs/bit-vec) |
 | `bit-vec` | 0.10.2 | Apache-2.0 OR MIT | [upstream](https://github.com/contain-rs/bit-vec) |
@@ -43,13 +44,16 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `cexpr` | 0.6.0 | Apache-2.0/MIT | [upstream](https://github.com/jethrogb/rust-cexpr) |
 | `cfg-if` | 1.0.4 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/cfg-if) |
 | `cfg_aliases` | 0.2.2 | MIT | [upstream](https://github.com/katharostech/cfg_aliases) |
+| `chacha20` | 0.10.2 | MIT OR Apache-2.0 | [upstream](https://github.com/RustCrypto/stream-ciphers) |
 | `clang-sys` | 1.9.1 | Apache-2.0 | [upstream](https://github.com/KyleMayes/clang-sys) |
 | `claxon` | 0.4.3 | Apache-2.0 | [upstream](https://github.com/ruuda/claxon) |
 | `cmake` | 0.1.58 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/cmake-rs) |
 | `codespan-reporting` | 0.13.1 | Apache-2.0 | [upstream](https://github.com/brendanzab/codespan) |
 | `color_quant` | 1.1.0 | MIT | [upstream](https://github.com/image-rs/color_quant.git) |
+| `combine` | 4.6.10 | MIT | [upstream](https://github.com/Marwes/combine) |
 | `core_maths` | 0.1.1 | MIT | [upstream](https://github.com/robertbastian/core_maths) |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 | [upstream](https://github.com/RustCrypto/utils) |
+| `cpufeatures` | 0.3.2 | MIT OR Apache-2.0 | [upstream](https://github.com/RustCrypto/utils) |
 | `crc` | 3.4.0 | MIT OR Apache-2.0 | [upstream](https://github.com/mrhooray/crc-rs.git) |
 | `crc-catalog` | 2.5.0 | MIT OR Apache-2.0 | [upstream](https://github.com/akhilles/crc-catalog.git) |
 | `crc32fast` | 1.5.0 | MIT OR Apache-2.0 | [upstream](https://github.com/srijs/rust-crc32fast) |
@@ -59,6 +63,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `data-url` | 0.3.2 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-url) |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 | [upstream](https://github.com/jhpratt/deranged) |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 | [upstream](https://github.com/RustCrypto/traits) |
+| `dimpl` | 0.9.0 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/dimpl) |
 | `diplomat` | 0.16.1 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-diplomat/diplomat) |
 | `diplomat-runtime` | 0.16.0 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-diplomat/diplomat) |
 | `diplomat_core` | 0.16.1 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-diplomat/diplomat) |
@@ -97,6 +102,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `futures-task` | 0.3.34 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/futures-rs) |
 | `futures-util` | 0.3.34 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/futures-rs) |
 | `generic-array` | 0.14.7 | MIT | [upstream](https://github.com/fizyk20/generic-array.git) |
+| `getrandom` | 0.3.4 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/getrandom) |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/getrandom) |
 | `gif` | 0.14.2 | MIT OR Apache-2.0 | [upstream](https://github.com/image-rs/image-gif) |
 | `gl_generator` | 0.14.0 | Apache-2.0 | [upstream](https://github.com/brendanzab/gl-rs/) |
@@ -130,6 +136,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `image-webp` | 0.2.4 | MIT OR Apache-2.0 | [upstream](https://github.com/image-rs/image-webp) |
 | `imagesize` | 0.15.0 | MIT | [upstream](https://github.com/Roughsketch/imagesize) |
 | `indexmap` | 2.15.0 | Apache-2.0 OR MIT | [upstream](https://github.com/indexmap-rs/indexmap) |
+| `is` | 0.12.1 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/str0m) |
 | `itertools` | 0.13.0 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-itertools/itertools) |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/itoa) |
 | `ixdtf` | 0.6.6 | Unicode-3.0 | [upstream](https://github.com/unicode-org/icu4x) |
@@ -178,6 +185,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `nasm-rs` | 0.3.2 | MIT OR Apache-2.0 | [upstream](https://github.com/medek/nasm-rs) |
 | `new_debug_unreachable` | 1.0.6 | MIT | [upstream](https://github.com/mbrubeck/rust-debug-unreachable) |
 | `nom` | 7.1.3 | MIT | [upstream](https://github.com/Geal/nom) |
+| `nom` | 8.0.0 | MIT | [upstream](https://github.com/rust-bakery/nom) |
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-num/num-complex) |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 | [upstream](https://github.com/jhpratt/num-conv) |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-num/num-traits) |
@@ -204,6 +212,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `polycool` | 0.4.0 | MIT OR Apache-2.0 | [upstream](https://github.com/linebender/kurbo) |
 | `potential_utf` | 0.1.5 | Unicode-3.0 | [upstream](https://github.com/unicode-org/icu4x) |
 | `powerfmt` | 0.2.0 | MIT OR Apache-2.0 | [upstream](https://github.com/jhpratt/powerfmt) |
+| `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 | [upstream](https://github.com/cryptocorrosion/cryptocorrosion) |
 | `precomputed-hash` | 0.1.1 | MIT | [upstream](https://github.com/emilio/precomputed-hash) |
 | `presser` | 0.3.1 | MIT OR Apache-2.0 | [upstream](https://github.com/EmbarkStudios/presser) |
 | `prettyplease` | 0.2.37 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/prettyplease) |
@@ -213,6 +222,11 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 | [upstream](https://github.com/awxkee/pxfm) |
 | `quick-error` | 2.0.1 | MIT/Apache-2.0 | [upstream](http://github.com/tailhook/quick-error) |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/quote) |
+| `rand` | 0.10.5 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/rand) |
+| `rand` | 0.9.5 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/rand) |
+| `rand_chacha` | 0.9.0 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/rand) |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/rand_core) |
+| `rand_core` | 0.9.5 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-random/rand) |
 | `range-alloc` | 0.1.5 | MIT OR Apache-2.0 | [upstream](https://github.com/gfx-rs/range-alloc) |
 | `rav1d` | 1.1.0 | BSD-2-Clause | [upstream](https://github.com/memorysafety/rav1d) |
 | `raw-cpuid` | 11.6.0 | MIT | [upstream](https://github.com/gz/rust-cpuid) |
@@ -232,6 +246,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/rustversion) |
 | `same-file` | 1.0.6 | Unlicense/MIT | [upstream](https://github.com/BurntSushi/same-file) |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 | [upstream](https://github.com/bluss/scopeguard) |
+| `sctp-proto` | 0.10.9 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/sctp-proto) |
 | `seq-macro` | 0.3.6 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/seq-macro) |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/serde) |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 | [upstream](https://github.com/serde-rs/serde) |
@@ -249,12 +264,16 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/rust-smallvec) |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | [upstream](https://github.com/storyyeller/stable_deref_trait) |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 | [upstream](https://github.com/nvzqz/static-assertions-rs) |
+| `str0m` | 0.26.0 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/str0m) |
+| `str0m-proto` | 0.8.0 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/str0m) |
+| `str0m-wincrypto` | 0.9.0 | MIT OR Apache-2.0 | [upstream](https://github.com/algesten/str0m) |
 | `strck` | 1.0.0 | MIT | [upstream](https://github.com/QnnOkabayashi/strck) |
 | `strict-num` | 0.1.1 | MIT | [upstream](https://github.com/RazrFalcon/strict-num) |
 | `string_cache` | 0.9.0 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/string-cache) |
 | `string_cache_codegen` | 0.6.1 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/string-cache) |
 | `strum` | 0.26.3 | MIT | [upstream](https://github.com/Peternator7/strum) |
 | `strum_macros` | 0.26.4 | MIT | [upstream](https://github.com/Peternator7/strum) |
+| `subtle` | 2.6.1 | BSD-3-Clause | [upstream](https://github.com/dalek-cryptography/subtle) |
 | `svgtypes` | 0.16.1 | Apache-2.0 OR MIT | [upstream](https://github.com/linebender/svgtypes) |
 | `swash` | 0.2.10 | Apache-2.0 OR MIT | [upstream](https://github.com/dfrg/swash) |
 | `symphonia` | 0.6.1 | MPL-2.0 | [upstream](https://github.com/pdeljanov/Symphonia) |
@@ -270,7 +289,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `symphonia-metadata` | 0.6.1 | MPL-2.0 | [upstream](https://github.com/pdeljanov/Symphonia) |
 | `syn` | 1.0.109 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/syn) |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/syn) |
-| `syn` | 3.0.3 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/syn) |
+| `syn` | 3.0.10 | MIT OR Apache-2.0 | [upstream](https://github.com/dtolnay/syn) |
 | `synstructure` | 0.13.2 | MIT | [upstream](https://github.com/mystor/synstructure) |
 | `temporal_capi` | 0.2.6 | MIT OR Apache-2.0 | [upstream](https://github.com/boa-dev/temporal) |
 | `temporal_rs` | 0.2.6 | MIT OR Apache-2.0 | [upstream](https://github.com/boa-dev/temporal) |
@@ -287,6 +306,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT | [upstream](https://github.com/Lokathor/tinyvec) |
 | `to_method` | 1.1.0 | CC0-1.0 | [upstream](https://github.com/whentze/to_method) |
 | `tracing` | 0.1.44 | MIT | [upstream](https://github.com/tokio-rs/tracing) |
+| `tracing-attributes` | 0.1.32 | MIT | [upstream](https://github.com/tokio-rs/tracing) |
 | `tracing-core` | 0.1.36 | MIT | [upstream](https://github.com/tokio-rs/tracing) |
 | `typenum` | 1.20.0 | MIT OR Apache-2.0 | [upstream](https://github.com/paholg/typenum) |
 | `unicode-bidi` | 0.3.18 | MIT OR Apache-2.0 | [upstream](https://github.com/servo/unicode-bidi) |

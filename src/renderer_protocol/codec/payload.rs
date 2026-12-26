@@ -10,6 +10,7 @@ mod input;
 mod media_capture;
 mod media_devices;
 mod notification;
+mod peer_sockets;
 mod permission;
 mod policy;
 mod protocol_handler;
@@ -133,6 +134,9 @@ pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>),
         BrowserMessage::CredentialUpdate(update) => {
             return credential::encode_update(update).map(|bytes| (0x0261, bytes));
         }
+        BrowserMessage::PeerSocketUpdate(update) => {
+            return peer_sockets::encode_update(update).map(|bytes| (0x0281, bytes));
+        }
         BrowserMessage::WorkerServiceUpdate(update) => {
             return worker_service::encode_update(update).map(|bytes| (0x0271, bytes));
         }
@@ -228,6 +232,7 @@ pub(super) fn decode_browser(kind: u16, payload: &[u8]) -> Result<BrowserMessage
         0x01d1 => sensor::decode_update(payload).map(BrowserMessage::SensorUpdate),
         0x01f1 => clipboard::decode_update(payload).map(BrowserMessage::ClipboardUpdate),
         0x0261 => credential::decode_update(payload).map(BrowserMessage::CredentialUpdate),
+        0x0281 => peer_sockets::decode_update(payload).map(BrowserMessage::PeerSocketUpdate),
         0x0271 => worker_service::decode_update(payload).map(BrowserMessage::WorkerServiceUpdate),
         0x0241 => file_picker::decode_update(payload).map(BrowserMessage::FilePickerUpdate),
         0x0201 => {
@@ -283,6 +288,9 @@ pub(super) fn encode_renderer(message: &RendererMessage) -> Result<(u16, Vec<u8>
         }
         RendererMessage::CredentialRequest(request) => {
             return credential::encode_request(request).map(|bytes| (0x0260, bytes));
+        }
+        RendererMessage::PeerSocketCommand(command) => {
+            return peer_sockets::encode_command(command).map(|bytes| (0x0280, bytes));
         }
         RendererMessage::WorkerServiceRequest(request) => {
             return worker_service::encode_request(request).map(|bytes| (0x0270, bytes));
@@ -376,6 +384,7 @@ pub(super) fn decode_renderer(kind: u16, payload: &[u8]) -> Result<RendererMessa
         0x01d0 => sensor::decode_request(payload).map(RendererMessage::SensorRequest),
         0x01f0 => clipboard::decode_request(payload).map(RendererMessage::ClipboardRequest),
         0x0260 => credential::decode_request(payload).map(RendererMessage::CredentialRequest),
+        0x0280 => peer_sockets::decode_command(payload).map(RendererMessage::PeerSocketCommand),
         0x0270 => {
             worker_service::decode_request(payload).map(RendererMessage::WorkerServiceRequest)
         }
