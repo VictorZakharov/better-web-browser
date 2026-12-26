@@ -9,11 +9,10 @@ use claxon::{FlacReader, FlacReaderOptions};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) fn decode(
-    bytes: &[u8],
-    target_rate: f64,
-    cancelled: &AtomicBool,
-) -> Result<DecodedAudio, String> {
+/// Each eventual AudioBuffer sample is f32.
+const MAX_SAMPLES: usize = MAX_DECODED_BYTES / std::mem::size_of::<f32>();
+
+fn open(bytes: &[u8]) -> Result<FlacReader<Cursor<&[u8]>>, String> {
     if !bytes.starts_with(b"fLaC") || bytes.len() > MAX_ENCODED_BYTES {
         return Err("audio data is not a bounded native FLAC file".into());
     }
@@ -21,36 +20,36 @@ pub(super) fn decode(
         metadata_only: false,
         read_vorbis_comment: false,
     };
-    let mut reader = FlacReader::new_ext(Cursor::new(bytes), options)
-        .map_err(|error| format!("open FLAC decoder: {error}"))?;
-    let info = reader.streaminfo();
-    let channels = usize::try_from(info.channels).map_err(|_| "FLAC channel count overflow")?;
-    let rate = info.sample_rate;
-    let bits = info.bits_per_sample;
+    FlacReader::new_ext(Cursor::new(bytes), options)
+        .map_err(|error| format!("open FLAC decoder: {error}"))
+}
+
+fn check_format(info: &claxon::metadata::StreamInfo, channels: usize) -> Result<(), String> {
     if !(1..=8).contains(&channels)
-        || !(8_000..=192_000).contains(&rate)
-        || !(4..=32).contains(&bits)
+        || !(8_000..=192_000).contains(&info.sample_rate)
+        || !(4..=32).contains(&info.bits_per_sample)
     {
         return Err("unsupported FLAC channel, rate, or sample depth".into());
     }
-    // Each eventual AudioBuffer sample is f32. Bound input even when the
-    // compressed file or its declared total-samples value is very small.
-    let max_samples = MAX_DECODED_BYTES / std::mem::size_of::<f32>();
+    // Bound input even when the compressed file or its declared total-samples value is very
+    // small.
     if info
         .samples
-        .is_some_and(|frames| frames > u64::try_from(max_samples / channels).unwrap_or(u64::MAX))
+        .is_some_and(|frames| frames > u64::try_from(MAX_SAMPLES / channels).unwrap_or(u64::MAX))
     {
         return Err("decoded audio exceeds the 256 MiB AudioBuffer limit".into());
     }
-    // Known-length music can reserve its exact admitted size instead of
-    // repeatedly copying growing channel allocations while decoding.
-    let capacity = info.samples.unwrap_or(0) as usize;
-    if cancelled.load(Ordering::Relaxed) {
-        return Err("audio decoding was cancelled".into());
-    }
-    if capacity != 0 {
-        super::resample::output_frames(capacity, channels, rate, target_rate)?;
-    }
+    Ok(())
+}
+
+/// The samples of each channel, and their number over all channels.
+fn collect(
+    reader: &mut FlacReader<Cursor<&[u8]>>,
+    channels: usize,
+    capacity: usize,
+    cancelled: &AtomicBool,
+) -> Result<(Vec<Vec<f32>>, usize), String> {
+    let bits = reader.streaminfo().bits_per_sample;
     let mut source = (0..channels)
         .map(|_| Vec::with_capacity(capacity))
         .collect::<Vec<_>>();
@@ -60,7 +59,7 @@ pub(super) fn decode(
         if samples.is_multiple_of(4096) && cancelled.load(Ordering::Relaxed) {
             return Err("audio decoding was cancelled".into());
         }
-        if samples >= max_samples {
+        if samples >= MAX_SAMPLES {
             return Err("decoded audio exceeds the 256 MiB AudioBuffer limit".into());
         }
         let value = value.map_err(|error| format!("decode FLAC sample: {error}"))?;
@@ -68,6 +67,29 @@ pub(super) fn decode(
         source[channel].push((f64::from(value) / divisor) as f32);
         samples += 1;
     }
+    Ok((source, samples))
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+    target_rate: f64,
+    cancelled: &AtomicBool,
+) -> Result<DecodedAudio, String> {
+    let mut reader = open(bytes)?;
+    let info = reader.streaminfo();
+    let channels = usize::try_from(info.channels).map_err(|_| "FLAC channel count overflow")?;
+    let rate = info.sample_rate;
+    check_format(&info, channels)?;
+    // Known-length music can reserve its exact admitted size instead of
+    // repeatedly copying growing channel allocations while decoding.
+    let capacity = info.samples.unwrap_or(0) as usize;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("audio decoding was cancelled".into());
+    }
+    if capacity != 0 {
+        super::resample::output_frames(capacity, channels, rate, target_rate)?;
+    }
+    let (source, samples) = collect(&mut reader, channels, capacity, cancelled)?;
     if samples == 0 || !samples.is_multiple_of(channels) {
         return Err("FLAC produced no complete PCM frames".into());
     }
