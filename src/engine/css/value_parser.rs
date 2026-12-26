@@ -20,22 +20,16 @@ pub(crate) fn parse_length(value: &str) -> Option<Length> {
     let token = parser.next().ok()?.clone();
     if let Token::Function(ref name) = token {
         return if name.eq_ignore_ascii_case("calc") {
-            // Admission before the historical affine parser bounds its recursion
-            // too. Tokenization, not raw parentheses, handles CSS comments/escapes.
-            let admitted = math::parse(value)?;
-            let affine = parse_calc_length(value);
-            // A canceled or zero percentage is still a percentage-typed value.
-            // Discarding that type accepts invalid <length>-only declarations
-            // and incorrectly resolves percentages with an indefinite basis.
-            Some(match affine {
-                Some(value) if !admitted.has_percentage() || value.has_percentage() => value,
-                _ => admitted,
-            })
+            parse_calc(value)
         } else {
             math::parse(value)
         };
     }
     parser.expect_exhausted().ok()?;
+    literal_length(&token)
+}
+
+fn literal_length(token: &Token<'_>) -> Option<Length> {
     match token {
         Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Some(Length::Auto),
         Token::Number { value: 0.0, .. } => Some(Length::Px(0.0)),
@@ -43,22 +37,38 @@ pub(crate) fn parse_length(value: &str) -> Option<Length> {
             Some(Length::Percent(unit_value * 100.0))
         }
         Token::Dimension { value, unit, .. } if value.is_finite() => {
-            match unit.to_ascii_lowercase().as_str() {
-                "px" => Some(Length::Px(value)),
-                unit if absolute_length_scale(unit).is_some() => {
-                    Some(Length::Px(value * absolute_length_scale(unit)?))
-                }
-                "em" => Some(Length::Em(value)),
-                "rem" => Some(Length::Rem(value)),
-                "vw" | "svw" | "lvw" | "dvw" => Some(Length::Vw(value)),
-                "vh" | "svh" | "lvh" | "dvh" => Some(Length::Vh(value)),
-                "vmin" | "svmin" | "lvmin" | "dvmin" => Some(Length::Vmin(value)),
-                "vmax" | "svmax" | "lvmax" | "dvmax" => Some(Length::Vmax(value)),
-                _ => None,
-            }
+            dimension_length(&unit.to_ascii_lowercase(), *value)
         }
         _ => None,
     }
+}
+
+fn parse_calc(value: &str) -> Option<Length> {
+    // Admission before the historical affine parser bounds its recursion
+    // too. Tokenization, not raw parentheses, handles CSS comments/escapes.
+    let admitted = math::parse(value)?;
+    let affine = parse_calc_length(value);
+    // A canceled or zero percentage is still a percentage-typed value.
+    // Discarding that type accepts invalid <length>-only declarations
+    // and incorrectly resolves percentages with an indefinite basis.
+    Some(match affine {
+        Some(value) if !admitted.has_percentage() || value.has_percentage() => value,
+        _ => admitted,
+    })
+}
+
+/// The length of a dimension whose unit is in lower case.
+fn dimension_length(unit: &str, value: f32) -> Option<Length> {
+    Some(match unit {
+        "px" => Length::Px(value),
+        "em" => Length::Em(value),
+        "rem" => Length::Rem(value),
+        "vw" | "svw" | "lvw" | "dvw" => Length::Vw(value),
+        "vh" | "svh" | "lvh" | "dvh" => Length::Vh(value),
+        "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(value),
+        "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(value),
+        _ => Length::Px(value * absolute_length_scale(unit)?),
+    })
 }
 
 fn absolute_length_scale(unit: &str) -> Option<f32> {
@@ -105,6 +115,22 @@ pub(super) struct CalcLength {
 }
 
 impl CalcLength {
+    /// A single term from a dimension whose unit is in lower case.
+    fn from_dimension(unit: &str, value: f32) -> Option<Self> {
+        let mut length = Self::default();
+        match unit {
+            "px" => length.px = value,
+            "rem" => length.rem = value,
+            "em" => length.em = value,
+            "vw" => length.vw = value,
+            "vh" => length.vh = value,
+            "vmin" => length.vmin = value,
+            "vmax" => length.vmax = value,
+            _ => length.px = value * absolute_length_scale(unit)?,
+        }
+        Some(length)
+    }
+
     fn scaled(self, factor: f32) -> Self {
         Self {
             px: self.px * factor,
@@ -184,6 +210,29 @@ pub(super) enum CalcValue {
     Length(CalcLength),
 }
 
+impl CalcValue {
+    fn times(self, right: Self) -> Option<Self> {
+        match (self, right) {
+            (Self::Number(left), Self::Number(right)) => Some(Self::Number(left * right)),
+            (Self::Length(length), Self::Number(number))
+            | (Self::Number(number), Self::Length(length)) => {
+                Some(Self::Length(length.scaled(number)))
+            }
+            _ => None,
+        }
+    }
+
+    fn divided_by(self, right: Self) -> Option<Self> {
+        let Self::Number(right) = right else {
+            return None;
+        };
+        (right.abs() > f32::EPSILON).then(|| match self {
+            Self::Number(left) => Self::Number(left / right),
+            Self::Length(length) => Self::Length(length.scaled(1.0 / right)),
+        })
+    }
+}
+
 pub(super) fn parse_calc_length(value: &str) -> Option<Length> {
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
@@ -228,41 +277,29 @@ pub(super) fn parse_calc_sum<'i, 't>(
     Ok(value)
 }
 
+/// Whether the next factor multiplies or divides, or `None` when the product ends before it.
+fn product_operator(input: &mut Parser<'_, '_>) -> Option<bool> {
+    if input.try_parse(|input| input.expect_delim('*')).is_ok() {
+        Some(true)
+    } else if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub(super) fn parse_calc_product<'i, 't>(
     input: &mut Parser<'i, 't>,
 ) -> Result<CalcValue, cssparser::ParseError<'i, ()>> {
     let mut value = parse_calc_value(input)?;
-    loop {
-        let multiply = if input.try_parse(|input| input.expect_delim('*')).is_ok() {
-            true
-        } else if input.try_parse(|input| input.expect_delim('/')).is_ok() {
-            false
-        } else {
-            break;
-        };
+    while let Some(multiply) = product_operator(input) {
         let right = parse_calc_value(input)?;
-        value = match (value, right, multiply) {
-            (CalcValue::Number(left), CalcValue::Number(right), true) => {
-                CalcValue::Number(left * right)
-            }
-            (CalcValue::Number(left), CalcValue::Number(right), false)
-                if right.abs() > f32::EPSILON =>
-            {
-                CalcValue::Number(left / right)
-            }
-            (CalcValue::Length(length), CalcValue::Number(number), true) => {
-                CalcValue::Length(length.scaled(number))
-            }
-            (CalcValue::Number(number), CalcValue::Length(length), true) => {
-                CalcValue::Length(length.scaled(number))
-            }
-            (CalcValue::Length(length), CalcValue::Number(number), false)
-                if number.abs() > f32::EPSILON =>
-            {
-                CalcValue::Length(length.scaled(1.0 / number))
-            }
-            _ => return Err(input.new_custom_error::<(), ()>(())),
-        };
+        value = if multiply {
+            value.times(right)
+        } else {
+            value.divided_by(right)
+        }
+        .ok_or_else(|| input.new_custom_error::<(), ()>(()))?;
     }
     Ok(value)
 }
@@ -271,43 +308,31 @@ pub(super) fn parse_calc_value<'i, 't>(
     input: &mut Parser<'i, 't>,
 ) -> Result<CalcValue, cssparser::ParseError<'i, ()>> {
     let token = input.next()?.clone();
-    match token {
-        Token::Number { value, .. } => Ok(CalcValue::Number(value)),
-        Token::Percentage { unit_value, .. } => Ok(CalcValue::Length(CalcLength {
-            percent: unit_value * 100.0,
-            ..CalcLength::default()
-        })),
+    let nested = match token {
+        Token::Number { value, .. } => return Ok(CalcValue::Number(value)),
+        Token::Percentage { unit_value, .. } => {
+            return Ok(CalcValue::Length(CalcLength {
+                percent: unit_value * 100.0,
+                ..CalcLength::default()
+            }));
+        }
         Token::Dimension { value, unit, .. } => {
-            let mut length = CalcLength::default();
-            match unit.to_ascii_lowercase().as_str() {
-                "px" => length.px = value,
-                unit if absolute_length_scale(unit).is_some() => {
-                    length.px = value * absolute_length_scale(unit).unwrap();
-                }
-                "rem" => length.rem = value,
-                "em" => length.em = value,
-                "vw" => length.vw = value,
-                "vh" => length.vh = value,
-                "vmin" => length.vmin = value,
-                "vmax" => length.vmax = value,
-                _ => return Err(input.new_custom_error::<(), ()>(())),
-            }
-            Ok(CalcValue::Length(length))
+            return CalcLength::from_dimension(&unit.to_ascii_lowercase(), value)
+                .map(CalcValue::Length)
+                .ok_or_else(|| input.new_custom_error::<(), ()>(()));
         }
-        Token::ParenthesisBlock => input.parse_nested_block(|nested| {
-            let value = parse_calc_sum(nested)?;
-            nested.expect_exhausted()?;
-            Ok(value)
-        }),
-        Token::Function(name) if name.eq_ignore_ascii_case("calc") => {
-            input.parse_nested_block(|nested| {
-                let value = parse_calc_sum(nested)?;
-                nested.expect_exhausted()?;
-                Ok(value)
-            })
-        }
-        _ => Err(input.new_custom_error::<(), ()>(())),
+        Token::ParenthesisBlock => true,
+        Token::Function(name) => name.eq_ignore_ascii_case("calc"),
+        _ => false,
+    };
+    if !nested {
+        return Err(input.new_custom_error::<(), ()>(()));
     }
+    input.parse_nested_block(|nested| {
+        let value = parse_calc_sum(nested)?;
+        nested.expect_exhausted()?;
+        Ok(value)
+    })
 }
 
 #[cfg(test)]

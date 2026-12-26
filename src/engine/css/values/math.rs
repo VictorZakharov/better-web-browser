@@ -74,57 +74,45 @@ impl Expression {
     }
 
     fn evaluate(&self, basis: Option<f32>, font_size: f32) -> Option<f64> {
-        let value = match self {
-            Self::Number(value) | Self::Angle(value) | Self::Time(value) => *value,
-            Self::Value(length) => {
-                if basis.is_none() && length.has_percentage() {
-                    return None;
-                }
-                f64::from(length.resolve(basis.unwrap_or(0.0), font_size)?)
+        let pair = |left: &Self, right: &Self| {
+            let left = left.evaluate(basis, font_size)?;
+            Some((left, right.evaluate(basis, font_size)?))
+        };
+        match self {
+            Self::Number(value) | Self::Angle(value) | Self::Time(value) => Some(*value),
+            Self::Value(length) => evaluate_length(length, basis, font_size),
+            Self::Sum(left, right) => pair(left, right).map(|(left, right)| left + right),
+            Self::Product(left, right) => pair(left, right).map(|(left, right)| left * right),
+            Self::Quotient(left, right) => pair(left, right).map(|(left, right)| left / right),
+            Self::Scale(value, scale) => value
+                .evaluate(basis, font_size)
+                .map(|value| value * f64::from(*scale)),
+            _ => self.evaluate_function(basis, font_size),
+        }
+    }
+
+    fn evaluate_function(&self, basis: Option<f32>, font_size: f32) -> Option<f64> {
+        let resolve = |value: &Arc<Self>| value.evaluate(basis, font_size);
+        match self {
+            Self::Function(function, values) => {
+                let values = values.iter().map(resolve).collect::<Option<Vec<_>>>()?;
+                function.evaluate(&values)
             }
-            Self::Sum(left, right) => {
-                left.evaluate(basis, font_size)? + right.evaluate(basis, font_size)?
-            }
-            Self::Scale(value, scale) => value.evaluate(basis, font_size)? * f64::from(*scale),
-            Self::Product(left, right) => {
-                left.evaluate(basis, font_size)? * right.evaluate(basis, font_size)?
-            }
-            Self::Quotient(left, right) => {
-                left.evaluate(basis, font_size)? / right.evaluate(basis, font_size)?
-            }
-            Self::Function(function, values) => function.evaluate(
-                values
-                    .iter()
-                    .map(|value| value.evaluate(basis, font_size))
-                    .collect::<Option<Vec<_>>>()?
-                    .as_slice(),
-            )?,
-            Self::Min(values) | Self::Max(values) => {
-                let mut resolved = values.iter().map(|value| value.evaluate(basis, font_size));
-                let mut result = resolved.next()??;
-                for value in resolved {
-                    let value = value?;
-                    result = if matches!(self, Self::Min(_)) {
-                        functions::minimum(result, value)
-                    } else {
-                        functions::maximum(result, value)
-                    };
-                }
-                result
-            }
+            Self::Min(values) => extreme(values.iter().map(resolve), functions::minimum),
+            Self::Max(values) => extreme(values.iter().map(resolve), functions::maximum),
             Self::Clamp(minimum, value, maximum) => {
-                let mut value = value.evaluate(basis, font_size)?;
+                let mut value = resolve(value)?;
                 if let Some(maximum) = maximum {
-                    value = functions::minimum(value, maximum.evaluate(basis, font_size)?);
+                    value = functions::minimum(value, resolve(maximum)?);
                 }
                 // Unlike f32::clamp, CSS defines reversed bounds: minimum wins.
                 if let Some(minimum) = minimum {
-                    value = functions::maximum(value, minimum.evaluate(basis, font_size)?);
+                    value = functions::maximum(value, resolve(minimum)?);
                 }
-                value
+                Some(value)
             }
-        };
-        Some(value)
+            _ => unreachable!("arithmetic is evaluated by the caller"),
+        }
     }
 
     pub fn has_percentage(&self) -> bool {
@@ -147,24 +135,37 @@ impl Expression {
     }
 
     pub fn map_lengths(self: &Arc<Self>, map: &impl Fn(&Length) -> Length) -> Arc<Self> {
+        match self.as_ref() {
+            Self::Number(_) | Self::Angle(_) | Self::Time(_) => return Arc::clone(self),
+            Self::Value(value) => {
+                let mapped = map(value);
+                return if mapped == *value {
+                    Arc::clone(self)
+                } else {
+                    Arc::new(Self::Value(mapped))
+                };
+            }
+            _ => {}
+        }
         // Styles normalize root and viewport units independently. A tree that
         // does not contain those units must not allocate a second copy on every
         // style refresh. Immutable children are shared, never modified in place.
         let changed = std::cell::Cell::new(false);
-        let child = |value: &Arc<Self>| {
+        let mapped = self.map_children(|value| {
             let mapped = value.map_lengths(map);
             changed.set(changed.get() || !Arc::ptr_eq(value, &mapped));
             mapped
-        };
-        let mapped = match self.as_ref() {
-            Self::Number(_) | Self::Angle(_) | Self::Time(_) => return Arc::clone(self),
-            Self::Value(value) => {
-                let mapped = map(value);
-                if mapped == *value {
-                    return Arc::clone(self);
-                }
-                return Arc::new(Self::Value(mapped));
-            }
+        });
+        if changed.get() {
+            Arc::new(mapped)
+        } else {
+            Arc::clone(self)
+        }
+    }
+
+    fn map_children(&self, child: impl Fn(&Arc<Self>) -> Arc<Self>) -> Self {
+        match self {
+            Self::Number(_) | Self::Angle(_) | Self::Time(_) | Self::Value(_) => self.clone(),
             Self::Sum(left, right) => Self::Sum(child(left), child(right)),
             Self::Product(left, right) => Self::Product(child(left), child(right)),
             Self::Quotient(left, right) => Self::Quotient(child(left), child(right)),
@@ -175,15 +176,10 @@ impl Expression {
             Self::Min(values) => Self::Min(values.iter().map(child).collect()),
             Self::Max(values) => Self::Max(values.iter().map(child).collect()),
             Self::Clamp(min, value, max) => Self::Clamp(
-                min.as_ref().map(child),
+                min.as_ref().map(&child),
                 child(value),
-                max.as_ref().map(child),
+                max.as_ref().map(&child),
             ),
-        };
-        if changed.get() {
-            Arc::new(mapped)
-        } else {
-            Arc::clone(self)
         }
     }
 
@@ -195,38 +191,69 @@ impl Expression {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let bound = |bound: &Option<Arc<Self>>| {
+            bound
+                .as_ref()
+                .map_or_else(|| "none".into(), |v| v.css_text())
+        };
+        let symbol = self.symbol();
         match self {
             Self::Number(value) => functions::serialize_number(*value),
-            Self::Angle(value) | Self::Time(value) => {
-                let unit = if matches!(self, Self::Angle(_)) {
-                    "rad"
-                } else {
-                    "s"
-                };
-                if value.is_finite() && !(*value == 0.0 && value.is_sign_negative()) {
-                    format!("{value}{unit}")
-                } else {
-                    format!("calc({} * 1{unit})", functions::serialize_number(*value))
-                }
-            }
+            Self::Angle(value) | Self::Time(value) => dimension_text(*value, symbol),
             Self::Value(value) => super::super::cssom::serialize_length(value.clone()),
-            Self::Sum(left, right) => format!("calc({} + {})", left.css_text(), right.css_text()),
+            Self::Sum(left, right) | Self::Product(left, right) | Self::Quotient(left, right) => {
+                format!("calc({} {symbol} {})", left.css_text(), right.css_text())
+            }
             Self::Scale(value, scale) => format!("calc({} * {scale})", value.css_text()),
-            Self::Product(left, right) => {
-                format!("calc({} * {})", left.css_text(), right.css_text())
-            }
-            Self::Quotient(left, right) => {
-                format!("calc({} / {})", left.css_text(), right.css_text())
-            }
             Self::Function(function, values) => function.css_text(&list(values)),
-            Self::Min(values) => format!("min({})", list(values)),
-            Self::Max(values) => format!("max({})", list(values)),
-            Self::Clamp(min, value, max) => format!(
-                "clamp({}, {}, {})",
-                min.as_ref().map_or_else(|| "none".into(), |v| v.css_text()),
-                value.css_text(),
-                max.as_ref().map_or_else(|| "none".into(), |v| v.css_text()),
-            ),
+            Self::Min(values) | Self::Max(values) => format!("{symbol}({})", list(values)),
+            Self::Clamp(min, value, max) => {
+                format!(
+                    "clamp({}, {}, {})",
+                    bound(min),
+                    value.css_text(),
+                    bound(max)
+                )
+            }
         }
+    }
+
+    /// The unit, operator or name that tells apart expressions of the same form.
+    fn symbol(&self) -> &'static str {
+        match self {
+            Self::Angle(_) => "rad",
+            Self::Time(_) => "s",
+            Self::Sum(..) => "+",
+            Self::Product(..) => "*",
+            Self::Quotient(..) => "/",
+            Self::Min(_) => "min",
+            Self::Max(_) => "max",
+            _ => "",
+        }
+    }
+}
+
+fn evaluate_length(length: &Length, basis: Option<f32>, font_size: f32) -> Option<f64> {
+    if basis.is_none() && length.has_percentage() {
+        return None;
+    }
+    length
+        .resolve(basis.unwrap_or(0.0), font_size)
+        .map(f64::from)
+}
+
+fn extreme(
+    mut values: impl Iterator<Item = Option<f64>>,
+    pick: impl Fn(f64, f64) -> f64,
+) -> Option<f64> {
+    let first = values.next()??;
+    values.try_fold(first, |result, value| Some(pick(result, value?)))
+}
+
+fn dimension_text(value: f64, unit: &str) -> String {
+    if value.is_finite() && !(value == 0.0 && value.is_sign_negative()) {
+        format!("{value}{unit}")
+    } else {
+        format!("calc({} * 1{unit})", functions::serialize_number(value))
     }
 }

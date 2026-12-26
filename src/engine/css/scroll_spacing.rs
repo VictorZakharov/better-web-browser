@@ -19,18 +19,30 @@ pub(super) fn apply(style: &mut ComputedStyle, property: &str, value: &str) {
         return;
     }
     let parts = parse_parts(value, property.starts_with("scroll-padding")).unwrap();
-    let target = if property.starts_with("scroll-padding") {
-        &mut style.scroll_padding
+    let (target, side) = if let Some(side) = property.strip_prefix("scroll-padding") {
+        (&mut style.scroll_padding, side)
     } else {
-        &mut style.scroll_margin
+        let side = property.strip_prefix("scroll-margin").unwrap_or(property);
+        (&mut style.scroll_margin, side)
     };
-    match property {
-        "scroll-margin" | "scroll-padding" => *target = expand_edges(&parts),
-        name if name.ends_with("-top") => target.top = parts[0].clone(),
-        name if name.ends_with("-right") => target.right = parts[0].clone(),
-        name if name.ends_with("-bottom") => target.bottom = parts[0].clone(),
-        name if name.ends_with("-left") => target.left = parts[0].clone(),
+    match side {
+        "" => *target = expand_edges(&parts),
+        "-top" => target.top = parts[0].clone(),
+        "-right" => target.right = parts[0].clone(),
+        "-bottom" => target.bottom = parts[0].clone(),
+        "-left" => target.left = parts[0].clone(),
         _ => {}
+    }
+}
+
+/// Only padding takes `auto` and percentages, and it does not take negative values.
+fn accepts(length: &Length, padding: bool) -> bool {
+    match length {
+        Length::Auto => padding,
+        Length::Math(value) => padding || !value.has_percentage(),
+        Length::Calc { percent, .. } => padding || *percent == 0.0,
+        Length::Percent(value) => padding && *value >= 0.0,
+        _ => !padding || length.single_term().is_some_and(|(value, _)| value >= 0.0),
     }
 }
 
@@ -43,20 +55,7 @@ fn parse_parts(value: &str, padding: bool) -> Option<Vec<Length>> {
         .into_iter()
         .map(|token| {
             let length = parse_length(token)?;
-            let valid = match length {
-                Length::Math(ref value) => padding || !value.has_percentage(),
-                Length::Auto => padding,
-                Length::Percent(value) => padding && value >= 0.0,
-                Length::Px(value)
-                | Length::Em(value)
-                | Length::Rem(value)
-                | Length::Vw(value)
-                | Length::Vh(value)
-                | Length::Vmin(value)
-                | Length::Vmax(value) => !padding || value >= 0.0,
-                Length::Calc { percent, .. } => padding || percent == 0.0,
-            };
-            valid.then_some(length)
+            accepts(&length, padding).then_some(length)
         })
         .collect()
 }

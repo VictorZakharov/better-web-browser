@@ -14,18 +14,22 @@ pub(in crate::engine::css) fn seconds(value: &str, allow_negative: bool) -> Opti
             seconds.max(0.0)
         });
     }
+    literal_seconds(value)
+        .filter(|seconds| seconds.is_finite() && (allow_negative || *seconds >= 0.0))
+}
+
+fn literal_seconds(value: &str) -> Option<f32> {
     let mut source = ParserInput::new(value);
     let mut input = Parser::new(&mut source);
     let Token::Dimension { value, unit, .. } = input.next().ok()?.clone() else {
         return None;
     };
     input.expect_exhausted().ok()?;
-    let seconds = match unit.to_ascii_lowercase().as_str() {
-        "s" => value,
-        "ms" => value * 0.001,
-        _ => return None,
-    };
-    (seconds.is_finite() && (allow_negative || seconds >= 0.0)).then_some(seconds)
+    match unit.to_ascii_lowercase().as_str() {
+        "s" => Some(value),
+        "ms" => Some(value * 0.001),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
