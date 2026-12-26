@@ -34,61 +34,10 @@ impl DocumentRuntime {
                     unreachable!();
                 };
                 closed.insert(stream_id);
-                if self.pending_graph_audio_chunk.as_ref().is_some_and(|pending| {
-                    matches!(pending, ScriptGraphAudioAction::Queue { stream_id: id, .. } if *id == stream_id)
-                }) {
-                    self.pending_graph_audio_chunk = None;
-                }
-                if self.pending_graph_audio_start == Some(stream_id) {
-                    self.pending_graph_audio_start = None;
-                }
-                if self
-                    .pending_graph_audio_close
-                    .is_none_or(|(id, _)| id != stream_id)
-                {
-                    if self.graph_audio_stream == Some(stream_id) {
-                        self.pending_graph_audio_close = connection
-                            .close_graph_pcm(self.id, u64::from(stream_id))
-                            .map(|ticket| (stream_id, ticket));
-                        self.graph_audio_stream = None;
-                    }
-                    if self.pending_graph_audio_close.is_none() {
-                        self.deliver_graph_audio_status(outcome, stream_id, "closed");
-                    }
-                }
+                self.close_graph_audio(stream_id, outcome, connection);
             }
             for action in queues {
-                let stream_id = match &action {
-                    ScriptGraphAudioAction::Queue { stream_id, .. }
-                    | ScriptGraphAudioAction::Render { stream_id, .. } => *stream_id,
-                    ScriptGraphAudioAction::Close { .. } => unreachable!(),
-                };
-                if closed.contains(&stream_id)
-                    || !self.media_activation.allows(1_000)
-                    || self.pending_graph_audio_close.is_some()
-                    || self.pending_graph_audio_chunk.is_some()
-                    || self.pending_graph_audio_start.is_some()
-                    || self.graph_audio_stream.is_some_and(|id| id != stream_id)
-                    || (self.graph_audio_stream.is_none()
-                        && stream_id <= self.graph_audio_last_stream_id)
-                {
-                    self.deliver_graph_audio_status(outcome, stream_id, "rejected");
-                    continue;
-                }
-                if let ScriptGraphAudioAction::Render { renderer, .. } = action {
-                    match connection.audio_render_output(self.id) {
-                        Ok(output) => {
-                            renderer.attach(output);
-                            self.graph_audio_stream = Some(stream_id);
-                            self.graph_audio_last_stream_id = stream_id;
-                        }
-                        Err(error) => {
-                            self.reject_graph_audio(outcome, connection, stream_id, error)
-                        }
-                    }
-                } else {
-                    self.pending_graph_audio_chunk = Some(action);
-                }
+                self.admit_graph_audio(action, &closed, outcome, connection);
             }
             self.retry_graph_audio_chunk(outcome, connection);
             self.poll_graph_audio_start(outcome, connection);
@@ -98,6 +47,78 @@ impl DocumentRuntime {
             }
         }
         Ok(())
+    }
+
+    fn close_graph_audio(
+        &mut self,
+        stream_id: u32,
+        outcome: &mut ScriptOutcome,
+        connection: &mut ChildConnection,
+    ) {
+        if matches!(
+            &self.pending_graph_audio_chunk,
+            Some(ScriptGraphAudioAction::Queue { stream_id: id, .. }) if *id == stream_id
+        ) {
+            self.pending_graph_audio_chunk = None;
+        }
+        if self.pending_graph_audio_start == Some(stream_id) {
+            self.pending_graph_audio_start = None;
+        }
+        if self
+            .pending_graph_audio_close
+            .is_some_and(|(id, _)| id == stream_id)
+        {
+            return;
+        }
+        if self.graph_audio_stream == Some(stream_id) {
+            self.pending_graph_audio_close = connection
+                .close_graph_pcm(self.id, u64::from(stream_id))
+                .map(|ticket| (stream_id, ticket));
+            self.graph_audio_stream = None;
+        }
+        if self.pending_graph_audio_close.is_none() {
+            self.deliver_graph_audio_status(outcome, stream_id, "closed");
+        }
+    }
+
+    fn admit_graph_audio(
+        &mut self,
+        action: ScriptGraphAudioAction,
+        closed: &HashSet<u32>,
+        outcome: &mut ScriptOutcome,
+        connection: &mut ChildConnection,
+    ) {
+        let stream_id = match &action {
+            ScriptGraphAudioAction::Queue { stream_id, .. }
+            | ScriptGraphAudioAction::Render { stream_id, .. } => *stream_id,
+            ScriptGraphAudioAction::Close { .. } => unreachable!(),
+        };
+        if closed.contains(&stream_id) || !self.accepts_graph_audio(stream_id) {
+            self.deliver_graph_audio_status(outcome, stream_id, "rejected");
+            return;
+        }
+        if let ScriptGraphAudioAction::Render { renderer, .. } = action {
+            match connection.audio_render_output(self.id) {
+                Ok(output) => {
+                    renderer.attach(output);
+                    self.graph_audio_stream = Some(stream_id);
+                    self.graph_audio_last_stream_id = stream_id;
+                }
+                Err(error) => self.reject_graph_audio(outcome, connection, stream_id, error),
+            }
+        } else {
+            self.pending_graph_audio_chunk = Some(action);
+        }
+    }
+
+    fn accepts_graph_audio(&self, stream_id: u32) -> bool {
+        let refused = !self.media_activation.allows(1_000)
+            || self.pending_graph_audio_close.is_some()
+            || self.pending_graph_audio_chunk.is_some()
+            || self.pending_graph_audio_start.is_some()
+            || self.graph_audio_stream.is_some_and(|id| id != stream_id)
+            || (self.graph_audio_stream.is_none() && stream_id <= self.graph_audio_last_stream_id);
+        !refused
     }
 
     fn retry_graph_audio_chunk(

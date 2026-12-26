@@ -104,58 +104,15 @@ impl RendererWorkers {
             &mut self.pending_network,
         )?;
         let mut delivered = false;
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(mut event) = self.events.try_recv() {
             if !self.handles.contains_key(&event.id) {
                 continue;
             }
             delivered = true;
-            if event.closed {
-                self.retire_worker(event.id, None, connection, document)?;
+            self.admit_worker_effects(&mut event, connection, document)?;
+            if let Some(runtime) = runtime.as_mut() {
+                deliver_worker_event(event, runtime, outcome, document_root);
             }
-            if self.handles.contains_key(&event.id) {
-                self.streaming
-                    .apply(event.id, event.fetch_actions, connection, document)?;
-                self.databases
-                    .apply(event.id, event.database_actions, connection, document)?;
-                self.websockets
-                    .apply(event.id, event.websocket_actions, connection, document)?;
-            }
-            let Some(runtime) = runtime.as_mut() else {
-                continue;
-            };
-            for message in event.messages {
-                let worker = runtime.complete_worker_event_with_loader(event.id, message, None);
-                merge_outcome(outcome, worker, document_root);
-            }
-            for port_event in event.port_events {
-                let (endpoint, message) = match port_event {
-                    WorkerPortEvent::Message {
-                        endpoint,
-                        serialized,
-                    } => (endpoint, Some(serialized)),
-                    WorkerPortEvent::Closed { endpoint } => (endpoint, None),
-                };
-                let worker = runtime.complete_worker_port_event(event.id, endpoint, message);
-                merge_outcome(outcome, worker, document_root);
-            }
-            outcome.diagnostics.extend(
-                event
-                    .diagnostics
-                    .into_iter()
-                    .map(|entry| format!("Worker {}: {entry}", event.id)),
-            );
-            outcome.console.extend(
-                event
-                    .console
-                    .into_iter()
-                    .map(|entry| format!("Worker {}: {entry}", event.id)),
-            );
-            outcome.errors.extend(
-                event
-                    .errors
-                    .into_iter()
-                    .map(|error| format!("Worker {}: {error}", event.id)),
-            );
         }
         self.report_failures(runtime, outcome, document_root);
         let actions = std::mem::take(&mut outcome.worker_actions);
@@ -168,6 +125,38 @@ impl RendererWorkers {
         Ok(delivered)
     }
 
+    fn admit_worker_effects(
+        &mut self,
+        event: &mut WorkerEvent,
+        connection: &mut ChildConnection,
+        document: DocumentId,
+    ) -> Result<(), String> {
+        if event.closed {
+            self.retire_worker(event.id, None, connection, document)?;
+        }
+        if self.handles.contains_key(&event.id) {
+            self.streaming.apply(
+                event.id,
+                std::mem::take(&mut event.fetch_actions),
+                connection,
+                document,
+            )?;
+            self.databases.apply(
+                event.id,
+                std::mem::take(&mut event.database_actions),
+                connection,
+                document,
+            )?;
+            self.websockets.apply(
+                event.id,
+                std::mem::take(&mut event.websocket_actions),
+                connection,
+                document,
+            )?;
+        }
+        Ok(())
+    }
+
     fn apply(
         &mut self,
         actions: Vec<ScriptWorkerAction>,
@@ -177,58 +166,7 @@ impl RendererWorkers {
     ) -> Result<(), String> {
         for action in actions {
             match action {
-                ScriptWorkerAction::Start {
-                    id,
-                    url,
-                    kind,
-                    name,
-                    credentials,
-                    document_url,
-                    creator_secure_context,
-                    client,
-                    worker_client,
-                } => {
-                    if self.handles.len() >= MAX_DEDICATED_WORKERS {
-                        // The page hears an error event rather than waiting for a reply.
-                        self.pending_failures.push((
-                            id,
-                            format!(
-                                "dedicated Worker limit of {MAX_DEDICATED_WORKERS} was reached"
-                            ),
-                        ));
-                        continue;
-                    }
-                    let (commands, receiver) = mailbox::Mailbox::new(self.mailbox_bytes.clone());
-                    let cancelled = Arc::new(AtomicBool::new(false));
-                    let execution = ScriptCancellation::default();
-                    let config = WorkerConfig {
-                        id,
-                        url,
-                        kind,
-                        name,
-                        credentials,
-                        document_url,
-                        creator_secure_context,
-                        client,
-                        worker_client,
-                        network: self.network_sender.clone(),
-                        events: self.event_sender.clone(),
-                        commands: receiver,
-                        cancelled: cancelled.clone(),
-                        execution: execution.clone(),
-                        execution_diagnostics: self.execution_diagnostics,
-                        service: None,
-                    };
-                    spawn_worker(config)?;
-                    self.handles.insert(
-                        id,
-                        WorkerHandle {
-                            commands,
-                            cancelled,
-                            execution,
-                        },
-                    );
-                }
+                action @ ScriptWorkerAction::Start { .. } => self.start_worker(action)?,
                 ScriptWorkerAction::PostMessage { id, serialized } => {
                     self.enqueue(id, WorkerCommand::Message(serialized), connection, document)?;
                 }
@@ -265,6 +203,62 @@ impl RendererWorkers {
                 })?,
             }
         }
+        Ok(())
+    }
+
+    fn start_worker(&mut self, action: ScriptWorkerAction) -> Result<(), String> {
+        let ScriptWorkerAction::Start {
+            id,
+            url,
+            kind,
+            name,
+            credentials,
+            document_url,
+            creator_secure_context,
+            client,
+            worker_client,
+        } = action
+        else {
+            unreachable!("only start actions start a worker");
+        };
+        if self.handles.len() >= MAX_DEDICATED_WORKERS {
+            // The page hears an error event rather than waiting for a reply.
+            self.pending_failures.push((
+                id,
+                format!("dedicated Worker limit of {MAX_DEDICATED_WORKERS} was reached"),
+            ));
+            return Ok(());
+        }
+        let (commands, receiver) = mailbox::Mailbox::new(self.mailbox_bytes.clone());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let execution = ScriptCancellation::default();
+        let config = WorkerConfig {
+            id,
+            url,
+            kind,
+            name,
+            credentials,
+            document_url,
+            creator_secure_context,
+            client,
+            worker_client,
+            network: self.network_sender.clone(),
+            events: self.event_sender.clone(),
+            commands: receiver,
+            cancelled: cancelled.clone(),
+            execution: execution.clone(),
+            execution_diagnostics: self.execution_diagnostics,
+            service: None,
+        };
+        spawn_worker(config)?;
+        self.handles.insert(
+            id,
+            WorkerHandle {
+                commands,
+                cancelled,
+                execution,
+            },
+        );
         Ok(())
     }
 
@@ -420,4 +414,45 @@ fn spawn_worker(config: WorkerConfig) -> Result<(), String> {
         .spawn(move || run_worker(config))
         .map(|_| ())
         .map_err(|error| format!("start Worker: {error}"))
+}
+
+fn deliver_worker_event(
+    event: WorkerEvent,
+    runtime: &mut ScriptRuntime,
+    outcome: &mut ScriptOutcome,
+    document_root: crate::engine::dom::NodeId,
+) {
+    for message in event.messages {
+        let worker = runtime.complete_worker_event_with_loader(event.id, message, None);
+        merge_outcome(outcome, worker, document_root);
+    }
+    for port_event in event.port_events {
+        let (endpoint, message) = match port_event {
+            WorkerPortEvent::Message {
+                endpoint,
+                serialized,
+            } => (endpoint, Some(serialized)),
+            WorkerPortEvent::Closed { endpoint } => (endpoint, None),
+        };
+        let worker = runtime.complete_worker_port_event(event.id, endpoint, message);
+        merge_outcome(outcome, worker, document_root);
+    }
+    outcome.diagnostics.extend(
+        event
+            .diagnostics
+            .into_iter()
+            .map(|entry| format!("Worker {}: {entry}", event.id)),
+    );
+    outcome.console.extend(
+        event
+            .console
+            .into_iter()
+            .map(|entry| format!("Worker {}: {entry}", event.id)),
+    );
+    outcome.errors.extend(
+        event
+            .errors
+            .into_iter()
+            .map(|error| format!("Worker {}: {error}", event.id)),
+    );
 }

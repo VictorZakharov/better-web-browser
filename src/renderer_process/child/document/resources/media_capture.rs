@@ -133,17 +133,29 @@ impl DocumentRuntime {
         if let Some(runtime) = self.script_runtime.as_mut() {
             runtime.set_capture_media_images(frame.request_id, &decoded);
         }
-        let black = nodes.iter().any(|(_, enabled)| !enabled).then(|| {
-            let mut pixels = vec![0_u8; decoded.bgra.len()];
-            for alpha in pixels[3..].iter_mut().step_by(4) {
-                *alpha = 255;
-            }
-            DecodedImage {
-                width: decoded.width,
-                height: decoded.height,
-                bgra: pixels.into(),
-            }
-        });
+        let direct = self.paint_capture_frame(frame.sequence, &decoded, nodes, &mut outcome);
+        let picture = CapturePicture {
+            frame: frame.sequence,
+            width: decoded.width,
+            height: decoded.height,
+            nodes: direct,
+        };
+        Ok((outcome, Some(picture)))
+    }
+
+    /// Installs the frame in its video elements. Returns those whose picture can be replaced
+    /// without a new layout.
+    fn paint_capture_frame(
+        &mut self,
+        sequence: u64,
+        decoded: &DecodedImage,
+        nodes: Vec<(NodeId, bool)>,
+        outcome: &mut ScriptOutcome,
+    ) -> Vec<(NodeId, std::sync::Arc<[u8]>)> {
+        let black = nodes
+            .iter()
+            .any(|(_, enabled)| !enabled)
+            .then(|| black_picture(decoded));
         let mut needs_layout = false;
         let mut direct = Vec::new();
         for (node, enabled) in nodes {
@@ -156,7 +168,7 @@ impl DocumentRuntime {
             let identity = VideoFrameIdentity {
                 document: self.id,
                 revision: self.revision.max(1),
-                frame: frame.sequence,
+                frame: sequence,
                 node: node.to_wire(),
                 width: decoded.width,
                 height: decoded.height,
@@ -188,13 +200,7 @@ impl DocumentRuntime {
         if needs_layout {
             outcome.request_full_render();
         }
-        let picture = CapturePicture {
-            frame: frame.sequence,
-            width: decoded.width,
-            height: decoded.height,
-            nodes: direct,
-        };
-        Ok((outcome, Some(picture)))
+        direct
     }
 
     pub(super) fn send_capture_picture(
@@ -220,5 +226,17 @@ impl DocumentRuntime {
             }
         }
         Ok(())
+    }
+}
+
+fn black_picture(decoded: &DecodedImage) -> DecodedImage {
+    let mut pixels = vec![0_u8; decoded.bgra.len()];
+    for alpha in pixels[3..].iter_mut().step_by(4) {
+        *alpha = 255;
+    }
+    DecodedImage {
+        width: decoded.width,
+        height: decoded.height,
+        bgra: pixels.into(),
     }
 }

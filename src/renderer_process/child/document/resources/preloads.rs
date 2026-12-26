@@ -28,99 +28,85 @@ pub(in crate::renderer_process::child::document) struct PreloadKey {
 
 impl PreloadKey {
     pub(super) fn for_resource(page: &Page, resource: &PageResource) -> Option<Self> {
-        let default_policy = ReferrerPolicy::StrictOriginWhenCrossOrigin;
-        let (url, as_type, mode, credentials, referrer_policy, integrity, nonce, module) =
-            match resource {
-                PageResource::Preload {
-                    url,
-                    as_type,
+        match resource {
+            PageResource::Preload {
+                url,
+                as_type,
+                mode,
+                credentials,
+                referrer_policy,
+                integrity,
+                nonce,
+            } => {
+                let module = *as_type == PreloadAs::ModuleScript;
+                Some(Self {
+                    url: url.clone(),
+                    as_type: if module { PreloadAs::Script } else { *as_type },
+                    mode: *mode,
+                    credentials: *credentials,
+                    referrer_policy: *referrer_policy,
+                    integrity: integrity.clone(),
+                    nonce: nonce.clone(),
+                    module,
+                })
+            }
+            PageResource::Script {
+                url,
+                kind,
+                fetch_options,
+                script_source,
+            } => Some(Self {
+                url: url.clone(),
+                as_type: PreloadAs::Script,
+                mode: fetch_options.mode,
+                credentials: fetch_options.credentials,
+                referrer_policy: fetch_options.referrer_policy,
+                integrity: only_integrity(page, resource)?,
+                nonce: script_source.nonce.clone(),
+                module: *kind == crate::engine::ScriptKind::Module,
+            }),
+            PageResource::Stylesheet { url } => {
+                let (mode, credentials) = stylesheet_request(page, url);
+                Some(Self {
                     mode,
                     credentials,
-                    referrer_policy,
-                    integrity,
-                    nonce,
-                } => (
-                    url.clone(),
-                    if *as_type == PreloadAs::ModuleScript {
-                        PreloadAs::Script
-                    } else {
-                        *as_type
-                    },
-                    *mode,
-                    *credentials,
-                    *referrer_policy,
-                    integrity.clone(),
-                    nonce.clone(),
-                    *as_type == PreloadAs::ModuleScript,
-                ),
-                PageResource::Script {
-                    url,
-                    kind,
-                    fetch_options,
-                    script_source,
-                } => (
-                    url.clone(),
-                    PreloadAs::Script,
-                    fetch_options.mode,
-                    fetch_options.credentials,
-                    fetch_options.referrer_policy,
-                    only_integrity(page, resource)?,
-                    script_source.nonce.clone(),
-                    *kind == crate::engine::ScriptKind::Module,
-                ),
-                PageResource::Stylesheet { url } => {
-                    let (mode, credentials) = match page.stylesheet_crossorigin(url) {
-                        Some(value) if value.eq_ignore_ascii_case("use-credentials") => {
-                            (RequestMode::Cors, CredentialsMode::Include)
-                        }
-                        Some(_) => (RequestMode::Cors, CredentialsMode::SameOrigin),
-                        None => (RequestMode::NoCors, CredentialsMode::SameOrigin),
-                    };
-                    (
-                        url.clone(),
-                        PreloadAs::Style,
-                        mode,
-                        credentials,
-                        default_policy,
-                        only_integrity(page, resource)?,
-                        None,
-                        false,
-                    )
-                }
-                PageResource::Image { url } => (
-                    url.clone(),
-                    PreloadAs::Image,
-                    RequestMode::NoCors,
-                    CredentialsMode::SameOrigin,
-                    default_policy,
-                    String::new(),
-                    None,
-                    false,
-                ),
-                PageResource::Font { url, .. } => (
-                    url.clone(),
-                    PreloadAs::Font,
-                    RequestMode::Cors,
-                    CredentialsMode::SameOrigin,
-                    default_policy,
-                    String::new(),
-                    None,
-                    false,
-                ),
-                PageResource::Media { .. } => return None,
-                PageResource::Prefetch { .. } => return None,
-                PageResource::OriginHint { .. } => return None,
-            };
-        Some(Self {
-            url,
+                    integrity: only_integrity(page, resource)?,
+                    ..Self::plain(url, PreloadAs::Style)
+                })
+            }
+            PageResource::Image { url } => Some(Self::plain(url, PreloadAs::Image)),
+            PageResource::Font { url, .. } => Some(Self {
+                mode: RequestMode::Cors,
+                ..Self::plain(url, PreloadAs::Font)
+            }),
+            PageResource::Media { .. }
+            | PageResource::Prefetch { .. }
+            | PageResource::OriginHint { .. } => None,
+        }
+    }
+
+    /// The key of a request with no attributes of its own.
+    fn plain(url: &str, as_type: PreloadAs) -> Self {
+        Self {
+            url: url.to_owned(),
             as_type,
-            mode,
-            credentials,
-            referrer_policy,
-            integrity,
-            nonce,
-            module,
-        })
+            mode: RequestMode::NoCors,
+            credentials: CredentialsMode::SameOrigin,
+            referrer_policy: ReferrerPolicy::StrictOriginWhenCrossOrigin,
+            integrity: String::new(),
+            nonce: None,
+            module: false,
+        }
+    }
+}
+
+fn stylesheet_request(page: &Page, url: &str) -> (RequestMode, CredentialsMode) {
+    match page.stylesheet_crossorigin(url) {
+        Some(value) if value.eq_ignore_ascii_case("use-credentials") => {
+            (RequestMode::Cors, CredentialsMode::Include)
+        }
+        Some(_) => (RequestMode::Cors, CredentialsMode::SameOrigin),
+        None => (RequestMode::NoCors, CredentialsMode::SameOrigin),
     }
 }
 

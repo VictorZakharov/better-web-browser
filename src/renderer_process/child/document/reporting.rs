@@ -97,31 +97,7 @@ pub(super) fn merge_outcome(
     target
         .file_picker_actions
         .append(&mut source.file_picker_actions);
-    for selection in source.selection_actions {
-        if let Some(existing) = target
-            .selection_actions
-            .iter_mut()
-            .find(|existing| existing.node == selection.node)
-        {
-            *existing = selection;
-        } else {
-            if target.selection_actions.len()
-                == crate::renderer_protocol::MAX_PENDING_TEXT_SELECTIONS
-            {
-                target.selection_actions.remove(0);
-            }
-            target.selection_actions.push(selection);
-        }
-        while target
-            .selection_actions
-            .iter()
-            .map(|action| action.value.len())
-            .sum::<usize>()
-            > crate::limits::MAX_RENDERER_TEXT_INPUT_BYTES
-        {
-            target.selection_actions.remove(0);
-        }
-    }
+    merge_selections(&mut target.selection_actions, source.selection_actions);
     target
         .broadcast_actions
         .append(&mut source.broadcast_actions);
@@ -142,6 +118,34 @@ pub(super) fn merge_outcome(
     target.font_actions.append(&mut source.font_actions);
     target.runtime_stopped |= source.runtime_stopped;
     target.merge_render_request(source.render_requested, source.render_scope);
+}
+
+/// Keeps the newest selection of each control, dropping the oldest beyond the wire limits.
+fn merge_selections(
+    target: &mut Vec<crate::engine::script::ScriptSelectionAction>,
+    source: Vec<crate::engine::script::ScriptSelectionAction>,
+) {
+    for selection in source {
+        if let Some(existing) = target
+            .iter_mut()
+            .find(|existing| existing.node == selection.node)
+        {
+            *existing = selection;
+        } else {
+            if target.len() == crate::renderer_protocol::MAX_PENDING_TEXT_SELECTIONS {
+                target.remove(0);
+            }
+            target.push(selection);
+        }
+        while target
+            .iter()
+            .map(|action| action.value.len())
+            .sum::<usize>()
+            > crate::limits::MAX_RENDERER_TEXT_INPUT_BYTES
+        {
+            target.remove(0);
+        }
+    }
 }
 
 pub(super) fn runtime_report(

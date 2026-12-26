@@ -19,7 +19,37 @@ pub(super) fn page_resource_request(
     document: DocumentId,
     resource: &PageResource,
 ) -> RendererFetchRequest {
-    let (url, initiator, destination, mode) = match resource {
+    let (url, initiator, destination, mode) = resource_route(resource);
+    RendererFetchRequest {
+        head: FetchRequestHead {
+            client: Default::default(),
+            resulting_client: Default::default(),
+            embedding_client: Default::default(),
+            request_id,
+            document,
+            initiator,
+            destination,
+            script_source: script_source(resource),
+            url: url.clone(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            mode,
+            credentials: resource_credentials(resource),
+            cache: FetchCache::Default,
+            redirect: FetchRedirect::Follow,
+            referrer: FetchReferrer::Client,
+            referrer_policy: resource_referrer_policy(resource),
+            body_length: 0,
+            keepalive: false,
+        },
+        body: Vec::new(),
+    }
+}
+
+fn resource_route(
+    resource: &PageResource,
+) -> (&String, FetchInitiator, ResourceDestination, FetchMode) {
+    match resource {
         PageResource::OriginHint { origin } => (
             origin,
             FetchInitiator::NetworkHint,
@@ -41,21 +71,10 @@ pub(super) fn page_resource_request(
             as_type,
             mode: request_mode,
             ..
-        } => (
-            url,
-            if *as_type == PreloadAs::ModuleScript {
-                FetchInitiator::ModuleScript
-            } else {
-                FetchInitiator::Subresource
-            },
-            match as_type {
-                PreloadAs::Script | PreloadAs::ModuleScript => ResourceDestination::Script,
-                PreloadAs::Style => ResourceDestination::Style,
-                PreloadAs::Image => ResourceDestination::Image,
-                PreloadAs::Font => ResourceDestination::Font,
-            },
-            mode(*request_mode),
-        ),
+        } => {
+            let (initiator, destination) = preload_route(*as_type);
+            (url, initiator, destination, mode(*request_mode))
+        }
         PageResource::Stylesheet { url } => (
             url,
             FetchInitiator::Subresource,
@@ -76,10 +95,7 @@ pub(super) fn page_resource_request(
         } => (
             url,
             FetchInitiator::Subresource,
-            match kind {
-                crate::engine::page::MediaElementKind::Audio => ResourceDestination::Audio,
-                crate::engine::page::MediaElementKind::Video => ResourceDestination::Video,
-            },
+            media_destination(*kind),
             mode(*request_mode),
         ),
         PageResource::Script {
@@ -89,10 +105,7 @@ pub(super) fn page_resource_request(
             ..
         } => (
             url,
-            match kind {
-                ScriptKind::Classic => FetchInitiator::ClassicScript,
-                ScriptKind::Module => FetchInitiator::ModuleScript,
-            },
+            script_initiator(*kind),
             ResourceDestination::Script,
             mode(fetch_options.mode),
         ),
@@ -102,69 +115,79 @@ pub(super) fn page_resource_request(
             ResourceDestination::Font,
             FetchMode::Cors,
         ),
-    };
-    RendererFetchRequest {
-        head: FetchRequestHead {
-            client: Default::default(),
-            resulting_client: Default::default(),
-            embedding_client: Default::default(),
-            request_id,
-            document,
-            initiator,
-            destination,
-            script_source: match resource {
-                PageResource::Script { script_source, .. } => Some(script_source.clone()),
-                PageResource::Preload {
-                    as_type: PreloadAs::Script | PreloadAs::ModuleScript,
-                    nonce,
-                    ..
-                } => Some(crate::fetch::csp::ScriptSource {
-                    nonce: nonce.clone(),
-                    parser_inserted: false,
-                }),
-                _ => None,
-            },
-            url: url.clone(),
-            method: "GET".into(),
-            headers: Vec::new(),
-            mode,
-            credentials: match resource {
-                PageResource::OriginHint { .. } => FetchCredentials::Omit,
-                PageResource::Prefetch {
-                    credentials: value, ..
-                } => credentials(*value),
-                PageResource::Preload {
-                    credentials: value, ..
-                } => credentials(*value),
-                PageResource::Script { fetch_options, .. } => {
-                    credentials(fetch_options.credentials)
-                }
-                PageResource::Media {
-                    credentials: value, ..
-                } => credentials(*value),
-                _ => FetchCredentials::SameOrigin,
-            },
-            cache: FetchCache::Default,
-            redirect: FetchRedirect::Follow,
-            referrer: FetchReferrer::Client,
-            referrer_policy: match resource {
-                PageResource::Prefetch {
-                    referrer_policy: value,
-                    ..
-                }
-                | PageResource::Preload {
-                    referrer_policy: value,
-                    ..
-                } => referrer_policy(*value),
-                PageResource::Script { fetch_options, .. } => {
-                    referrer_policy(fetch_options.referrer_policy)
-                }
-                _ => FetchReferrerPolicy::StrictOriginWhenCrossOrigin,
-            },
-            body_length: 0,
-            keepalive: false,
-        },
-        body: Vec::new(),
+    }
+}
+
+fn preload_route(as_type: PreloadAs) -> (FetchInitiator, ResourceDestination) {
+    match as_type {
+        PreloadAs::ModuleScript => (FetchInitiator::ModuleScript, ResourceDestination::Script),
+        PreloadAs::Script => (FetchInitiator::Subresource, ResourceDestination::Script),
+        PreloadAs::Style => (FetchInitiator::Subresource, ResourceDestination::Style),
+        PreloadAs::Image => (FetchInitiator::Subresource, ResourceDestination::Image),
+        PreloadAs::Font => (FetchInitiator::Subresource, ResourceDestination::Font),
+    }
+}
+
+fn media_destination(kind: crate::engine::page::MediaElementKind) -> ResourceDestination {
+    match kind {
+        crate::engine::page::MediaElementKind::Audio => ResourceDestination::Audio,
+        crate::engine::page::MediaElementKind::Video => ResourceDestination::Video,
+    }
+}
+
+fn script_initiator(kind: ScriptKind) -> FetchInitiator {
+    match kind {
+        ScriptKind::Classic => FetchInitiator::ClassicScript,
+        ScriptKind::Module => FetchInitiator::ModuleScript,
+    }
+}
+
+fn script_source(resource: &PageResource) -> Option<crate::fetch::csp::ScriptSource> {
+    match resource {
+        PageResource::Script { script_source, .. } => Some(script_source.clone()),
+        PageResource::Preload {
+            as_type: PreloadAs::Script | PreloadAs::ModuleScript,
+            nonce,
+            ..
+        } => Some(crate::fetch::csp::ScriptSource {
+            nonce: nonce.clone(),
+            parser_inserted: false,
+        }),
+        _ => None,
+    }
+}
+
+fn resource_credentials(resource: &PageResource) -> FetchCredentials {
+    match resource {
+        PageResource::OriginHint { .. } => FetchCredentials::Omit,
+        PageResource::Prefetch {
+            credentials: value, ..
+        } => credentials(*value),
+        PageResource::Preload {
+            credentials: value, ..
+        } => credentials(*value),
+        PageResource::Script { fetch_options, .. } => credentials(fetch_options.credentials),
+        PageResource::Media {
+            credentials: value, ..
+        } => credentials(*value),
+        _ => FetchCredentials::SameOrigin,
+    }
+}
+
+fn resource_referrer_policy(resource: &PageResource) -> FetchReferrerPolicy {
+    match resource {
+        PageResource::Prefetch {
+            referrer_policy: value,
+            ..
+        }
+        | PageResource::Preload {
+            referrer_policy: value,
+            ..
+        } => referrer_policy(*value),
+        PageResource::Script { fetch_options, .. } => {
+            referrer_policy(fetch_options.referrer_policy)
+        }
+        _ => FetchReferrerPolicy::StrictOriginWhenCrossOrigin,
     }
 }
 

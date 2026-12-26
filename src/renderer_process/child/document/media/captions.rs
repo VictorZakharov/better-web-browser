@@ -88,41 +88,7 @@ fn caption_items(
             + 16.0)
             .min(max_width);
         let height = line_height * lines.len() as f32 + 12.0;
-        let anchor = rect.x + rect.width * cue.position_percent as f32 / 100.0;
-        let position_align = if cue.position_align == "auto" {
-            match cue.align.as_str() {
-                "start" | "left" => "line-left",
-                "end" | "right" => "line-right",
-                _ => "center",
-            }
-        } else {
-            cue.position_align.as_str()
-        };
-        let x = match position_align {
-            "line-left" => anchor,
-            "line-right" => anchor - width,
-            _ => anchor - width / 2.0,
-        }
-        .clamp(rect.x, rect.right() - width);
-        let y = if let Some(line) = cue.line {
-            let step = line_height + 4.0;
-            if line >= 0 {
-                rect.y + line as f32 * step
-            } else {
-                rect.bottom() + (line as f32 + 1.0) * step - height
-            }
-        } else if let Some(line) = cue.line_percent {
-            rect.y + (rect.height - height) * line as f32 / 100.0
-        } else {
-            rect.bottom() - height - stack_height
-        }
-        .clamp(rect.y, rect.bottom() - height);
-        let box_rect = RectF {
-            x,
-            y,
-            width,
-            height,
-        };
+        let box_rect = caption_box(cue, rect, (width, height), line_height, stack_height);
         items.push(DisplayItem::SolidRect {
             rect: box_rect,
             color: Color {
@@ -133,36 +99,96 @@ fn caption_items(
             },
             radius: 4.0,
         });
-        for (number, line) in lines.into_iter().enumerate() {
-            let shaped = text_system.shape(&line, &font);
-            let text_x = match cue.align.as_str() {
-                "start" | "left" => x + 8.0,
-                "end" | "right" => x + width - shaped.width - 8.0,
-                _ => x + (width - shaped.width) / 2.0,
-            };
-            items.push(DisplayItem::Text {
-                rect: RectF {
-                    x: text_x,
-                    y: y + 6.0 + line_height * number as f32,
-                    width: shaped.width,
-                    height: line_height,
-                },
-                text: line.into(),
-                font: font.clone(),
-                color: Color::WHITE,
-                link: None,
-                node_id: None,
-                color_owner: None,
-                raster_run_id: shaped.raster_run_id,
-                glyphs: shaped.glyphs,
-            });
-        }
+        push_caption_lines(&mut items, text_system, lines, &font, cue, box_rect);
         if cue.line.is_none() && cue.line_percent.is_none() {
             stack_height += height + 4.0;
         }
     }
     items.push(DisplayItem::EndClip { bounds: rect });
     items
+}
+
+fn position_align(cue: &ScriptCaptionCue) -> &str {
+    if cue.position_align == "auto" {
+        match cue.align.as_str() {
+            "start" | "left" => "line-left",
+            "end" | "right" => "line-right",
+            _ => "center",
+        }
+    } else {
+        cue.position_align.as_str()
+    }
+}
+
+fn caption_box(
+    cue: &ScriptCaptionCue,
+    rect: RectF,
+    (width, height): (f32, f32),
+    line_height: f32,
+    stack_height: f32,
+) -> RectF {
+    let anchor = rect.x + rect.width * cue.position_percent as f32 / 100.0;
+    let x = match position_align(cue) {
+        "line-left" => anchor,
+        "line-right" => anchor - width,
+        _ => anchor - width / 2.0,
+    }
+    .clamp(rect.x, rect.right() - width);
+    let y = if let Some(line) = cue.line {
+        let step = line_height + 4.0;
+        if line >= 0 {
+            rect.y + line as f32 * step
+        } else {
+            rect.bottom() + (line as f32 + 1.0) * step - height
+        }
+    } else if let Some(line) = cue.line_percent {
+        rect.y + (rect.height - height) * line as f32 / 100.0
+    } else {
+        rect.bottom() - height - stack_height
+    }
+    .clamp(rect.y, rect.bottom() - height);
+    RectF {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn push_caption_lines(
+    items: &mut Vec<DisplayItem>,
+    text_system: &mut super::super::RendererTextSystem,
+    lines: Vec<String>,
+    font: &crate::engine::FontSpec,
+    cue: &ScriptCaptionCue,
+    caption: RectF,
+) {
+    let RectF { x, y, width, .. } = caption;
+    let line_height = font.size * 1.25;
+    for (number, line) in lines.into_iter().enumerate() {
+        let shaped = text_system.shape(&line, font);
+        let text_x = match cue.align.as_str() {
+            "start" | "left" => x + 8.0,
+            "end" | "right" => x + width - shaped.width - 8.0,
+            _ => x + (width - shaped.width) / 2.0,
+        };
+        items.push(DisplayItem::Text {
+            rect: RectF {
+                x: text_x,
+                y: y + 6.0 + line_height * number as f32,
+                width: shaped.width,
+                height: line_height,
+            },
+            text: line.into(),
+            font: font.clone(),
+            color: Color::WHITE,
+            link: None,
+            node_id: None,
+            color_owner: None,
+            raster_run_id: shaped.raster_run_id,
+            glyphs: shaped.glyphs,
+        });
+    }
 }
 
 fn wrap_caption(
