@@ -372,14 +372,14 @@ type FixtureExchange = (
 /// Why an answer comes without the frame that a video fixture must produce.
 fn fixture_failure(response: &Result<WorkerMediaMessage, String>) -> Option<String> {
     match response {
-                Ok(WorkerMediaMessage::Decoded { frame: Some(_), .. }) => None,
-                Ok(WorkerMediaMessage::Decoded { frame: None, .. }) => {
-                    Some("video fixture decoded without a video frame".into())
-                }
-                Ok(WorkerMediaMessage::DecodeFailed { error, .. }) => {
-                    Some(format!("media worker rejected decode: {error}"))
-                }
-                Ok(_) => Some("media worker returned the wrong decode response".into()),
-                Err(_) => None,
+        Ok(WorkerMediaMessage::Decoded { frame: Some(_), .. }) => None,
+        Ok(WorkerMediaMessage::Decoded { frame: None, .. }) => {
+            Some("video fixture decoded without a video frame".into())
+        }
+        Ok(WorkerMediaMessage::DecodeFailed { error, .. }) => {
+            Some(format!("media worker rejected decode: {error}"))
+        }
+        Ok(_) => Some("media worker returned the wrong decode response".into()),
+        Err(_) => None,
     }
 }
