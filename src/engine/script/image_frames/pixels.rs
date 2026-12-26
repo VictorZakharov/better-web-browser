@@ -21,34 +21,16 @@ pub(super) fn convert(
     } else {
         YuvRange::Limited
     };
-    let matrix = match matrix {
-        "bt709" => YuvStandardMatrix::Bt709,
-        "bt470bg" | "smpte170m" => YuvStandardMatrix::Bt601,
-        _ => return Err("unsupported frame YUV matrix".into()),
-    };
-    let (chroma_width, chroma_height, count) = match format {
-        "I420" => (width.div_ceil(2), height.div_ceil(2), 3),
-        "I420A" => (width.div_ceil(2), height.div_ceil(2), 4),
-        "NV12" => (width.div_ceil(2), height.div_ceil(2), 2),
-        "I422" => (width.div_ceil(2), height, 3),
-        "I422A" => (width.div_ceil(2), height, 4),
-        "I444" => (width, height, 3),
-        "I444A" => (width, height, 4),
-        _ => return Err("unsupported frame sample format".into()),
-    };
+    let matrix = yuv_matrix(matrix)?;
+    let (chroma_width, chroma_height, count) = chroma_layout(format, width, height)?;
     if planes.len() != count {
         return Err("incorrect number of frame planes".into());
     }
     let luma = width as usize * height as usize;
     let chroma = chroma_width as usize * chroma_height as usize;
+    let chroma = if format == "NV12" { chroma * 2 } else { chroma };
     for (index, plane) in planes.iter().enumerate() {
-        let expected = if index == 0 || index == 3 {
-            luma
-        } else if format == "NV12" {
-            chroma * 2
-        } else {
-            chroma
-        };
+        let expected = if matches!(index, 0 | 3) { luma } else { chroma };
         if plane.len() != expected {
             return Err("frame plane length does not match its dimensions".into());
         }
@@ -89,12 +71,38 @@ pub(super) fn convert(
         };
         conversion(&image, &mut output, width * 4, range, matrix).map_err(|e| e.to_string())?;
         if count == 4 {
-            for (pixel, alpha) in output.chunks_exact_mut(4).zip(planes[3]) {
-                pixel[3] = *alpha;
-            }
+            set_alpha(&mut output, planes[3]);
         }
     }
     Ok(output)
+}
+
+fn yuv_matrix(name: &str) -> Result<YuvStandardMatrix, String> {
+    match name {
+        "bt709" => Ok(YuvStandardMatrix::Bt709),
+        "bt470bg" | "smpte170m" => Ok(YuvStandardMatrix::Bt601),
+        _ => Err("unsupported frame YUV matrix".into()),
+    }
+}
+
+/// The size of a chroma plane and the number of planes.
+fn chroma_layout(format: &str, width: u32, height: u32) -> Result<(u32, u32, usize), String> {
+    Ok(match format {
+        "I420" => (width.div_ceil(2), height.div_ceil(2), 3),
+        "I420A" => (width.div_ceil(2), height.div_ceil(2), 4),
+        "NV12" => (width.div_ceil(2), height.div_ceil(2), 2),
+        "I422" => (width.div_ceil(2), height, 3),
+        "I422A" => (width.div_ceil(2), height, 4),
+        "I444" => (width, height, 3),
+        "I444A" => (width, height, 4),
+        _ => return Err("unsupported frame sample format".into()),
+    })
+}
+
+fn set_alpha(output: &mut [u8], alphas: &[u8]) {
+    for (pixel, alpha) in output.chunks_exact_mut(4).zip(alphas) {
+        pixel[3] = *alpha;
+    }
 }
 
 pub(super) fn dispatch(args: &[JsValue]) -> JsResult<JsValue> {

@@ -148,43 +148,29 @@ pub(super) fn render_region_layer(
     [offset_x, offset_y]: [f64; 2],
     color: &[u8],
 ) -> Option<Layer> {
-    let pixels = (width as usize).checked_mul(height as usize)?;
     let source_width = source_right.checked_sub(source_left)?;
     let source_height = source_bottom.checked_sub(source_top)?;
-    let source_pixels = (source_width as usize).checked_mul(source_height as usize)?;
-    if pixels == 0
-        || pixels > MAX_CANVAS_PIXELS
-        || width > 16384
-        || height > 16384
-        || source_right > width
-        || source_bottom > height
-        || source.len() != source_pixels.checked_mul(4)?
-        || color.len() != 4
-        || !blur.is_finite()
-        || blur < 0.0
-        || !offset_x.is_finite()
-        || !offset_y.is_finite()
-    {
+    let is_admitted = has_admitted_size(width, height)?
+        && source_right <= width
+        && source_bottom <= height
+        && source.len()
+            == (source_width as usize)
+                .checked_mul(source_height as usize)?
+                .checked_mul(4)?
+        && color.len() == 4
+        && blur.is_finite()
+        && blur >= 0.0
+        && offset_x.is_finite()
+        && offset_y.is_finite();
+    if !is_admitted {
         return None;
     }
     if color[3] == 0 {
         return Some(Layer::empty());
     }
-    let mut bounds = [width, height, 0, 0];
-    for (index, pixel) in source.chunks_exact(4).enumerate() {
-        if pixel[3] == 0 {
-            continue;
-        }
-        let x = index as u32 % source_width + source_left;
-        let y = index as u32 / source_width + source_top;
-        bounds[0] = bounds[0].min(x);
-        bounds[1] = bounds[1].min(y);
-        bounds[2] = bounds[2].max(x + 1);
-        bounds[3] = bounds[3].max(y + 1);
-    }
-    if bounds[0] >= bounds[2] {
+    let Some(bounds) = ink_bounds(source, [source_left, source_top], source_width) else {
         return Some(Layer::empty());
-    }
+    };
     let sigma = blur.min(MAX_SIGMA * 2.0) / 2.0;
     let padding = padding(sigma);
     let mask_width = bounds[2] - bounds[0] + padding * 2;
@@ -204,15 +190,7 @@ pub(super) fn render_region_layer(
     if left >= right || top >= bottom {
         return Some(Layer::empty());
     }
-    let mut source_alpha =
-        Vec::with_capacity((bounds[2] - bounds[0]) as usize * (bounds[3] - bounds[1]) as usize);
-    for y in bounds[1]..bounds[3] {
-        for x in bounds[0]..bounds[2] {
-            let index =
-                (y - source_top) as usize * source_width as usize + (x - source_left) as usize;
-            source_alpha.push(source[index * 4 + 3]);
-        }
-    }
+    let source_alpha = alpha_within(source, [source_left, source_top], source_width, bounds);
     // Below this deviation every off-center contribution rounds to zero in the
     // 8-bit output. Avoid underflow into image-rs's special sigma=0 default.
     let alpha = kernel_cache::gaussian(
@@ -237,6 +215,46 @@ pub(super) fn render_region_layer(
         bounds: [left, top, right, bottom],
         pixels: result,
     })
+}
+
+fn has_admitted_size(width: u32, height: u32) -> Option<bool> {
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    Some(pixels != 0 && pixels <= MAX_CANVAS_PIXELS && width <= 16384 && height <= 16384)
+}
+
+/// The canvas rectangle of the pixels that are not transparent, if there are any.
+fn ink_bounds(source: &[u8], [left, top]: [u32; 2], width: u32) -> Option<[u32; 4]> {
+    let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+    for (index, pixel) in source.chunks_exact(4).enumerate() {
+        if pixel[3] == 0 {
+            continue;
+        }
+        let x = index as u32 % width + left;
+        let y = index as u32 / width + top;
+        bounds[0] = bounds[0].min(x);
+        bounds[1] = bounds[1].min(y);
+        bounds[2] = bounds[2].max(x + 1);
+        bounds[3] = bounds[3].max(y + 1);
+    }
+    (bounds[0] < bounds[2]).then_some(bounds)
+}
+
+fn alpha_within(
+    source: &[u8],
+    [source_left, source_top]: [u32; 2],
+    source_width: u32,
+    bounds: [u32; 4],
+) -> Vec<u8> {
+    let mut source_alpha =
+        Vec::with_capacity((bounds[2] - bounds[0]) as usize * (bounds[3] - bounds[1]) as usize);
+    for y in bounds[1]..bounds[3] {
+        for x in bounds[0]..bounds[2] {
+            let index =
+                (y - source_top) as usize * source_width as usize + (x - source_left) as usize;
+            source_alpha.push(source[index * 4 + 3]);
+        }
+    }
+    source_alpha
 }
 
 #[cfg(test)]

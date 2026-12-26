@@ -43,6 +43,16 @@ impl<'a> Samples<'a> {
     }
 }
 
+/// A canvas transform relative to a region's corner, or `None` when it cannot be inverted.
+pub(super) fn local_transform(transform: [f64; 6], [left, top]: [i32; 2]) -> Option<Transform> {
+    let [a, b, c, d, e, f] = transform.map(|v| v as f32);
+    if f64::from(a) * f64::from(d) - f64::from(b) * f64::from(c) == 0.0 {
+        return None;
+    }
+    let transform = Transform::from_row(a, b, c, d, e - left as f32, f - top as f32);
+    transform.invert()?.is_finite().then_some(transform)
+}
+
 pub(super) fn render(
     width: u32,
     height: u32,

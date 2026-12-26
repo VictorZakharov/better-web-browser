@@ -96,22 +96,23 @@ fn render(
     if !operator.transparent_preserves_backdrop() {
         return None;
     }
-    let [width, height] = [request.glyph.width, request.glyph.height];
-    let [left, top, right, bottom] = request.destination;
-    let pixels = (width as usize).checked_mul(height as usize)?;
-    let region_width = right.checked_sub(left)? as usize;
-    let region_height = bottom.checked_sub(top)? as usize;
-    if left >= right
-        || top >= bottom
-        || right > width
-        || bottom > height
-        || pixels > MAX_CANVAS_PIXELS
-        || destination.len() != region_width.checked_mul(region_height)?.checked_mul(4)?
-        || clip.is_some_and(|bits| bits.len() != pixels.div_ceil(8))
-        || request.glyph.opaque && destination.chunks_exact(4).any(|p| p[3] != 255)
-    {
+    let frame = Frame::admitted(&request, &destination, clip)?;
+    let opaque = request.glyph.opaque;
+    let [source, shadow] = layers(&mut request, glyphs)?;
+    // A caller may overestimate the affected rectangle, but not truncate a
+    // source or translated/blurred shadow. Decline before mutating any output.
+    if !frame.contains(&source) || !frame.contains(&shadow) {
         return None;
     }
+    let mut output = destination.into_owned();
+    for layer in [&shadow, &source] {
+        frame.compose(&mut output, layer, operator, opaque);
+    }
+    Some(output)
+}
+
+/// The source glyphs and their shadow, each on transparent pixels.
+fn layers(request: &mut ShadowRequest, glyphs: &[JsValue]) -> Option<[Layer; 2]> {
     let source_bounds = request.glyph.region;
     let source_width = source_bounds[2].checked_sub(source_bounds[0])? as usize;
     let source_height = source_bounds[3].checked_sub(source_bounds[1])? as usize;
@@ -121,7 +122,6 @@ fn render(
     }
     // Global alpha belongs to the source before generating the shadow. Clipping
     // and the final operator must not affect that intermediate glyph coverage.
-    let opaque = request.glyph.opaque;
     request.glyph.opaque = false;
     request.glyph.operator = "source-over".into();
     let source = Layer {
@@ -135,36 +135,72 @@ fn render(
     };
     let shadow = super::super::shadow::render_region_layer(
         &source.pixels,
-        [width, height],
+        [request.glyph.width, request.glyph.height],
         source.bounds,
         request.blur,
         request.offset,
         &request.color,
     )?;
-    // A caller may overestimate the affected rectangle, but not truncate a
-    // source or translated/blurred shadow. Decline before mutating any output.
-    for layer in [&source, &shadow] {
-        let [l, t, r, b] = layer.bounds;
-        if l < r && t < b && (l < left || t < top || r > right || b > bottom) {
+    Some([source, shadow])
+}
+
+/// The part of the canvas that the caller passed, with the canvas-wide clip.
+struct Frame<'a> {
+    canvas_width: usize,
+    bounds: [u32; 4],
+    clip: Option<&'a [u8]>,
+}
+
+impl<'a> Frame<'a> {
+    fn admitted(
+        request: &ShadowRequest,
+        destination: &[u8],
+        clip: Option<&'a [u8]>,
+    ) -> Option<Self> {
+        let [width, height] = [request.glyph.width, request.glyph.height];
+        let [left, top, right, bottom] = request.destination;
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        let region_width = right.checked_sub(left)? as usize;
+        let region_height = bottom.checked_sub(top)? as usize;
+        let inside = left < right && top < bottom && right <= width && bottom <= height;
+        if !inside
+            || pixels > MAX_CANVAS_PIXELS
+            || destination.len() != region_width.checked_mul(region_height)?.checked_mul(4)?
+            || clip.is_some_and(|bits| bits.len() != pixels.div_ceil(8))
+            || request.glyph.opaque && destination.chunks_exact(4).any(|p| p[3] != 255)
+        {
             return None;
         }
+        Some(Self {
+            canvas_width: width as usize,
+            bounds: request.destination,
+            clip,
+        })
     }
-    let mut output = destination.into_owned();
-    for layer in [&shadow, &source] {
+
+    /// An empty layer is inside every frame.
+    fn contains(&self, layer: &Layer) -> bool {
+        let [left, top, right, bottom] = self.bounds;
         let [l, t, r, b] = layer.bounds;
-        let stride = (r - l) as usize;
+        l >= r || t >= b || (l >= left && t >= top && r <= right && b <= bottom)
+    }
+
+    #[inline]
+    fn admits(&self, x: u32, y: u32) -> bool {
+        let index = y as usize * self.canvas_width + x as usize;
+        self.clip
+            .is_none_or(|bits| bits[index / 8] & (1 << (index % 8)) != 0)
+    }
+
+    fn compose(&self, output: &mut [u8], layer: &Layer, operator: Operator, opaque: bool) {
+        let [left, top, right, bottom] = self.bounds;
+        let region_width = (right - left) as usize;
         for y in top..bottom {
             for x in left..right {
-                let index = y as usize * width as usize + x as usize;
-                if clip.is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0) {
+                if !self.admits(x, y) {
                     continue;
                 }
-                let color = if x >= l && x < r && y >= t && y < b {
-                    let i = ((y - t) as usize * stride + (x - l) as usize) * 4;
-                    std::array::from_fn(|c| f64::from(layer.pixels[i + c]))
-                } else {
-                    [0.0; 4]
-                };
+                let color = layer_color(layer, x, y);
                 let i = ((y - top) as usize * region_width + (x - left) as usize) * 4;
                 // Transparent paint leaves a visible pixel as it is. Most of a word's box is that.
                 if color[3] == 0.0 && operator == Operator::SourceOver && output[i + 3] != 0 {
@@ -174,7 +210,16 @@ fn render(
             }
         }
     }
-    Some(output)
+}
+
+#[inline]
+fn layer_color(layer: &Layer, x: u32, y: u32) -> [f64; 4] {
+    let [l, t, r, b] = layer.bounds;
+    if x < l || x >= r || y < t || y >= b {
+        return [0.0; 4];
+    }
+    let i = ((y - t) as usize * (r - l) as usize + (x - l) as usize) * 4;
+    std::array::from_fn(|c| f64::from(layer.pixels[i + c]))
 }
 
 #[cfg(test)]

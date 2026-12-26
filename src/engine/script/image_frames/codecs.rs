@@ -62,19 +62,11 @@ fn collect<'a, D: AnimationDecoder<'a>>(
     let mut total_bytes = 0usize;
     let mut timestamp = 0u64;
     let mut iterator = decoder.into_frames();
-    loop {
-        if cancelled.load(Ordering::Acquire) {
-            return Err("image decoder was cancelled".into());
-        }
-        let Some(frame) = iterator.next() else { break };
-        let frame = frame.map_err(|error| format!("image animation: {error}"))?;
+    while let Some(frame) = next_frame(&mut iterator, cancelled)? {
         if output.len() == MAX_FRAMES {
             return Err("image animation exceeds the 256-frame limit".into());
         }
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let duration = (u64::from(numerator) * 1000)
-            .checked_div(u64::from(denominator))
-            .ok_or("image animation has invalid frame timing")?;
+        let duration = duration(&frame)?;
         let image = frame.into_buffer();
         let (width, height) = image.dimensions();
         let bytes = DecodeLimits::CANVAS.rgba_len(width, height)?;
@@ -117,6 +109,26 @@ fn collect<'a, D: AnimationDecoder<'a>>(
     })
 }
 
+fn next_frame(
+    frames: &mut image::Frames<'_>,
+    cancelled: &AtomicBool,
+) -> Result<Option<image::Frame>, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("image decoder was cancelled".into());
+    }
+    frames
+        .next()
+        .transpose()
+        .map_err(|error| format!("image animation: {error}"))
+}
+
+fn duration(frame: &image::Frame) -> Result<u64, String> {
+    let (numerator, denominator) = frame.delay().numer_denom_ms();
+    (u64::from(numerator) * 1000)
+        .checked_div(u64::from(denominator))
+        .ok_or_else(|| "image animation has invalid frame timing".into())
+}
+
 pub(super) fn decode(
     mime: &str,
     bytes: &[u8],
@@ -132,62 +144,14 @@ pub(super) fn decode(
     if cancelled.load(Ordering::Acquire) {
         return Err("image decoder was cancelled".into());
     }
-    let cursor = || Cursor::new(bytes);
-    if actual == ImageFormat::Gif {
-        let mut decoder =
-            image::codecs::gif::GifDecoder::new(cursor()).map_err(|e| e.to_string())?;
-        prepare(&mut decoder)?;
-        return collect(decoder, cancelled, None, (0, false));
-    }
-    if actual == ImageFormat::Png {
-        let mut decoder = image::codecs::png::PngDecoder::with_limits(cursor(), limits())
-            .map_err(|e| e.to_string())?;
-        let (width, height) = decoder.dimensions();
-        DecodeLimits::CANVAS.rgba_len(width, height)?;
-        if decoder.is_apng().map_err(|e| e.to_string())? {
-            let profile = if ignore_profile {
-                None
-            } else {
-                decoder.icc_profile().map_err(|e| e.to_string())?
-            };
-            let orientation =
-                metadata::orientation(decoder.orientation().map_err(|e| e.to_string())?);
-            let poster = metadata::apng_has_poster(bytes)?;
-            let mut frames = collect(
-                decoder.apng().map_err(|e| e.to_string())?,
-                cancelled,
-                profile,
-                orientation,
-            )?;
-            if poster {
-                frames.poster = Some(still(bytes, ignore_profile)?);
-                let total = frames
-                    .frames
-                    .iter()
-                    .map(|frame| frame.pixels.len())
-                    .sum::<usize>()
-                    + frames.poster.as_ref().unwrap().pixels.len();
-                if total > MAX_FRAME_BYTES {
-                    return Err("image poster exceeds the decoded-frame budget".into());
-                }
-            }
-            return Ok(frames);
-        }
-    }
-    if actual == ImageFormat::WebP {
-        let mut decoder =
-            image::codecs::webp::WebPDecoder::new(cursor()).map_err(|e| e.to_string())?;
-        prepare(&mut decoder)?;
-        if decoder.has_animation() {
-            let profile = if ignore_profile {
-                None
-            } else {
-                decoder.icc_profile().map_err(|e| e.to_string())?
-            };
-            let orientation =
-                metadata::orientation(decoder.orientation().map_err(|e| e.to_string())?);
-            return collect(decoder, cancelled, profile, orientation);
-        }
+    let animation = match actual {
+        ImageFormat::Gif => Some(gif(bytes, cancelled)?),
+        ImageFormat::Png => animated_png(bytes, ignore_profile, cancelled)?,
+        ImageFormat::WebP => animated_webp(bytes, ignore_profile, cancelled)?,
+        _ => None,
+    };
+    if let Some(frames) = animation {
+        return Ok(frames);
     }
     Ok(Frames {
         frames: vec![still(bytes, ignore_profile)?],
@@ -195,6 +159,80 @@ pub(super) fn decode(
         repetitions: Some(0),
         animated: false,
     })
+}
+
+fn gif(bytes: &[u8], cancelled: &AtomicBool) -> Result<Frames, String> {
+    let mut decoder =
+        image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    prepare(&mut decoder)?;
+    collect(decoder, cancelled, None, (0, false))
+}
+
+/// The frames of an animated PNG, or `None` for a still one.
+fn animated_png(
+    bytes: &[u8],
+    ignore_profile: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<Frames>, String> {
+    let mut decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits())
+        .map_err(|e| e.to_string())?;
+    let (width, height) = decoder.dimensions();
+    DecodeLimits::CANVAS.rgba_len(width, height)?;
+    if !decoder.is_apng().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let (profile, orientation) = color_and_orientation(&mut decoder, ignore_profile)?;
+    let poster = metadata::apng_has_poster(bytes)?;
+    let mut frames = collect(
+        decoder.apng().map_err(|e| e.to_string())?,
+        cancelled,
+        profile,
+        orientation,
+    )?;
+    if poster {
+        add_poster(&mut frames, still(bytes, ignore_profile)?)?;
+    }
+    Ok(Some(frames))
+}
+
+fn add_poster(frames: &mut Frames, poster: Frame) -> Result<(), String> {
+    let animation: usize = frames.frames.iter().map(|frame| frame.pixels.len()).sum();
+    if animation + poster.pixels.len() > MAX_FRAME_BYTES {
+        return Err("image poster exceeds the decoded-frame budget".into());
+    }
+    frames.poster = Some(poster);
+    Ok(())
+}
+
+/// The frames of an animated WebP, or `None` for a still one.
+fn animated_webp(
+    bytes: &[u8],
+    ignore_profile: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<Frames>, String> {
+    let mut decoder =
+        image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    prepare(&mut decoder)?;
+    if !decoder.has_animation() {
+        return Ok(None);
+    }
+    let (profile, orientation) = color_and_orientation(&mut decoder, ignore_profile)?;
+    collect(decoder, cancelled, profile, orientation).map(Some)
+}
+
+type ColorAndOrientation = (Option<Vec<u8>>, (u16, bool));
+
+fn color_and_orientation(
+    decoder: &mut impl ImageDecoder,
+    ignore_profile: bool,
+) -> Result<ColorAndOrientation, String> {
+    let profile = if ignore_profile {
+        None
+    } else {
+        decoder.icc_profile().map_err(|e| e.to_string())?
+    };
+    let orientation = metadata::orientation(decoder.orientation().map_err(|e| e.to_string())?);
+    Ok((profile, orientation))
 }
 
 fn still(bytes: &[u8], ignore_profile: bool) -> Result<Frame, String> {

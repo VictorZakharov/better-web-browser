@@ -153,17 +153,7 @@ pub(super) fn paint_source(
 }
 
 fn admitted_shader(request: &Request) -> Option<Shader<'static>> {
-    let pixels = (request.width as usize).checked_mul(request.height as usize)?;
-    if pixels == 0
-        || pixels > MAX_CANVAS_PIXELS
-        || request.width > 16384
-        || request.height > 16384
-        || pixels.checked_mul(request.stops.len().checked_add(2)?)? > MAX_SHADER_WORK
-        || request.left.unsigned_abs() > 16384
-        || request.top.unsigned_abs() > 16384
-        || !request.opacity.is_finite()
-        || !(0.0..=1.0).contains(&request.opacity)
-    {
+    if !has_admitted_size(request)? {
         return None;
     }
     let shader = shader(request)?;
@@ -173,6 +163,21 @@ fn admitted_shader(request: &Request) -> Option<Shader<'static>> {
         return None;
     }
     Some(shader)
+}
+
+fn has_admitted_size(request: &Request) -> Option<bool> {
+    let pixels = (request.width as usize).checked_mul(request.height as usize)?;
+    Some(
+        pixels != 0
+            && pixels <= MAX_CANVAS_PIXELS
+            && request.width <= 16384
+            && request.height <= 16384
+            && pixels.checked_mul(request.stops.len().checked_add(2)?)? <= MAX_SHADER_WORK
+            && request.left.unsigned_abs() <= 16384
+            && request.top.unsigned_abs() <= 16384
+            && request.opacity.is_finite()
+            && (0.0..=1.0).contains(&request.opacity),
+    )
 }
 
 fn render_clipped(
@@ -195,107 +200,111 @@ fn render_clipped(
 }
 
 fn shader(request: &Request) -> Option<Shader<'static>> {
-    let expected = match request.kind {
-        Kind::Linear => 4,
-        Kind::Radial => 6,
-        Kind::Conic => 3,
+    if !has_valid_geometry(request) || !has_ordered_stops(&request.stops) {
+        return None;
+    }
+    let stops = request
+        .stops
+        .iter()
+        .map(gradient_stop)
+        .collect::<Option<Vec<_>>>()?;
+    let transform =
+        super::shader_mask::local_transform(request.transform, [request.left, request.top])?;
+    let geometry = &request.geometry;
+    match request.kind {
+        Kind::Linear => linear(geometry, stops, transform),
+        Kind::Radial => radial(geometry, stops, transform),
+        Kind::Conic => conic(geometry, stops, transform),
+    }
+}
+
+fn has_valid_geometry(request: &Request) -> bool {
+    // A conic gradient's first number is an angle, not a coordinate.
+    let (expected, angles) = match request.kind {
+        Kind::Linear => (4, 0),
+        Kind::Radial => (6, 0),
+        Kind::Conic => (3, 1),
     };
-    if request.geometry.len() != expected
-        || request.geometry.iter().any(|v| !v.is_finite())
-        || request
-            .transform
+    request.geometry.len() == expected
+        && request.geometry.iter().all(|v| v.is_finite())
+        && request.geometry[angles..]
             .iter()
-            .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
-        || request.stops.is_empty()
-        || request.stops.len() > MAX_STOPS
-        || request
-            .stops
-            .windows(2)
-            .any(|pair| pair[0].offset > pair[1].offset)
+            .chain(&request.transform)
+            .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)
+}
+
+fn has_ordered_stops(stops: &[Stop]) -> bool {
+    !stops.is_empty()
+        && stops.len() <= MAX_STOPS
+        && !stops.windows(2).any(|pair| pair[0].offset > pair[1].offset)
+}
+
+fn gradient_stop(stop: &Stop) -> Option<GradientStop> {
+    if !stop.offset.is_finite()
+        || !(0.0..=1.0).contains(&stop.offset)
+        || stop
+            .channels
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=255.0).contains(v))
     {
         return None;
     }
-    for (index, value) in request.geometry.iter().enumerate() {
-        if !(matches!(request.kind, Kind::Conic) && index == 0) && value.abs() > MAX_COORDINATE {
-            return None;
-        }
-    }
-    let mut stops = request
-        .stops
-        .iter()
-        .map(|stop| {
-            if !stop.offset.is_finite()
-                || !(0.0..=1.0).contains(&stop.offset)
-                || stop
-                    .channels
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0.0..=255.0).contains(v))
-            {
-                return None;
-            }
-            let [r, g, b, a] = stop.channels.map(|v| (v / 255.0) as f32);
-            Some(GradientStop::new(
-                stop.offset as f32,
-                Color::from_rgba(r, g, b, a)?,
-            ))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let [a, b, c, d, e, f] = request.transform.map(|v| v as f32);
-    if f64::from(a) * f64::from(d) - f64::from(b) * f64::from(c) == 0.0 {
+    let [r, g, b, a] = stop.channels.map(|v| (v / 255.0) as f32);
+    Some(GradientStop::new(
+        stop.offset as f32,
+        Color::from_rgba(r, g, b, a)?,
+    ))
+}
+
+fn linear(g: &[f64], stops: Vec<GradientStop>, transform: Transform) -> Option<Shader<'static>> {
+    if g[0] == g[2] && g[1] == g[3] {
         return None;
     }
-    let transform =
-        Transform::from_row(a, b, c, d, e - request.left as f32, f - request.top as f32);
-    if !transform.invert()?.is_finite() {
+    LinearGradient::new(
+        Point::from_xy(g[0] as f32, g[1] as f32),
+        Point::from_xy(g[2] as f32, g[3] as f32),
+        stops,
+        SpreadMode::Pad,
+        transform,
+    )
+}
+
+fn radial(
+    g: &[f64],
+    mut stops: Vec<GradientStop>,
+    transform: Transform,
+) -> Option<Shader<'static>> {
+    if g[2] < 0.0 || g[5] < 0.0 || (g[0] == g[3] && g[1] == g[4] && g[2] == g[5]) {
         return None;
     }
-    let g = &request.geometry;
-    match request.kind {
-        Kind::Linear => {
-            if g[0] == g[2] && g[1] == g[3] {
-                return None;
-            }
-            LinearGradient::new(
-                Point::from_xy(g[0] as f32, g[1] as f32),
-                Point::from_xy(g[2] as f32, g[3] as f32),
-                stops,
-                SpreadMode::Pad,
-                transform,
-            )
-        }
-        Kind::Radial => {
-            if g[2] < 0.0 || g[5] < 0.0 || (g[0] == g[3] && g[1] == g[4] && g[2] == g[5]) {
-                return None;
-            }
-            // tiny-skia optimizes a single stop to SolidColor before testing
-            // the cone. Duplicate it to retain radial geometry outside the cone.
-            if stops.len() == 1 {
-                stops.push(stops[0]);
-            }
-            RadialGradient::new(
-                Point::from_xy(g[0] as f32, g[1] as f32),
-                g[2] as f32,
-                Point::from_xy(g[3] as f32, g[4] as f32),
-                g[5] as f32,
-                stops,
-                SpreadMode::Pad,
-                transform,
-            )
-        }
-        Kind::Conic => {
-            let x = g[1] as f32;
-            let y = g[2] as f32;
-            let angle = (g[0] % std::f64::consts::TAU).to_degrees() as f32;
-            SweepGradient::new(
-                Point::from_xy(x, y),
-                0.0,
-                360.0,
-                stops,
-                SpreadMode::Pad,
-                transform.pre_rotate_at(angle, x, y),
-            )
-        }
+    // tiny-skia optimizes a single stop to SolidColor before testing
+    // the cone. Duplicate it to retain radial geometry outside the cone.
+    if stops.len() == 1 {
+        stops.push(stops[0]);
     }
+    RadialGradient::new(
+        Point::from_xy(g[0] as f32, g[1] as f32),
+        g[2] as f32,
+        Point::from_xy(g[3] as f32, g[4] as f32),
+        g[5] as f32,
+        stops,
+        SpreadMode::Pad,
+        transform,
+    )
+}
+
+fn conic(g: &[f64], stops: Vec<GradientStop>, transform: Transform) -> Option<Shader<'static>> {
+    let x = g[1] as f32;
+    let y = g[2] as f32;
+    let angle = (g[0] % std::f64::consts::TAU).to_degrees() as f32;
+    SweepGradient::new(
+        Point::from_xy(x, y),
+        0.0,
+        360.0,
+        stops,
+        SpreadMode::Pad,
+        transform.pre_rotate_at(angle, x, y),
+    )
 }
 
 #[cfg(test)]

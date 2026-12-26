@@ -54,111 +54,80 @@ const MAX_ENCODED_BYTES: usize = 24 * 1024 * 1024;
 
 pub(super) use owned::painter as owned_painter;
 
+type Painter = fn(&[JsValue]) -> JsValue;
+
+/// Operations that depend on nothing but their arguments.
+const PAINTERS: &[(&str, Painter)] = &[
+    ("canvasResizeImage", image_resize::resize),
+    ("canvasFilterColor", filter_color::paint),
+    ("canvasFilterParse", filter_parser::worker),
+    ("canvasFilterGaussian", filter_gaussian::paint),
+    ("canvasPaintRectangle", rectangle::paint),
+    ("canvasPaintGradientPath", gradient_mask::paint_path),
+    ("canvasPaintPatternPath", pattern_mask::paint_path),
+    ("canvasClipMask", clip_mask::paint),
+    ("canvasTextEnvironment", worker_text_environment),
+    ("canvasSvgPathSegments", svg_path::segments),
+    ("canvasPaintSourceLayer", source_layer::paint),
+    ("canvasPaintShadowPath", shadow_path::paint),
+    ("canvasPaintGlyphs", glyph_paint::paint),
+    ("canvasPaintGlyphShadow", glyph_paint::shadow::paint),
+    ("canvasCompositeLayer", composite_layer::paint),
+    ("canvasPaintGradientMask", gradient_mask::paint),
+    ("canvasPaintPatternMask", pattern_mask::paint),
+    ("canvasPaintSolidMask", solid_mask::paint),
+    ("canvasPaintSolidPath", solid_path::paint),
+    ("canvasCurvePoints", curves::points),
+    ("canvasStrokeMask", path::stroke_mask),
+    ("canvasFillMask", fill::mask),
+    ("canvasStrokeContains", path::stroke_contains),
+    ("canvasShadowLayer", shadow::render),
+    ("canvasTextAvailable", |_| JsValue::Boolean(cfg!(windows))),
+];
+
 pub(super) fn canvas_host_call(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue>> {
-    if operation == "canvasResizeImage" {
-        return Ok(Some(image_resize::resize(args)));
-    }
-    if operation == "canvasFilterColor" {
-        return Ok(Some(filter_color::paint(args)));
-    }
-    if operation == "canvasFilterParse" {
-        return Ok(Some(filter_parser::worker(args)));
-    }
-    if operation == "canvasFilterGaussian" {
-        return Ok(Some(filter_gaussian::paint(args)));
-    }
-    if operation == "canvasPaintRectangle" {
-        return Ok(Some(rectangle::paint(args)));
-    }
-    if operation == "canvasPaintGradientPath" {
-        return Ok(Some(gradient_mask::paint_path(args)));
-    }
-    if operation == "canvasPaintPatternPath" {
-        return Ok(Some(pattern_mask::paint_path(args)));
-    }
-    if operation == "canvasClipMask" {
-        return Ok(Some(clip_mask::paint(args)));
-    }
-    if operation == "canvasTextEnvironment" {
-        // A worker has no element or root style. CSS's non-element root size is initial.
-        return Ok(Some(JsValue::Array(vec![
-            JsValue::from(300),
-            JsValue::from(150),
-            JsValue::from(16),
-            JsValue::from("ltr".to_owned()),
-            JsValue::from(String::new()),
-        ])));
-    }
-    if operation == "canvasSvgPathSegments" {
-        return Ok(Some(svg_path::segments(args)));
-    }
-    if operation == "canvasPaintSourceLayer" {
-        return Ok(Some(source_layer::paint(args)));
-    }
-    if operation == "canvasPaintShadowPath" {
-        return Ok(Some(shadow_path::paint(args)));
-    }
-    if operation == "canvasPaintGlyphs" {
-        return Ok(Some(glyph_paint::paint(args)));
-    }
-    if operation == "canvasPaintGlyphShadow" {
-        return Ok(Some(glyph_paint::shadow::paint(args)));
-    }
-    if operation == "canvasCompositeLayer" {
-        return Ok(Some(composite_layer::paint(args)));
-    }
-    if operation == "canvasPaintGradientMask" {
-        return Ok(Some(gradient_mask::paint(args)));
-    }
-    if operation == "canvasPaintPatternMask" {
-        return Ok(Some(pattern_mask::paint(args)));
-    }
-    if operation == "canvasPaintSolidMask" {
-        return Ok(Some(solid_mask::paint(args)));
-    }
-    if operation == "canvasPaintSolidPath" {
-        return Ok(Some(solid_path::paint(args)));
-    }
-    if operation == "canvasCurvePoints" {
-        return Ok(Some(curves::points(args)));
-    }
-    if operation == "canvasStrokeMask" {
-        return Ok(Some(path::stroke_mask(args)));
-    }
-    if operation == "canvasFillMask" {
-        return Ok(Some(fill::mask(args)));
-    }
-    if operation == "canvasStrokeContains" {
-        return Ok(Some(path::stroke_contains(args)));
-    }
-    if operation == "canvasShadowLayer" {
-        return Ok(Some(shadow::render(args)));
-    }
-    if operation == "canvasTextAvailable" {
-        return Ok(Some(JsValue::Boolean(cfg!(windows))));
+    if let Some((_, paint)) = PAINTERS.iter().find(|(name, _)| *name == operation) {
+        return Ok(Some(paint(args)));
     }
     #[cfg(windows)]
     if let Some(value) = text::dispatch(operation, args)? {
         return Ok(Some(value));
     }
-    if operation == "canvasDecode" {
-        let Some(request) = decode_task::Request::read(args) else {
-            return Err(JsNativeError::typ()
-                .with_message("ImageBitmap decoding requires an image byte array")
-                .into());
-        };
-        return Ok(Some(request.decode()));
+    match operation {
+        "canvasDecode" => decode_image(args).map(Some),
+        "canvasEncode" => encode_bitmap(args).map(Some),
+        _ => Ok(None),
     }
-    if operation != "canvasEncode" {
-        return Ok(None);
-    }
+}
+
+/// A worker has no element or root style. CSS's non-element root size is initial.
+fn worker_text_environment(_: &[JsValue]) -> JsValue {
+    JsValue::Array(vec![
+        JsValue::from(300),
+        JsValue::from(150),
+        JsValue::from(16),
+        JsValue::from("ltr".to_owned()),
+        JsValue::from(String::new()),
+    ])
+}
+
+fn decode_image(args: &[JsValue]) -> JsResult<JsValue> {
+    let Some(request) = decode_task::Request::read(args) else {
+        return Err(JsNativeError::typ()
+            .with_message("ImageBitmap decoding requires an image byte array")
+            .into());
+    };
+    Ok(request.decode())
+}
+
+fn encode_bitmap(args: &[JsValue]) -> JsResult<JsValue> {
     let width = argument_id(args, 1);
     let height = argument_id(args, 2);
     let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
-        return Ok(Some(JsValue::Null));
+        return Ok(JsValue::Null);
     };
     if pixel_count == 0 || pixel_count > MAX_CANVAS_PIXELS {
-        return Ok(Some(JsValue::Null));
+        return Ok(JsValue::Null);
     }
     let Some(pixels) = args.get(5).and_then(JsValue::as_bytes) else {
         return Err(JsNativeError::typ()
@@ -178,12 +147,12 @@ pub(super) fn canvas_host_call(operation: &str, args: &[JsValue]) -> JsResult<Op
     };
     let quality = args.get(4).and_then(JsValue::as_number);
     let Some(bytes) = encode(width, height, pixels, mime, quality) else {
-        return Ok(Some(JsValue::Null));
+        return Ok(JsValue::Null);
     };
-    Ok(Some(JsValue::Array(vec![
+    Ok(JsValue::Array(vec![
         JsValue::from(mime.to_string()),
         JsValue::Bytes(bytes),
-    ])))
+    ]))
 }
 
 #[cfg(test)]

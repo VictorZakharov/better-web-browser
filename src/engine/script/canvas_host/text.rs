@@ -3,12 +3,14 @@
 
 use super::*;
 use crate::engine::FontSpec;
-use crate::engine::font::shaping::{FontCatalog, ShapeOptions, TextShaper};
+use crate::engine::font::shaping::{FontCatalog, ShapeOptions, ShapedGlyph, TextShaper};
 use raster::{Device, Shape};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use swash::scale::{ScaleContext, image::Content};
-
+use swash::scale::{
+    ScaleContext,
+    image::{Content, Image},
+};
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_TEXT_GLYPHS: usize = 4096;
 const MAX_TEXT_RASTER_BYTES: usize = 16 * 1024 * 1024;
@@ -67,74 +69,11 @@ impl CanvasTextFonts {
             .glyphs
             .first()
             .map_or(spec.size * 0.9, |glyph| glyph.baseline);
-        let mut glyphs = Vec::new();
-        let mut bytes = 0usize;
-        // A device run that would lose a glyph is refused whole: its caller then stretches
-        // the run drawn at the font's size, which has its own limits.
-        if shaped.glyphs.len() > MAX_TEXT_GLYPHS && device.is_some() {
+        let unscaled = Shape::unscaled(spec.size, stroke_width);
+        let glyphs = self.glyph_pictures(shaped.glyphs, baseline, [shape, unscaled], device);
+        let Some(glyphs) = glyphs else {
             return JsValue::Null;
-        }
-        if shaped.glyphs.len() <= MAX_TEXT_GLYPHS {
-            for glyph in shaped.glyphs {
-                let x = f64::from(glyph.x);
-                let y = f64::from(glyph.baseline - baseline);
-                let ([x, y], phase) = device.map_or(([x, y], [0, 0]), |device| device.place(x, y));
-                let Some(image) =
-                    self.raster(&glyph.font, glyph.glyph_id, Shape { phase, ..shape })
-                else {
-                    // Some glyphs, such as a space, have no picture at any size.
-                    let unscaled = Shape::unscaled(spec.size, stroke_width);
-                    if device.is_some()
-                        && self.raster(&glyph.font, glyph.glyph_id, unscaled).is_some()
-                    {
-                        return JsValue::Null;
-                    }
-                    continue;
-                };
-                let width = image.placement.width;
-                let height = image.placement.height;
-                // Whitespace can have a shaped advance but no rasterized ink.
-                // Do not turn its placement origin into a text bounding box.
-                if width == 0 || height == 0 {
-                    continue;
-                }
-                let Some(pixels) = usize::try_from(u64::from(width) * u64::from(height)).ok()
-                else {
-                    continue;
-                };
-                if width > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-                    || height > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-                    || pixels > crate::limits::MAX_GLYPH_RASTER_PIXELS as usize
-                {
-                    continue;
-                }
-                let data = match image.content {
-                    Content::Mask if image.data.len() == pixels => image.data.clone(),
-                    Content::Color if image.data.len() == pixels * 4 => image.data.clone(),
-                    Content::SubpixelMask if image.data.len() == pixels * 3 => image
-                        .data
-                        .chunks_exact(3)
-                        .map(|rgb| rgb.iter().copied().max().unwrap_or(0))
-                        .collect(),
-                    _ => continue,
-                };
-                bytes = bytes.saturating_add(data.len());
-                if bytes > MAX_TEXT_RASTER_BYTES {
-                    if device.is_some() {
-                        return JsValue::Null;
-                    }
-                    break;
-                }
-                glyphs.push(JsValue::Array(vec![
-                    JsValue::from(x + f64::from(image.placement.left)),
-                    JsValue::from(y - f64::from(image.placement.top)),
-                    JsValue::from(width),
-                    JsValue::from(height),
-                    JsValue::from(image.content == Content::Color),
-                    JsValue::Bytes(data),
-                ]));
-            }
-        }
+        };
         let value = JsValue::Array(vec![
             JsValue::from(f64::from(shaped.width)),
             JsValue::from(f64::from(baseline)),
@@ -143,6 +82,86 @@ impl CanvasTextFonts {
         ]);
         self.run_cache.insert(key, &value);
         value
+    }
+
+    /// The pictures of a run's glyphs. `None` when a device run would lose a glyph: its caller
+    /// then stretches the run drawn at the font's size, which has its own limits.
+    fn glyph_pictures(
+        &mut self,
+        glyphs: Vec<ShapedGlyph>,
+        baseline: f32,
+        [shape, unscaled]: [Shape; 2],
+        device: Option<Device>,
+    ) -> Option<Vec<JsValue>> {
+        if glyphs.len() > MAX_TEXT_GLYPHS {
+            return device.is_none().then(Vec::new);
+        }
+        let mut pictures = Vec::new();
+        let mut bytes = 0usize;
+        for glyph in glyphs {
+            let x = f64::from(glyph.x);
+            let y = f64::from(glyph.baseline - baseline);
+            let ([x, y], phase) = device.map_or(([x, y], [0, 0]), |device| device.place(x, y));
+            let Some(image) = self.raster(&glyph.font, glyph.glyph_id, Shape { phase, ..shape })
+            else {
+                // Some glyphs, such as a space, have no picture at any size.
+                if device.is_some() && self.raster(&glyph.font, glyph.glyph_id, unscaled).is_some()
+                {
+                    return None;
+                }
+                continue;
+            };
+            let Some(data) = glyph_pixels(&image) else {
+                continue;
+            };
+            bytes = bytes.saturating_add(data.len());
+            if bytes > MAX_TEXT_RASTER_BYTES {
+                if device.is_some() {
+                    return None;
+                }
+                break;
+            }
+            pictures.push(JsValue::Array(vec![
+                JsValue::from(x + f64::from(image.placement.left)),
+                JsValue::from(y - f64::from(image.placement.top)),
+                JsValue::from(image.placement.width),
+                JsValue::from(image.placement.height),
+                JsValue::from(image.content == Content::Color),
+                JsValue::Bytes(data),
+            ]));
+        }
+        Some(pictures)
+    }
+}
+
+/// The number of pixels of a glyph's picture, or `None` when it shows nothing or is too large.
+fn picture_size(width: u32, height: u32) -> Option<usize> {
+    // Whitespace can have a shaped advance but no rasterized ink.
+    // Do not turn its placement origin into a text bounding box.
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    (width <= crate::limits::MAX_GLYPH_RASTER_DIMENSION
+        && height <= crate::limits::MAX_GLYPH_RASTER_DIMENSION
+        && pixels <= crate::limits::MAX_GLYPH_RASTER_PIXELS as usize)
+        .then_some(pixels)
+}
+
+/// The coverage or colour bytes of a glyph's picture.
+fn glyph_pixels(image: &Image) -> Option<Vec<u8>> {
+    let pixels = picture_size(image.placement.width, image.placement.height)?;
+    match image.content {
+        Content::Mask if image.data.len() == pixels => Some(image.data.clone()),
+        Content::Color if image.data.len() == pixels * 4 => Some(image.data.clone()),
+        Content::SubpixelMask if image.data.len() == pixels * 3 => Some(
+            image
+                .data
+                .chunks_exact(3)
+                .map(|rgb| rgb.iter().copied().max().unwrap_or(0))
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
@@ -215,44 +234,53 @@ fn dispatch_with(
     args: &[JsValue],
     run: impl FnOnce(&str, &FontSpec, Option<f32>, &ShapeOptions, Option<Device>) -> JsValue,
 ) -> JsResult<Option<JsValue>> {
-    if operation == "canvasParseSpacing" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        return Ok(Some(
-            crate::engine::css::font_family::spacing::parse(&value)
-                .map(|(serialized, terms)| {
-                    JsValue::Array(vec![
-                        JsValue::from(serialized),
-                        JsValue::Array(
-                            terms
-                                .into_iter()
-                                .map(|term| JsValue::from(f64::from(term)))
-                                .collect(),
-                        ),
-                    ])
-                })
-                .unwrap_or(JsValue::Null),
-        ));
-    }
-    if operation == "canvasParseFont" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        let result = crate::engine::css::font_family::parse_canvas_font(&value)
-            .map(|spec| {
-                JsValue::Array(vec![
-                    JsValue::from(spec.family.to_string()),
-                    JsValue::from(f64::from(spec.size)),
-                    JsValue::from(f64::from(spec.weight)),
-                    JsValue::from(spec.italic),
-                ])
-            })
-            .unwrap_or(JsValue::Null);
-        return Ok(Some(result));
-    }
-    if !matches!(
-        operation,
-        "canvasMeasureText" | "canvasRasterText" | "canvasStrokeText" | "canvasDeviceText"
-    ) {
-        return Ok(None);
-    }
+    let value = match operation {
+        "canvasParseSpacing" => parse_spacing(args),
+        "canvasParseFont" => parse_font(args),
+        "canvasMeasureText" | "canvasRasterText" | "canvasStrokeText" | "canvasDeviceText" => {
+            run_text(operation, args, run)?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+fn parse_spacing(args: &[JsValue]) -> JsValue {
+    let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
+    crate::engine::css::font_family::spacing::parse(&value)
+        .map(|(serialized, terms)| {
+            JsValue::Array(vec![
+                JsValue::from(serialized),
+                JsValue::Array(
+                    terms
+                        .into_iter()
+                        .map(|term| JsValue::from(f64::from(term)))
+                        .collect(),
+                ),
+            ])
+        })
+        .unwrap_or(JsValue::Null)
+}
+
+fn parse_font(args: &[JsValue]) -> JsValue {
+    let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
+    crate::engine::css::font_family::parse_canvas_font(&value)
+        .map(|spec| {
+            JsValue::Array(vec![
+                JsValue::from(spec.family.to_string()),
+                JsValue::from(f64::from(spec.size)),
+                JsValue::from(f64::from(spec.weight)),
+                JsValue::from(spec.italic),
+            ])
+        })
+        .unwrap_or(JsValue::Null)
+}
+
+fn run_text(
+    operation: &str,
+    args: &[JsValue],
+    run: impl FnOnce(&str, &FontSpec, Option<f32>, &ShapeOptions, Option<Device>) -> JsValue,
+) -> JsResult<JsValue> {
     let text = args.get(1).map(JsValue::string_value).unwrap_or_default();
     if text.len() > MAX_TEXT_BYTES {
         return Err(JsNativeError::range()
@@ -279,7 +307,7 @@ fn dispatch_with(
     } else {
         None
     };
-    Ok(Some(run(&text, &spec, stroke_width, &options, device)))
+    Ok(run(&text, &spec, stroke_width, &options, device))
 }
 
 fn device(value: Option<&JsValue>) -> Option<Device> {

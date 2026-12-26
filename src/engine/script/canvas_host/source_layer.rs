@@ -36,41 +36,94 @@ fn render_destination(
     destination: Cow<'_, [u8]>,
 ) -> Option<Vec<u8>> {
     let source = source_override.or_else(|| args.get(2)?.as_bytes())?;
-    let JsValue::String(operator) = args.get(3)? else {
-        return None;
-    };
-    let operator = Operator::parse(operator)?;
-    let clip = match args.get(4)? {
-        JsValue::Null => None,
-        value => Some(value.as_bytes()?),
-    };
-    let width = dimension(args.get(5)?)?;
-    let height = dimension(args.get(6)?)?;
-    let blur = args.get(7)?.as_number()?;
-    let offset_x = args.get(8)?.as_number()?;
-    let offset_y = args.get(9)?.as_number()?;
-    let color = args.get(10)?.as_bytes()?;
-    let opaque = match args.get(11) {
-        None | Some(JsValue::Boolean(false)) => false,
-        Some(JsValue::Boolean(true)) => true,
-        _ => return None,
-    };
-    let pixels = (width as usize).checked_mul(height as usize)?;
-    if pixels > super::MAX_CANVAS_PIXELS
-        || destination.len() != pixels.checked_mul(4)?
-        || source.len() != destination.len()
-        || clip.is_some_and(|bits| bits.len() != pixels.div_ceil(8))
-    {
+    let options = Options::read(args)?;
+    let [width, height] = options.size;
+    if !options.fits(destination.len())? || source.len() != destination.len() {
         return None;
     }
+    let (operator, clip, opaque) = (options.operator, options.clip, options.opaque);
     // Shadow validates all options and its own transient allocation budget
     // before modifying the output. A decline keeps the scalar fallback atomic.
-    let shadow =
-        shadow::render_sparse_layer(source, width, height, blur, offset_x, offset_y, color)?;
+    let [offset_x, offset_y] = options.offset;
+    let shadow = shadow::render_sparse_layer(
+        source,
+        width,
+        height,
+        options.blur,
+        offset_x,
+        offset_y,
+        options.color,
+    )?;
     let mut output = destination.into_owned();
     sparse::composite(&mut output, width, height, &shadow, operator, clip, opaque)?;
     composite_layer::composite_into_with_alpha(&mut output, source, operator, clip, opaque)?;
     Some(output)
+}
+
+/// The compositing and shadow options in arguments 3 to 11.
+struct Options<'a> {
+    operator: Operator,
+    clip: Option<&'a [u8]>,
+    size: [u32; 2],
+    blur: f64,
+    offset: [f64; 2],
+    color: &'a [u8],
+    opaque: bool,
+}
+
+impl<'a> Options<'a> {
+    fn read(args: &'a [JsValue]) -> Option<Self> {
+        let number = |index: usize| args.get(index).and_then(JsValue::as_number);
+        Some(Self {
+            operator: operator(args.get(3)?)?,
+            clip: clip(args.get(4)?)?,
+            size: size(args)?,
+            blur: number(7)?,
+            offset: [number(8)?, number(9)?],
+            color: args.get(10).and_then(JsValue::as_bytes)?,
+            opaque: is_opaque(args.get(11))?,
+        })
+    }
+
+    /// Whether a bitmap of `bytes` bytes and the clip have the canvas size.
+    fn fits(&self, bytes: usize) -> Option<bool> {
+        let [width, height] = self.size;
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        Some(
+            pixels <= super::MAX_CANVAS_PIXELS
+                && bytes == pixels.checked_mul(4)?
+                && self
+                    .clip
+                    .is_none_or(|bits| bits.len() == pixels.div_ceil(8)),
+        )
+    }
+}
+
+fn operator(value: &JsValue) -> Option<Operator> {
+    match value {
+        JsValue::String(name) => Operator::parse(name),
+        _ => None,
+    }
+}
+
+/// `Some(None)` when the drawing has no clip.
+fn clip(value: &JsValue) -> Option<Option<&[u8]>> {
+    match value {
+        JsValue::Null => Some(None),
+        value => value.as_bytes().map(Some),
+    }
+}
+
+fn size(args: &[JsValue]) -> Option<[u32; 2]> {
+    Some([dimension(args.get(5)?)?, dimension(args.get(6)?)?])
+}
+
+fn is_opaque(value: Option<&JsValue>) -> Option<bool> {
+    match value {
+        None => Some(false),
+        Some(JsValue::Boolean(opaque)) => Some(*opaque),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
