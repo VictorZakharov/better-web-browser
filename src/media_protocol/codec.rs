@@ -1,3 +1,4 @@
+mod checks;
 mod decode;
 mod encode;
 mod live_video;
