@@ -64,26 +64,24 @@ impl PreviousSubtrees {
                 Reach::Ancestor(_) | Reach::Unknown => Reach::Unknown,
             };
             if loses_position(compound) {
-                match &reach {
-                    Reach::Subject => {}
-                    Reach::Ancestor(key) if !key.matches_any() => {
-                        if !self.keys.contains(key) {
-                            self.keys.push(key.clone());
-                        }
-                    }
-                    Reach::Ancestor(_) | Reach::Unknown => self.any = true,
+                self.include_reach(&reach);
+            }
+            let functional = compound.functional.iter().flat_map(|item| &item.selectors);
+            for nested in functional.chain(compound.nth.iter().flat_map(|nth| &nth.filter)) {
+                self.visit(nested, &reach);
+            }
+        }
+    }
+
+    fn include_reach(&mut self, reach: &Reach) {
+        match reach {
+            Reach::Subject => {}
+            Reach::Ancestor(key) if !key.matches_any() => {
+                if !self.keys.contains(key) {
+                    self.keys.push(key.clone());
                 }
             }
-            for functional in &compound.functional {
-                for nested in &functional.selectors {
-                    self.visit(nested, &reach);
-                }
-            }
-            for nth in &compound.nth {
-                for nested in &nth.filter {
-                    self.visit(nested, &reach);
-                }
-            }
+            Reach::Ancestor(_) | Reach::Unknown => self.any = true,
         }
     }
 }

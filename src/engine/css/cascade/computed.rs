@@ -61,37 +61,18 @@ impl StyleSet {
         effects: bool,
     ) -> ComputedStyle {
         let mut style = ComputedStyle::inherit_from(parent);
-        // Anonymous text runs receive their direct decorating box's underline,
-        // not an inherited CSS property on descendant elements. display:contents
-        // has no decorating box. General ancestor-box propagation is separate.
-        // https://www.w3.org/TR/css-text-decor-3/#line-decoration
         if matches!(&node.data, NodeData::Text(_) | NodeData::Cdata(_)) {
-            style.text_decoration_underline = parent.is_some_and(|parent| {
-                !matches!(parent.display, Display::Contents | Display::None)
-                    && parent.text_decoration_underline
-            });
-            if style.text_decoration_underline {
-                style.text_decoration = parent
-                    .map(|parent| parent.text_decoration)
-                    .unwrap_or_default();
-            }
+            decorate_text(&mut style, parent);
         }
         style.root_font_size = root_font_size_for(&self.styles, node, parent);
         user_agent::apply_user_agent_defaults(node, &mut style, parent);
-        let inline_declarations = node
-            .attr("style")
-            .map(|inline| parse_declarations(&inline))
-            .unwrap_or_default();
-        let animation_declarations = node
-            .animation_style()
-            .filter(|_| effects)
-            .map(|style| parse_declarations(&style))
-            .unwrap_or_default();
-        let transition_declarations = node
-            .transition_style()
-            .filter(|_| effects)
-            .map(|text| parse_declarations(&text))
-            .unwrap_or_default();
+        let declared = |text: Option<String>| {
+            text.map(|text| parse_declarations(&text))
+                .unwrap_or_default()
+        };
+        let inline_declarations = declared(node.attr("style"));
+        let animation_declarations = declared(node.animation_style().filter(|_| effects));
+        let transition_declarations = declared(node.transition_style().filter(|_| effects));
         // The revert origin precedes presentational hints; see `revert_origin`.
         let lower_origin = self
             .may_read_revert_origin(
@@ -125,6 +106,17 @@ impl StyleSet {
             .composited_effects()
             .filter(|_| effects)
             .and_then(|effects| applicable_effects(effects, matching, &inline_declarations));
+        self.finish_style(node, parent, &mut style);
+        style
+    }
+
+    /// Resolves what depends on the winning declarations of several properties.
+    fn finish_style(
+        &self,
+        node: &NodeRef,
+        parent: Option<&ComputedStyle>,
+        style: &mut ComputedStyle,
+    ) {
         style.resolve_relative_units(
             self.viewport_width,
             self.viewport_height,
@@ -135,7 +127,7 @@ impl StyleSet {
         }
         super::user_agent::apply_fullscreen_ua_style(
             node,
-            &mut style,
+            style,
             self.viewport_width,
             self.viewport_height,
         );
@@ -161,7 +153,6 @@ impl StyleSet {
         {
             style.custom_properties = Arc::clone(&previous.custom_properties);
         }
-        style
     }
 }
 
@@ -185,4 +176,19 @@ fn applicable_effects(
         }
     }
     (!effects.is_empty()).then_some(effects)
+}
+
+/// Anonymous text runs receive their direct decorating box's underline,
+/// not an inherited CSS property on descendant elements. display:contents
+/// has no decorating box. General ancestor-box propagation is separate.
+/// https://www.w3.org/TR/css-text-decor-3/#line-decoration
+fn decorate_text(style: &mut ComputedStyle, parent: Option<&ComputedStyle>) {
+    let decorating = parent.filter(|parent| {
+        !matches!(parent.display, Display::Contents | Display::None)
+            && parent.text_decoration_underline
+    });
+    style.text_decoration_underline = decorating.is_some();
+    if let Some(parent) = decorating {
+        style.text_decoration = parent.text_decoration;
+    }
 }

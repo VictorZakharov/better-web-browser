@@ -108,7 +108,7 @@ fn components<'i>(
     Some(output)
 }
 
-fn opens_block(token: &Token<'_>) -> bool {
+pub(super) fn opens_block(token: &Token<'_>) -> bool {
     matches!(
         token,
         Token::Function(_)
@@ -166,13 +166,13 @@ type Nested<'i, T> = Result<T, cssparser::ParseError<'i, ()>>;
 
 /// A function that is replaced by a value from outside the declaration.
 #[derive(Clone, Copy)]
-enum Reference {
+pub(super) enum Reference {
     Environment,
     Variable,
 }
 
 impl Reference {
-    fn of(token: &Token<'_>) -> Option<Self> {
+    pub(super) fn of(token: &Token<'_>) -> Option<Self> {
         let Token::Function(name) = token else {
             return None;
         };
@@ -181,6 +181,15 @@ impl Reference {
         } else {
             name.eq_ignore_ascii_case("var").then_some(Self::Variable)
         }
+    }
+
+    /// Reads the reference's name, and says whether a fallback follows it.
+    pub(super) fn skip_to_fallback<'i>(self, input: &mut Parser<'i, '_>) -> Nested<'i, bool> {
+        match self {
+            Self::Environment => drop(environment::parse_reference(input)?),
+            Self::Variable => drop(variable_name(input)?),
+        }
+        take_comma(input)
     }
 
     fn replacement(

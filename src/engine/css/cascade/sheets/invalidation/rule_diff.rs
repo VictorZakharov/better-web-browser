@@ -152,26 +152,16 @@ pub(super) fn changed_rule_subjects(
     new: &CompiledRules,
     document: &NodeRef,
 ) -> Option<RuleDiff> {
-    if !new
-        .environment
-        .is_some_and(|environment| old.serves(environment) || old.differs_in_size(environment))
-        || old.cross_tree_or_scoped
-        || new.cross_tree_or_scoped
-        || old.font_faces != new.font_faces
-    {
+    if !differ_only_in_rules(old, new) {
         return None;
     }
     let old_rules = positions(&old.rules)?;
     let new_rules = positions(&new.rules)?;
-    let mut keys = SubjectKeys::default();
-    let mut relational = false;
-    let mut changed = Vec::new();
+    let mut difference = Difference::default();
     let mut previous = None;
     for rule in &new.rules {
         let Some(&index) = old_rules.get(&identity(rule)) else {
-            keys.include(rule)?;
-            relational |= super::has_anchors::HasAnchors::is_relational(&rule.selector);
-            changed.push(rule.clone());
+            difference.include(rule)?;
             continue;
         };
         let shared = &old.rules[index];
@@ -184,31 +174,60 @@ pub(super) fn changed_rule_subjects(
         }
         previous = Some(index);
     }
-    for rule in old
-        .rules
-        .iter()
-        .filter(|rule| !new_rules.contains_key(&identity(rule)))
-    {
-        keys.include(rule)?;
-        relational |= super::has_anchors::HasAnchors::is_relational(&rule.selector);
-        changed.push(rule.clone());
-    }
-    let (mut subjects, mut subtrees) = (Vec::new(), Vec::new());
-    if !keys.ancestors.is_empty() || !keys.subjects.is_empty() {
-        for node in Node::composed_descendants(document) {
-            if keys.ancestors.may_match(&node) {
-                subtrees.push(node);
-            } else if keys.subjects.may_match(&node) {
-                subjects.push(node);
-            }
+    for rule in &old.rules {
+        if !new_rules.contains_key(&identity(rule)) {
+            difference.include(rule)?;
         }
     }
-    Some(RuleDiff {
-        subjects,
-        subtrees,
-        relational,
-        changed,
-    })
+    Some(difference.affected_in(document))
+}
+
+fn differ_only_in_rules(old: &CompiledRules, new: &CompiledRules) -> bool {
+    new.environment
+        .is_some_and(|environment| old.serves(environment) || old.differs_in_size(environment))
+        && !old.cross_tree_or_scoped
+        && !new.cross_tree_or_scoped
+        && old.font_faces == new.font_faces
+}
+
+/// The added and removed rules.
+#[derive(Default)]
+struct Difference {
+    keys: SubjectKeys,
+    relational: bool,
+    changed: Vec<Rule>,
+}
+
+impl Difference {
+    fn include(&mut self, rule: &Rule) -> Option<()> {
+        self.keys.include(rule)?;
+        self.relational |= super::has_anchors::HasAnchors::is_relational(&rule.selector);
+        self.changed.push(rule.clone());
+        Some(())
+    }
+
+    fn affected_in(self, document: &NodeRef) -> RuleDiff {
+        let SubjectKeys {
+            subjects: subject_keys,
+            ancestors,
+        } = self.keys;
+        let (mut subjects, mut subtrees) = (Vec::new(), Vec::new());
+        if !ancestors.is_empty() || !subject_keys.is_empty() {
+            for node in Node::composed_descendants(document) {
+                if ancestors.may_match(&node) {
+                    subtrees.push(node);
+                } else if subject_keys.may_match(&node) {
+                    subjects.push(node);
+                }
+            }
+        }
+        RuleDiff {
+            subjects,
+            subtrees,
+            relational: self.relational,
+            changed: self.changed,
+        }
+    }
 }
 
 impl StyleSet {

@@ -8,6 +8,31 @@ pub(super) struct PseudoChanges {
     pub paint_changed: bool,
 }
 
+impl PseudoChanges {
+    /// Matching a rule is not a geometry change. Compare materialized boxes as well as
+    /// their resolved text: attr() content can change without a computed-style change.
+    fn include_box(
+        &mut self,
+        previous: Option<(&ComputedStyle, &str)>,
+        current: Option<(&ComputedStyle, &str)>,
+    ) {
+        match (previous, current) {
+            (Some((style, text)), Some((current, current_text))) => {
+                let text_changed = text != current_text;
+                self.layout_changed |= text_changed || !style.layout_equivalent(current);
+                // Generated paint has no complete retained source ownership yet.
+                self.paint_changed |=
+                    text_changed || (style != current && !style.differs_only_in_variables(current));
+            }
+            (None, None) => {}
+            _ => {
+                self.layout_changed = true;
+                self.paint_changed = true;
+            }
+        }
+    }
+}
+
 impl StyleSet {
     pub(crate) fn placeholder_color(&self, origin: &NodeRef, backdrop: Color) -> Color {
         let style = self
@@ -72,24 +97,12 @@ impl StyleSet {
         origin: &NodeRef,
         mut source: Option<(&mut sharing::SharingCache, &NodeRef)>,
     ) -> PseudoChanges {
-        if origin.element().is_none() {
-            return PseudoChanges::default();
-        }
         let mut changes = PseudoChanges::default();
+        if origin.element().is_none() {
+            return changes;
+        }
         if origin.attr("placeholder").is_some() {
-            let key = (origin.id(), PseudoElement::Placeholder);
-            let style = self
-                .compute_pseudo_style(
-                    origin,
-                    PseudoElement::Placeholder,
-                    &self.styles[&origin.id()],
-                )
-                .0;
-            // A retained control owns the placeholder paint, not a generated child box.
-            let changed = self.pseudo_styles.get(&key).map(Arc::as_ref) != Some(&style);
-            changes.layout_changed |= changed;
-            changes.paint_changed |= changed;
-            self.pseudo_styles.insert(key, Arc::new(style));
+            self.sync_placeholder(origin, &mut changes);
         }
         for pseudo in [PseudoElement::Before, PseudoElement::After] {
             let key = (origin.id(), pseudo);
@@ -101,41 +114,40 @@ impl StyleSet {
             let shared = source.as_mut().and_then(|(cache, source)| {
                 self.shared_pseudo_style(cache, origin, source, pseudo)
             });
-            let style = match shared {
-                Some(style) => {
-                    #[cfg(debug_assertions)]
-                    assert_eq!(
-                        style.as_deref(),
-                        self.generated_pseudo_style(origin, pseudo).as_deref(),
-                        "shared {pseudo:?} style differs from a full cascade"
-                    );
-                    style
-                }
-                None => self.generated_pseudo_style(origin, pseudo),
-            };
-            match style {
+            #[cfg(debug_assertions)]
+            if let Some(style) = &shared {
+                assert_eq!(
+                    style.as_deref(),
+                    self.generated_pseudo_style(origin, pseudo).as_deref(),
+                    "shared {pseudo:?} style differs from a full cascade"
+                );
+            }
+            match shared.unwrap_or_else(|| self.generated_pseudo_style(origin, pseudo)) {
                 Some(style) => self.install_pseudo(origin, pseudo, style),
                 None => self.remove_pseudo(origin.id(), pseudo),
             }
-            // Matching a rule is not a geometry change. Compare materialized boxes as well as
-            // their resolved text: attr() content can change without a computed-style change.
-            match (previous, self.generated_nodes.get(&key)) {
-                (Some((style, text)), Some(node)) => {
-                    let current = &self.generated_styles[&node.id()];
-                    let text_changed = text != node.text_content();
-                    changes.layout_changed |= !style.layout_equivalent(current) || text_changed;
-                    // Generated paint has no complete retained source ownership yet.
-                    changes.paint_changed |= text_changed
-                        || (&style != current && !style.differs_only_in_variables(current));
-                }
-                (None, None) => {}
-                _ => {
-                    changes.layout_changed = true;
-                    changes.paint_changed = true;
-                }
-            }
+            let current = self.generated_nodes.get(&key).map(|node| {
+                let style = &self.generated_styles[&node.id()];
+                (style, node.text_content())
+            });
+            changes.include_box(
+                previous.as_ref().map(|(style, text)| (&**style, &**text)),
+                current.as_ref().map(|(style, text)| (&***style, &**text)),
+            );
         }
         changes
+    }
+
+    fn sync_placeholder(&mut self, origin: &NodeRef, changes: &mut PseudoChanges) {
+        let key = (origin.id(), PseudoElement::Placeholder);
+        let style = self
+            .compute_pseudo_style(origin, key.1, &self.styles[&origin.id()])
+            .0;
+        // A retained control owns the placeholder paint, not a generated child box.
+        let changed = self.pseudo_styles.get(&key).map(Arc::as_ref) != Some(&style);
+        changes.layout_changed |= changed;
+        changes.paint_changed |= changed;
+        self.pseudo_styles.insert(key, Arc::new(style));
     }
 
     /// `origin`'s `pseudo` style, or `None` when no rule generates it. Most elements have no

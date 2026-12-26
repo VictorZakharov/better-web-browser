@@ -3,6 +3,7 @@
 use super::*;
 use crate::engine::invalidation::InvalidationImpact;
 
+mod changes;
 #[cfg(test)]
 mod deferred_paint_tests;
 #[cfg(test)]
@@ -46,46 +47,8 @@ impl StyleSet {
         removed_nodes: &[NodeId],
         impact: InvalidationImpact,
     ) -> StyleRefreshStats {
-        // The new text/graphics proof is limited to ordinary document rules.
-        // Part, slot, host and scope conditions have separate selector graphs;
-        // do not infer their dependencies from the ordinary selector alone.
-        let unsupported_local_scope = self.compiled.cross_tree_or_scoped
-            && impact.is_local_content_only()
-            && !impact.is_style_only();
-        let mut changed_has_results = Vec::new();
-        let roots = if unsupported_local_scope {
-            vec![document.clone()]
-        } else if self
-            .compiled
-            .nonlocal_dependencies
-            .needs_document_refresh(impact)
-        {
-            // A local equality check cannot conceal a changed ancestor or
-            // sibling :has() result. Widen only when this mutation can affect
-            // the compiled relative-selector dependencies, and then only to
-            // the anchors whose results can change when that is provable.
-            let changed = requested_roots
-                .iter()
-                .chain(element_roots)
-                .cloned()
-                .collect::<Vec<_>>();
-            match self
-                .compiled
-                .nonlocal_dependencies
-                .relational_roots(&changed, &self.has_results)
-                .filter(|_| !self.compiled.cross_tree_or_scoped)
-            {
-                Some(relational) => {
-                    changed_has_results = relational.results;
-                    let mut roots = relational.roots;
-                    roots.extend_from_slice(requested_roots);
-                    normalized_roots(document, &roots, element_roots.is_empty())
-                }
-                None => vec![document.clone()],
-            }
-        } else {
-            normalized_roots(document, requested_roots, element_roots.is_empty())
-        };
+        let (roots, changed_has_results) =
+            self.restyle_roots(document, requested_roots, element_roots, impact);
         let mut stats = StyleRefreshStats {
             opacity_only: true,
             text_color_only: true,
@@ -94,29 +57,7 @@ impl StyleSet {
         };
         self.refresh_roots(&roots, element_roots, &mut stats);
 
-        // A node may be removed and reinserted before the rendering checkpoint. Its identifier
-        // remains in the removal log, but its newly recomputed style must remain available. Sweep
-        // connectivity once for the entire root set rather than once per component. Without
-        // removals no node left the document, and without fullscreen elements there are no
-        // fullscreen roots to find, so the sweep is skipped.
-        let mut fullscreen = Vec::new();
-        let connected_nodes = if !removed_nodes.is_empty() || Node::any_fullscreen_elements() {
-            Node::shadow_including_descendants(document)
-                .map(|node| {
-                    if node.is_fullscreen() {
-                        fullscreen.push(node.clone());
-                    }
-                    node_id(&node)
-                })
-                .collect::<HashSet<_>>()
-        } else {
-            HashSet::new()
-        };
-        let disconnected = removed_nodes
-            .iter()
-            .filter(|node| !connected_nodes.contains(node))
-            .copied()
-            .collect::<HashSet<_>>();
+        let (disconnected, fullscreen) = disconnected_nodes(document, removed_nodes);
         stats.removed_styles += disconnected
             .iter()
             .filter(|node| self.styles.remove(node).is_some())
@@ -133,14 +74,53 @@ impl StyleSet {
         let removed_pseudos = self.remove_generated_pseudos(&disconnected);
         stats.non_deferable_paint_changes |= removed_pseudos;
         self.refresh_deferred_fullscreen_roots(&fullscreen, &mut stats);
-        stats.non_deferable_paint_changes |= stats.removed_styles != 0;
-        stats.opacity_only &=
-            !stats.layout_changed && stats.removed_styles == 0 && !removed_pseudos;
-        stats.text_color_only &=
-            !stats.layout_changed && stats.removed_styles == 0 && !removed_pseudos;
-        stats.transform_only &= stats.removed_styles == 0 && !removed_pseudos;
+        let removed = stats.removed_styles != 0;
+        stats.non_deferable_paint_changes |= removed;
+        stats.opacity_only &= !stats.layout_changed && !removed && !removed_pseudos;
+        stats.text_color_only &= !stats.layout_changed && !removed && !removed_pseudos;
+        stats.transform_only &= !removed && !removed_pseudos;
         stats.total_styles = self.styles.len();
         stats
+    }
+
+    /// The subtrees to restyle, and the `:has()` results found while choosing them.
+    fn restyle_roots(
+        &self,
+        document: &NodeRef,
+        requested_roots: &[NodeRef],
+        element_roots: &[NodeRef],
+        impact: InvalidationImpact,
+    ) -> (Vec<NodeRef>, Vec<(NodeId, Vec<bool>)>) {
+        let compiled = &self.compiled;
+        // The new text/graphics proof is limited to ordinary document rules.
+        // Part, slot, host and scope conditions have separate selector graphs;
+        // do not infer their dependencies from the ordinary selector alone.
+        if compiled.cross_tree_or_scoped
+            && impact.is_local_content_only()
+            && !impact.is_style_only()
+        {
+            return (vec![document.clone()], Default::default());
+        }
+        let normalized =
+            |roots: &[NodeRef]| normalized_roots(document, roots, element_roots.is_empty());
+        let dependencies = &compiled.nonlocal_dependencies;
+        if !dependencies.needs_document_refresh(impact) {
+            return (normalized(requested_roots), Default::default());
+        }
+        // A local equality check cannot conceal a changed ancestor or
+        // sibling :has() result. Widen only when this mutation can affect
+        // the compiled relative-selector dependencies, and then only to
+        // the anchors whose results can change when that is provable.
+        let changed = [requested_roots, element_roots].concat();
+        let relational = dependencies
+            .relational_roots(&changed, &self.has_results)
+            .filter(|_| !compiled.cross_tree_or_scoped);
+        let Some(relational) = relational else {
+            return (vec![document.clone()], Default::default());
+        };
+        let mut roots = relational.roots;
+        roots.extend_from_slice(requested_roots);
+        (normalized(&roots), relational.results)
     }
 
     pub(super) fn compute_subtree(&mut self, node: &NodeRef, parent: Option<&Arc<ComputedStyle>>) {
@@ -208,75 +188,25 @@ impl StyleSet {
         let mut unchanged = unchanged::UnchangedStyles::default();
         let mut pending = vec![(node.clone(), cache.new_group(), false)];
         while let Some((node, parent_group, inherits_only)) = pending.pop() {
+            let id = node_id(&node);
             let style_started = std::time::Instant::now();
-            let (style, group, source) = if node_id(&node) == root {
+            let (style, group, source) = if id == root {
                 self.compute_style_shared(&mut cache, &node, parent, parent_group)
             } else {
-                let parent = Node::composed_parent(&node)
-                    .expect("connected composed-tree child has a parent");
-                let parent_style = self
-                    .styles
-                    .get(&node_id(&parent))
-                    .expect("parent style is recomputed before its children");
-                if node.element().is_none() {
-                    (
-                        self.shared_text_style(&node, parent_style),
-                        parent_group,
-                        None,
-                    )
-                } else if let Some(style) = inherits_only
-                    .then(|| self.inheriting_style(&node, parent_style))
-                    .flatten()
-                {
-                    (style, cache.new_group(), None)
-                } else {
-                    self.compute_style_shared(&mut cache, &node, Some(parent_style), parent_group)
-                }
+                self.recompute_below_parent(&mut cache, &node, parent_group, inherits_only)
             };
             stats.element_style_time += style_started.elapsed();
             stats.invalidated_nodes += 1;
             stats.recomputed_styles += 1;
-            let mut changed = true;
-            match self.styles.get(&node_id(&node)) {
-                Some(previous) if !unchanged.equal(previous, &style) => {
-                    stats.first_changed_node.get_or_insert(node.id());
-                    stats.changed_styles += 1;
-                    // Each comparison walks much of a ~3 KB style. A restyle after a stylesheet
-                    // arrives changes most styles, so skip the ones whose flag is already settled.
-                    if !stats.layout_changed {
-                        stats.layout_changed = !previous.layout_equivalent(&style);
-                    }
-                    if !stats.non_deferable_paint_changes {
-                        stats.non_deferable_paint_changes =
-                            !previous.deferred_paint_equivalent(&style);
-                    }
-                    if stats.opacity_only {
-                        stats.opacity_only = previous.retained_opacity_equivalent(&style);
-                    }
-                    if stats.transform_only && !previous.differs_only_in_variables(&style) {
-                        stats.transform_only = previous.retained_transform_equivalent(&style);
-                        stats.changed_transforms += 1;
-                    }
-                    if stats.text_color_only {
-                        stats.text_color_only = previous.text_color_equivalent(&style)
-                            && !paints_color_outside_text(&node);
-                    }
-                }
-                None => {
-                    stats.first_changed_node.get_or_insert(node.id());
-                    stats.changed_styles += 1;
-                    stats.layout_changed = true;
-                    stats.non_deferable_paint_changes = true;
-                    stats.opacity_only = false;
-                    stats.text_color_only = false;
-                    stats.transform_only = false;
-                }
-                _ => changed = false,
+            let previous = self.styles.get(&id);
+            let changed = !previous.is_some_and(|previous| unchanged.equal(previous, &style));
+            if changed {
+                stats.include_changed_style(&node, previous.map(Arc::as_ref), &style);
             }
-            self.remember_has_results(&node, node_id(&node) == root);
+            self.remember_has_results(&node, id == root);
             let displayed = style.display != Display::None;
-            self.styles.insert(node_id(&node), style);
-            self.style_log.record(node_id(&node));
+            self.styles.insert(id, style);
+            self.style_log.record(id);
             // Attribute-backed generated content and pseudo-only declarations can change box
             // geometry without changing the originating element's computed style.
             let pseudo_started = std::time::Instant::now();
@@ -285,34 +215,55 @@ impl StyleSet {
             if changed || pseudo_changes.layout_changed || pseudo_changes.paint_changed {
                 self.layout_generations.mark(&node);
             }
-            stats.layout_changed |= pseudo_changes.layout_changed;
-            stats.non_deferable_paint_changes |= pseudo_changes.paint_changed;
-            stats.opacity_only &= !pseudo_changes.paint_changed;
-            stats.text_color_only &= !pseudo_changes.paint_changed;
-            stats.transform_only &= !pseudo_changes.paint_changed;
-            if pseudo_changes.paint_changed {
-                stats.first_changed_node.get_or_insert(node.id());
-            }
+            stats.include_pseudo_changes(&node, &pseudo_changes);
             stats.pseudo_style_time += pseudo_started.elapsed();
-            if !self.defer_nonrendered_descendants || displayed {
-                let roots = match descend(&node, changed) {
-                    Descend::Stop => continue,
-                    Descend::Whole => None,
-                    Descend::Inheriting { roots } => Some(roots),
-                };
-                let children = Node::composed_children(&node).into_iter().rev();
-                pending.extend(children.map(|child| {
-                    let inherits_only =
-                        roots.is_some_and(|roots| !roots.contains(&node_id(&child)));
-                    (child, group, inherits_only)
-                }));
-            } else {
+            if self.defer_nonrendered_descendants && !displayed {
                 stats.removed_styles += self.forget_deferred_styles(&node, false);
+                continue;
             }
+            let roots = match descend(&node, changed) {
+                Descend::Stop => continue,
+                Descend::Whole => None,
+                Descend::Inheriting { roots } => Some(roots),
+            };
+            let children = Node::composed_children(&node).into_iter().rev();
+            pending.extend(children.map(|child| {
+                let inherits_only = roots.is_some_and(|roots| !roots.contains(&node_id(&child)));
+                (child, group, inherits_only)
+            }));
         }
         self.remembered.borrow_mut().finish_traversal();
         #[cfg(test)]
         sharing::LAST_STATS.with(|stats| stats.set(cache.stats));
+    }
+
+    /// The style of a node whose parent this traversal already restyled, its share group and
+    /// the element it shares the style with.
+    fn recompute_below_parent(
+        &self,
+        cache: &mut sharing::SharingCache,
+        node: &NodeRef,
+        parent_group: sharing::ShareGroup,
+        inherits_only: bool,
+    ) -> (Arc<ComputedStyle>, sharing::ShareGroup, Option<NodeRef>) {
+        let parent =
+            Node::composed_parent(node).expect("connected composed-tree child has a parent");
+        let parent_style = self
+            .styles
+            .get(&node_id(&parent))
+            .expect("parent style is recomputed before its children");
+        if node.element().is_none() {
+            return (
+                self.shared_text_style(node, parent_style),
+                parent_group,
+                None,
+            );
+        }
+        let inherited = inherits_only.then(|| self.inheriting_style(node, parent_style));
+        match inherited.flatten() {
+            Some(style) => (style, cache.new_group(), None),
+            None => self.compute_style_shared(cache, node, Some(parent_style), parent_group),
+        }
     }
 }
 
@@ -417,4 +368,29 @@ fn paints_color_outside_text(node: &NodeRef) -> bool {
                     | "math"
             )
         )
+}
+
+/// The removed nodes that did not return to the document, and the document's fullscreen
+/// elements when some node was removed.
+///
+/// A node may be removed and reinserted before the rendering checkpoint. Its identifier
+/// remains in the removal log, but its newly recomputed style must remain available. Sweep
+/// connectivity once for the entire root set rather than once per component. Without
+/// removals no node left the document, and without fullscreen elements there are no
+/// fullscreen roots to find, so the sweep is skipped.
+fn disconnected_nodes(
+    document: &NodeRef,
+    removed_nodes: &[NodeId],
+) -> (HashSet<NodeId>, Vec<NodeRef>) {
+    let mut fullscreen = Vec::new();
+    let mut disconnected = removed_nodes.iter().copied().collect::<HashSet<_>>();
+    if !removed_nodes.is_empty() || Node::any_fullscreen_elements() {
+        for node in Node::shadow_including_descendants(document) {
+            disconnected.remove(&node_id(&node));
+            if node.is_fullscreen() {
+                fullscreen.push(node);
+            }
+        }
+    }
+    (disconnected, fullscreen)
 }

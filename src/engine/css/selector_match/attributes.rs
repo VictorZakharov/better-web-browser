@@ -24,35 +24,24 @@ pub(super) fn attribute_matches(selector: &AttributeSelector, node: &NodeRef) ->
         // empty operand as matching nothing; `=` still matches an empty value.
         return false;
     }
-    let compare = |left: &str, right: &str| {
-        if case_insensitive {
-            left.eq_ignore_ascii_case(right)
-        } else {
-            left == right
-        }
-    };
-    let normalized_actual;
-    let normalized_expected;
-    let (actual, expected) = if case_insensitive {
-        normalized_actual = actual.to_ascii_lowercase();
-        normalized_expected = expected.to_ascii_lowercase();
-        (normalized_actual.as_str(), normalized_expected.as_str())
+    if case_insensitive {
+        let (actual, expected) = (actual.to_ascii_lowercase(), expected.to_ascii_lowercase());
+        value_matches(&selector.operator, &actual, &expected)
     } else {
-        (&*actual, expected)
-    };
+        value_matches(&selector.operator, &actual, expected)
+    }
+}
 
-    match selector.operator {
+fn value_matches(operator: &AttributeOperator, actual: &str, expected: &str) -> bool {
+    match operator {
         AttributeOperator::Exists => true,
-        AttributeOperator::Equals => compare(actual, expected),
+        AttributeOperator::Equals => actual == expected,
         AttributeOperator::Includes => actual
             .split_ascii_whitespace()
-            .any(|value| compare(value, expected)),
-        AttributeOperator::DashMatch => {
-            compare(actual, expected)
-                || actual
-                    .strip_prefix(expected)
-                    .is_some_and(|suffix| suffix.starts_with('-'))
-        }
+            .any(|value| value == expected),
+        AttributeOperator::DashMatch => actual
+            .strip_prefix(expected)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-')),
         AttributeOperator::Prefix => actual.starts_with(expected),
         AttributeOperator::Suffix => actual.ends_with(expected),
         AttributeOperator::Substring => actual.contains(expected),

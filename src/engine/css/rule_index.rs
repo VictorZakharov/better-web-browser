@@ -125,6 +125,14 @@ impl CandidateIndex {
         candidates
     }
 
+    /// Matches the existing DOM attribute lookup's ASCII-insensitive local-name contract.
+    fn rules_for_attribute(&self, name: &str) -> Option<&Vec<usize>> {
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return self.by_attribute.get(&name.to_ascii_lowercase());
+        }
+        self.by_attribute.get(name)
+    }
+
     /// Calls `visit` with each bucket that can hold rules for `node`, until it returns true.
     /// Buckets may repeat a rule; callers that need a set sort and deduplicate.
     fn visit(&self, node: &NodeRef, mut visit: impl FnMut(&[usize]) -> bool) -> bool {
@@ -140,23 +148,13 @@ impl CandidateIndex {
             return true;
         }
         let attributes = element.attrs.borrow();
-        if !self.by_attribute.is_empty() {
-            for attribute in attributes.iter() {
-                // Match the existing DOM attribute lookup's ASCII-insensitive local-name contract.
-                let name = attribute.name.local.as_ref();
-                let normalized;
-                let name = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                    normalized = name.to_ascii_lowercase();
-                    normalized.as_str()
-                } else {
-                    name
-                };
-                if let Some(rules) = self.by_attribute.get(name)
-                    && visit(rules)
-                {
-                    return true;
-                }
-            }
+        if !self.by_attribute.is_empty()
+            && attributes
+                .iter()
+                .filter_map(|attribute| self.rules_for_attribute(&attribute.name.local))
+                .any(|rules| visit(rules))
+        {
+            return true;
         }
         // DOM attribute lookup uses the first matching local name, including namespace aliases.
         if !self.by_id.is_empty()

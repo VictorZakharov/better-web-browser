@@ -14,8 +14,8 @@ mod graph_tests;
 #[cfg(test)]
 #[path = "imports/scope_tests.rs"]
 mod scope_tests;
-pub(crate) use graph::expand;
 pub(crate) use graph::expand_owned;
+pub(crate) use graph::{Expansion, expand};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SheetOverride {
     pub(crate) path: Vec<usize>,

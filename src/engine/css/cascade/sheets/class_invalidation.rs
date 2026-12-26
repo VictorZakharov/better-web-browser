@@ -28,6 +28,7 @@ use super::subject_keys::{KeyIndex, SubjectKey, ascii_lowercase};
 use super::*;
 use crate::engine::css::cascade::InvalidationFallbacks;
 use crate::engine::css::selector_model::{Combinator, CompoundSelector};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 mod features;
@@ -108,73 +109,38 @@ impl ClassInvalidation {
     fn include(&mut self, selector: &Selector) {
         let last = selector.compounds.len().saturating_sub(1);
         let subjects = SubjectKey::all_of(&selector.compounds[last]);
-        let keyless = subjects.iter().any(SubjectKey::matches_any);
         for (position, compound) in selector.compounds.iter().enumerate() {
-            let siblings = SiblingPath::of(&selector.combinators[position..]);
-            let mut tokens = Feature::Class.of(compound);
-            let mut nested_complex = Vec::new();
-            nested_simple_features(compound, Feature::Class, &mut tokens, &mut nested_complex);
-            let mut names = Feature::Attribute.of(compound);
-            let mut nested_complex_names = Vec::new();
-            nested_simple_features(
-                compound,
-                Feature::Attribute,
-                &mut names,
-                &mut nested_complex_names,
-            );
-            let record = |class_use: &mut ClassUse| {
-                if let Some(path) = siblings {
-                    class_use.siblings = true;
-                    let subjects = subjects.iter().cloned();
-                    match path {
-                        SiblingPath::Down => class_use.descendant_subjects.extend(subjects),
-                        SiblingPath::Later { descends } => {
-                            class_use.later_sibling_subjects.extend(subjects);
-                            class_use.later_sibling_descendants |= descends;
-                        }
-                    }
-                } else if position == last {
-                    class_use.subject = true;
-                } else {
-                    let children_only = selector.combinators[position..]
-                        .iter()
-                        .all(|combinator| matches!(combinator, Combinator::Child));
-                    if keyless && children_only {
-                        class_use.keyless_child_depths.push(last - position);
-                    } else if let Some(scope) = keyless
-                        .then(|| nearest_keyed(&selector.compounds[position + 1..last]))
-                        .flatten()
-                    {
-                        class_use.subtree_scopes.extend(scope);
-                    } else {
-                        class_use
-                            .descendant_subjects
-                            .extend(subjects.iter().cloned());
-                    }
-                }
+            let place = UsePosition {
+                selector,
+                position,
+                last,
+                subjects: &subjects,
+                siblings: SiblingPath::of(&selector.combinators[position..]),
             };
+            let (tokens, nested_tokens) = features_of(compound, Feature::Class);
             for token in tokens {
-                record(use_of(&mut self.uses, &ascii_lowercase(&token)));
+                place.record(use_of(&mut self.uses, &ascii_lowercase(&token)));
+            }
+            for token in nested_tokens {
+                let class_use = use_of(&mut self.uses, &ascii_lowercase(&token));
+                class_use.parent_scope.get_or_insert(Fallback::Nested);
             }
             // An element that cannot match the compound's tag, ID and classes cannot change
             // whether it matches, whatever its attribute or `:hover` state.
             let guard = SubjectKey::of(compound);
+            let (names, nested_names) = features_of(compound, Feature::Attribute);
             for name in names {
-                record(guarded_use(&mut self.attribute_uses, &name, &guard));
+                place.record(guarded_use(&mut self.attribute_uses, &name, &guard));
             }
-            for name in nested_complex_names {
+            for name in nested_names {
                 let class_use =
                     guarded_use(&mut self.attribute_uses, &name, &SubjectKey::default());
                 class_use.parent_scope.get_or_insert(Fallback::Nested);
             }
             if simple_class_attribute(compound) {
-                record(&mut self.any_token);
+                place.record(&mut self.any_token);
             }
             self.unbounded |= nested_complex_class_attribute(compound);
-            for token in nested_complex {
-                let class_use = use_of(&mut self.uses, &ascii_lowercase(&token));
-                class_use.parent_scope.get_or_insert(Fallback::Nested);
-            }
         }
     }
 
@@ -188,12 +154,6 @@ impl ClassInvalidation {
         if self.unbounded {
             return Err(Fallback::Unbounded);
         }
-        let mut keys = HashSet::new();
-        let mut depths = HashSet::new();
-        let mut scopes = HashSet::new();
-        let mut later_keys = HashSet::new();
-        let mut later_descendants = false;
-        let mut siblings = false;
         let token_uses = tokens
             .iter()
             .filter_map(|token| self.uses.get(&*ascii_lowercase(token)));
@@ -206,38 +166,72 @@ impl ClassInvalidation {
             .flatten()
             .filter(|(guard, _)| classes_changed || guard.may_match(node))
             .map(|(_, class_use)| class_use);
+        let mut reach = Reach::default();
         for class_use in token_uses.chain(class_attribute).chain(attribute_uses) {
-            if let Some(fallback) = class_use.parent_scope {
-                return Err(fallback);
-            }
-            siblings |= class_use.siblings;
-            later_keys.extend(class_use.later_sibling_subjects.iter());
-            later_descendants |= class_use.later_sibling_descendants;
-            keys.extend(class_use.descendant_subjects.iter());
-            depths.extend(class_use.keyless_child_depths.iter().copied());
-            scopes.extend(class_use.subtree_scopes.iter());
+            reach.include(class_use)?;
         }
+        Ok(reach.roots(node))
+    }
+}
+
+/// Everything the uses of one element's changed tokens and attributes can restyle.
+#[derive(Default)]
+struct Reach<'a> {
+    keys: HashSet<&'a SubjectKey>,
+    depths: HashSet<usize>,
+    scopes: HashSet<&'a SubjectKey>,
+    later_keys: HashSet<&'a SubjectKey>,
+    later_descendants: bool,
+    siblings: bool,
+}
+
+impl<'a> Reach<'a> {
+    fn include(&mut self, class_use: &'a ClassUse) -> Result<(), Fallback> {
+        if let Some(fallback) = class_use.parent_scope {
+            return Err(fallback);
+        }
+        self.siblings |= class_use.siblings;
+        self.later_keys.extend(&class_use.later_sibling_subjects);
+        self.later_descendants |= class_use.later_sibling_descendants;
+        self.keys.extend(&class_use.descendant_subjects);
+        self.depths.extend(&class_use.keyless_child_depths);
+        self.scopes.extend(&class_use.subtree_scopes);
+        Ok(())
+    }
+
+    fn roots(self, node: &NodeRef) -> ClassChangeRoots {
         // `attr(class)` and presentational state still read the element's own attribute.
         let mut roots = ClassChangeRoots {
             elements: vec![node.clone()],
-            siblings,
+            siblings: self.siblings,
             ..ClassChangeRoots::default()
         };
-        if !later_keys.is_empty() {
-            later_sibling_roots(node, later_keys, later_descendants, &mut roots);
+        if !self.later_keys.is_empty() {
+            later_sibling_roots(node, self.later_keys, self.later_descendants, &mut roots);
         }
-        if keys.iter().any(|key| key.matches_any()) {
+        if self.keys.iter().any(|key| key.matches_any()) {
             roots.subtrees.push(node.clone());
             roots.keyless_subtrees += 1;
-            return Ok(roots);
+            return roots;
         }
-        if !scopes.is_empty() {
-            let index = KeyIndex::new(scopes);
+        if !self.scopes.is_empty() {
+            let index = KeyIndex::new(self.scopes);
             let below = Node::descendants(node).skip(1);
             roots
                 .subtrees
                 .extend(below.filter(|descendant| index.may_match(descendant)));
         }
+        roots.add_levels(node, &self.depths);
+        if !self.keys.is_empty() {
+            roots.add_descendants(node, &KeyIndex::new(self.keys));
+        }
+        roots
+    }
+}
+
+impl ClassChangeRoots {
+    /// Adds the elements at `depths` below `node`.
+    fn add_levels(&mut self, node: &NodeRef, depths: &HashSet<usize>) {
         let mut level = vec![node.clone()];
         for depth in 1..=depths.iter().copied().max().unwrap_or(0) {
             level = level
@@ -246,25 +240,81 @@ impl ClassInvalidation {
                 .filter(|child| child.element().is_some())
                 .collect();
             if depths.contains(&depth) {
-                roots.elements.extend(level.iter().cloned());
+                self.elements.extend(level.iter().cloned());
             }
         }
-        if keys.is_empty() {
-            return Ok(roots);
-        }
-        let index = KeyIndex::new(keys);
-        let at_depth = roots
+    }
+
+    /// Adds the elements below `node` that may match `index` and are not roots yet.
+    fn add_descendants(&mut self, node: &NodeRef, index: &KeyIndex) {
+        let present = self
             .elements
             .iter()
             .map(|element| element.id())
             .collect::<HashSet<_>>();
-        roots
-            .elements
+        self.elements
             .extend(Node::descendants(node).skip(1).filter(|descendant| {
-                !at_depth.contains(&descendant.id()) && index.may_match(descendant)
+                !present.contains(&descendant.id()) && index.may_match(descendant)
             }));
-        Ok(roots)
     }
+}
+
+/// Where one compound of a selector uses its tokens and attributes.
+struct UsePosition<'a> {
+    selector: &'a Selector,
+    position: usize,
+    last: usize,
+    subjects: &'a [SubjectKey],
+    siblings: Option<SiblingPath>,
+}
+
+impl UsePosition<'_> {
+    fn record(&self, class_use: &mut ClassUse) {
+        let subjects = self.subjects.iter().cloned();
+        match self.siblings {
+            Some(SiblingPath::Down) => class_use.descendant_subjects.extend(subjects),
+            Some(SiblingPath::Later { descends }) => {
+                class_use.later_sibling_subjects.extend(subjects);
+                class_use.later_sibling_descendants |= descends;
+            }
+            None if self.position == self.last => class_use.subject = true,
+            None => self.record_in_ancestor(class_use),
+        }
+        class_use.siblings |= self.siblings.is_some();
+    }
+
+    fn record_in_ancestor(&self, class_use: &mut ClassUse) {
+        let selector = self.selector;
+        if self.subjects.iter().any(SubjectKey::matches_any) {
+            let children_only = selector.combinators[self.position..]
+                .iter()
+                .all(|combinator| matches!(combinator, Combinator::Child));
+            if children_only {
+                let depth = self.last - self.position;
+                class_use.keyless_child_depths.push(depth);
+                return;
+            }
+            let between = &selector.compounds[self.position + 1..self.last];
+            if let Some(scope) = nearest_keyed(between) {
+                class_use.subtree_scopes.extend(scope);
+                return;
+            }
+        }
+        class_use
+            .descendant_subjects
+            .extend(self.subjects.iter().cloned());
+    }
+}
+
+/// The names `compound` uses for its own element, and those in complex nested selectors.
+fn features_of(
+    compound: &CompoundSelector,
+    feature: Feature,
+) -> (Vec<Cow<'_, str>>, Vec<Cow<'_, str>>) {
+    let mut simple = feature.of(compound);
+    let mut nested_complex = Vec::new();
+    nested_simple_features(compound, feature, &mut simple, &mut nested_complex);
+    (simple, nested_complex)
 }
 
 /// The keys of the last of `compounds` that has any.

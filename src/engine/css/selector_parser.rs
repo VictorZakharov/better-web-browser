@@ -116,59 +116,69 @@ fn parse_selector_with_depth(
     if depth > 8 {
         return None;
     }
-    if input.is_empty() {
-        return None;
-    }
-    let tokens = selector_tokens(input);
-    if tokens.is_empty() {
-        return None;
-    }
-    let mut compounds = Vec::new();
-    let mut combinators = Vec::new();
-    let mut specificity = Specificity::default();
-    let mut expect_compound = true;
-    for token in tokens {
+    let mut chain = CompoundChain::default();
+    for token in selector_tokens(input) {
         match token {
             SelectorToken::Compound(text) => {
-                let (compound, compound_specificity) = parse_compound_selector_with_depth(
+                let (compound, specificity) = parse_compound_selector_with_depth(
                     &text,
                     depth,
                     parent,
                     parent_specificity,
                     inside_has,
                 )?;
-                if !expect_compound {
-                    combinators.push(Combinator::Descendant);
-                }
-                compounds.push(compound);
-                specificity.ids += compound_specificity.ids;
-                specificity.classes += compound_specificity.classes;
-                specificity.tags += compound_specificity.tags;
-                expect_compound = false;
+                chain.push(compound, specificity);
             }
-            SelectorToken::Combinator(combinator) if !expect_compound => {
-                if combinators.len() < compounds.len() {
-                    combinators.push(combinator);
-                } else if let Some(last) = combinators.last_mut() {
-                    *last = combinator;
-                }
-                expect_compound = true;
-            }
-            SelectorToken::Combinator(_) => return None,
+            SelectorToken::Combinator(combinator) => chain.join(combinator)?,
         }
     }
-    if compounds.is_empty() || expect_compound || combinators.len() + 1 != compounds.len() {
-        return None;
+    chain.finish()
+}
+
+#[derive(Default)]
+struct CompoundChain {
+    compounds: Vec<CompoundSelector>,
+    combinators: Vec<Combinator>,
+    specificity: Specificity,
+    /// The last token was a combinator.
+    joined: bool,
+}
+
+impl CompoundChain {
+    fn push(&mut self, compound: CompoundSelector, specificity: Specificity) {
+        if !self.compounds.is_empty() && !self.joined {
+            self.combinators.push(Combinator::Descendant);
+        }
+        self.compounds.push(compound);
+        self.specificity.ids += specificity.ids;
+        self.specificity.classes += specificity.classes;
+        self.specificity.tags += specificity.tags;
+        self.joined = false;
     }
-    Some(Selector {
-        ancestor_keys: super::selector_match::AncestorFilter::required_keys(
-            &compounds,
-            &combinators,
-        ),
-        compounds: std::rc::Rc::new(compounds),
-        combinators: std::rc::Rc::new(combinators),
-        specificity,
-    })
+
+    fn join(&mut self, combinator: Combinator) -> Option<()> {
+        if self.compounds.is_empty() || self.joined {
+            return None;
+        }
+        self.combinators.push(combinator);
+        self.joined = true;
+        Some(())
+    }
+
+    fn finish(self) -> Option<Selector> {
+        if self.compounds.is_empty() || self.joined {
+            return None;
+        }
+        Some(Selector {
+            ancestor_keys: super::selector_match::AncestorFilter::required_keys(
+                &self.compounds,
+                &self.combinators,
+            ),
+            compounds: std::rc::Rc::new(self.compounds),
+            combinators: std::rc::Rc::new(self.combinators),
+            specificity: self.specificity,
+        })
+    }
 }
 
 pub(super) enum SelectorToken {
