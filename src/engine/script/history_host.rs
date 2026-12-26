@@ -97,7 +97,9 @@ pub(super) fn history_host_call(
 }
 
 fn fragment_navigation(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
-    use crate::engine::fragment_navigation::{is_same_document, scroll_to_fragment};
+    use crate::engine::fragment_navigation::{
+        FragmentTarget, is_same_document, scroll_to_fragment, select,
+    };
     let resolved = state.resolved_url(&argument_string(args, 1)?);
     if !is_same_document(&state.document_url, &resolved) {
         return Ok(JsValue::null());
@@ -108,7 +110,11 @@ fn fragment_navigation(args: &[JsValue], state: &mut HostState) -> JsResult<JsVa
             .with_message("fragment navigation limit reached")
             .into());
     }
-    state.flush_layout_if_needed();
+    let target = match select(&state.document, &resolved) {
+        Some(FragmentTarget::Element(node)) => Some(node),
+        _ => None,
+    };
+    state.flush_layout_for(target, false);
     let y = scroll_to_fragment(
         &state.document,
         &resolved,

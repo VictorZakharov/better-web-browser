@@ -23,7 +23,7 @@ pub(super) fn viewport_host_call(
             JsValue::from(f64::from(y))
         }
         "elementScroll" => {
-            state.flush_layout_if_needed();
+            state.flush_layout_for(state.node(argument_id(args, 1)), true);
             let node = state
                 .node(argument_id(args, 1))
                 .filter(|node| state.is_connected(node));

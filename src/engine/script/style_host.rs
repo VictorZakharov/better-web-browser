@@ -38,7 +38,7 @@ pub(super) fn style_host_call(
         )));
     }
     if operation == "resizeObservation" {
-        state.flush_layout_if_needed();
+        state.flush_layout_for(state.node(argument_id(args, 1)), false);
         let node = state.node(argument_id(args, 1));
         let mut depth = 0;
         let mut current = node.clone();

@@ -167,6 +167,8 @@ pub(super) struct HostState {
     pub(super) offset_parent_styles: Option<(u64, StyleSet)>,
     /// Latest renderer layout border boxes, exposed through CSSOM View geometry APIs.
     pub(super) layout_geometry: crate::engine::dom::node::NodeMap<NodeId, RectF>,
+    /// Boxes whose contents `layout_geometry` leaves out; see `flush_layout_for`.
+    pub(super) omitted_contents: Vec<NodeId>,
     pub(super) hit_test_snapshot: crate::engine::layout::HitTestSnapshot,
     pub(super) hit_test_geometry_version: Option<u64>,
     pub(super) layout_fragments: std::sync::Arc<crate::engine::layout::FragmentGeometry>,
@@ -339,6 +341,7 @@ impl HostState {
             inline_transitions,
             offset_parent_styles: None,
             layout_geometry: Default::default(),
+            omitted_contents: Vec::new(),
             hit_test_snapshot: Default::default(),
             hit_test_geometry_version: None,
             layout_fragments: Default::default(),

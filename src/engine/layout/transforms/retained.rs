@@ -42,7 +42,11 @@ impl LayoutOutput {
         let Some(styles) = page.cached_style_for_viewport(viewport[2], viewport[1]) else {
             return false;
         };
-        let Some(tree) = BoxTree::current(styles, &page.layout_box_tree) else {
+        let Some(tree) = BoxTree::current(
+            styles,
+            &page.layout_box_tree,
+            &page.wanted_contents.borrow(),
+        ) else {
             return false;
         };
         let refreshed = self.move_groups(&tree, stats.changed_transforms);

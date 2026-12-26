@@ -181,6 +181,7 @@ mod tests {
             content_height: 100.0,
             background: Color::WHITE,
             forms: HashMap::new(),
+            omitted_contents: Vec::new(),
             node_bounds: Default::default(),
             resize_boxes: Default::default(),
             node_paint_order: Vec::new(),

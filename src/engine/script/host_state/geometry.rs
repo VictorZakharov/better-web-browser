@@ -5,6 +5,9 @@ use super::*;
 pub struct LayoutFlushMetrics {
     pub(crate) hit_test_snapshot: Option<crate::engine::layout::HitTestSnapshot>,
     pub(crate) hit_test_requested: bool,
+    /// A box to lay out with its unseen contents from now on.
+    pub(crate) wanted_contents: Option<NodeId>,
+    pub(crate) omitted_contents: Vec<NodeId>,
     /// The geometry of the previous flush, lent for the call when a part of it can be renewed.
     pub(crate) retained: Option<crate::engine::layout::engine::detached_box::RetainedGeometry>,
     pub(crate) fragments: Option<std::sync::Arc<crate::engine::layout::FragmentGeometry>>,
@@ -34,14 +37,42 @@ pub(crate) type LayoutFlushCallback = Box<
 
 impl HostState {
     pub(in crate::engine::script) fn flush_layout_if_needed(&mut self) {
-        self.flush_layout(false);
+        self.flush_layout(false, None);
+    }
+
+    /// Brings the geometry of `node` up to date, and of what it holds with `contents`. Layout
+    /// leaves out contents nothing shows until a script asks where they are.
+    pub(in crate::engine::script) fn flush_layout_for(
+        &mut self,
+        node: Option<NodeRef>,
+        contents: bool,
+    ) {
+        self.flush_layout(false, None);
+        if self.omitted_contents.is_empty() {
+            return;
+        }
+        let Some(node) = node else {
+            return;
+        };
+        let first = if contents {
+            Some(node)
+        } else {
+            Node::composed_parent(&node)
+        };
+        // The outermost box first: those inside it are built with its contents.
+        let around: Vec<_> = std::iter::successors(first, Node::composed_parent).collect();
+        for node in around.iter().rev() {
+            if self.omitted_contents.contains(&node.id()) {
+                self.flush_layout(false, Some(node.id()));
+            }
+        }
     }
 
     pub(in crate::engine::script) fn flush_hit_test_if_needed(&mut self) {
-        self.flush_layout(true);
+        self.flush_layout(true, None);
     }
 
-    fn flush_layout(&mut self, hit_test_requested: bool) {
+    fn flush_layout(&mut self, hit_test_requested: bool, wanted_contents: Option<NodeId>) {
         self.sync_embedded_viewport();
         let version = self.document.subtree_mutation_version();
         let scroll_changed = !self.sticky_offsets.is_empty()
@@ -50,6 +81,7 @@ impl HostState {
         if self.layout_geometry_initialized
             && self.layout_geometry_version == version
             && !scroll_changed
+            && wanted_contents.is_none()
             && (!hit_test_requested || self.hit_test_geometry_version == Some(version))
         {
             return;
@@ -62,10 +94,14 @@ impl HostState {
         let mut metrics = LayoutFlushMetrics {
             scroll_changed,
             hit_test_requested,
+            wanted_contents,
             profile: self.host_call_profile.is_enabled(),
             ..LayoutFlushMetrics::default()
         };
-        if self.layout_geometry_initialized && !hit_test_requested && self.sticky_offsets.is_empty()
+        if self.layout_geometry_initialized
+            && !hit_test_requested
+            && wanted_contents.is_none()
+            && self.sticky_offsets.is_empty()
         {
             metrics.retained = Some(
                 crate::engine::layout::engine::detached_box::RetainedGeometry {
@@ -85,6 +121,7 @@ impl HostState {
         }
         if let Some(geometry) = geometry {
             self.layout_geometry = geometry;
+            self.omitted_contents = std::mem::take(&mut metrics.omitted_contents);
             self.layout_fragments = metrics.fragments.take().unwrap_or_default();
         }
         if let Some(snapshot) = metrics.hit_test_snapshot.take() {

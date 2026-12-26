@@ -43,6 +43,7 @@ impl<'a> BoxTree<'a> {
         base: &'a StyleSet,
         store: &'a std::cell::RefCell<RetainedBoxes>,
         whole: bool,
+        wanted: &crate::engine::page::WantedContents,
     ) -> Self {
         let mut boxes = std::mem::take(&mut *store.borrow_mut());
         if whole && boxes.root != Some(root.id()) {
@@ -52,6 +53,7 @@ impl<'a> BoxTree<'a> {
             *store.borrow_mut() = boxes;
             return Self::new(root, base);
         }
+        boxes.include(wanted);
         let mut tree = Self::with_boxes(base, boxes, Some(store));
         tree.update(root);
         tree
@@ -61,12 +63,13 @@ impl<'a> BoxTree<'a> {
     pub fn current(
         base: &'a StyleSet,
         store: &'a std::cell::RefCell<RetainedBoxes>,
+        wanted: &crate::engine::page::WantedContents,
     ) -> Option<Self> {
         let root = {
             let boxes = store.borrow();
             boxes.nodes.get(&boxes.root?)?.clone()
         };
-        Some(Self::retained(&root, base, store, false))
+        Some(Self::retained(&root, base, store, false, wanted))
     }
 
     fn with_boxes(
@@ -92,6 +95,11 @@ impl<'a> BoxTree<'a> {
         let force = zoomed || self.boxes.zoomed;
         self.boxes.zoomed = zoomed;
         self.refresh(root, force);
+    }
+
+    /// The boxes whose contents this tree leaves out.
+    pub fn omitted_contents(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.boxes.omitted.iter().copied()
     }
 
     /// Returns the retained boxes to the store they came from.

@@ -18,7 +18,13 @@ fn run(markup: &str) -> (dom::Dom, ScriptOutcome) {
     runtime.set_layout_flush_callback(Box::new(move |invalidation, metrics| {
         let mut page = page.borrow_mut();
         page.refresh_layout_styles_after_invalidation_for_viewport(800.0, 600.0, invalidation);
+        page.wanted_contents
+            .borrow_mut()
+            .boxes
+            .extend(metrics.wanted_contents);
         let layout = layout_geometry_with_style_viewport(&page, 800.0, 600.0, 800.0, &mut Measurer);
+        metrics.omitted_contents = layout.omitted_contents;
+        metrics.resize_boxes = Some(layout.resize_boxes);
         metrics.fragments = Some(layout.fragments);
         metrics.scroll_boxes = Some(layout.scroll_boxes);
         metrics.sticky_offsets = Some(layout.sticky_offsets);
@@ -124,5 +130,50 @@ fn contents_of_boxes_that_show_nothing_have_geometry() {
         check('panel', size('tall'), '70x120');
         check('panel visible', document.getElementById('tall').checkVisibility(), true);
         </script>"#);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}
+
+/// Layout leaves out contents that a contained, empty clip confines until script asks about them.
+#[test]
+fn confined_contents_answer_geometry_reads() {
+    let (_, outcome) = run(r#"<style>
+            body { margin: 0 }
+            .mirror { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                contain: strict; clip-path: inset(50%) }
+            .tall { width: 70px; height: 120px }
+        </style>
+        <main id=main>x</main>
+        <div class=mirror id=mirror><div class=tall id=tall><b id=text>words</b></div></div>
+        <script>
+        const byId = id => document.getElementById(id);
+        const check = (name, value, expected) => {
+            if (value !== expected) throw Error(name + ': ' + value);
+        };
+        check('outside', byId('main').getBoundingClientRect().width, 800);
+        check('own box', byId('mirror').offsetWidth, 1);
+        check('scroll', byId('mirror').scrollHeight, 120);
+        byId('tall').style.height = '90px';
+        check('outside again', byId('main').getBoundingClientRect().width, 800);
+        check('inside', byId('tall').getBoundingClientRect().height, 90);
+        check('fragments', byId('text').getClientRects().length, 1);
+        check('visible', byId('text').checkVisibility(), true);
+        </script>"#);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}
+
+/// The first question about confined contents must not wait for another change of the page.
+#[test]
+fn confined_contents_are_found_after_a_read_outside_them() {
+    let (_, outcome) = run(
+        r#"<style>.mirror { position: absolute; width: 1px; height: 1px;
+            overflow: hidden; contain: strict; clip-path: inset(50%) }
+            #inner { width: 30px; height: 20px }</style>
+        <main id=main>x</main><div class=mirror><div id=inner></div></div>
+        <script>
+        document.getElementById('main').offsetWidth;
+        const width = document.getElementById('inner').offsetWidth;
+        if (width !== 30) throw Error('inner: ' + width);
+        </script>"#,
+    );
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
 }

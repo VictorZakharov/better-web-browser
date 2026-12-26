@@ -31,6 +31,11 @@ pub(crate) struct RetainedBoxes {
     pub(super) parents: crate::engine::dom::node::NodeMap<NodeId, NodeRef>,
     /// The box whose children list holds each node, which alone may remove it.
     owners: crate::engine::dom::node::NodeMap<NodeId, NodeId>,
+    /// Boxes built without the contents they confine, which nothing shows.
+    pub(super) omitted: crate::engine::dom::node::NodeSet<NodeId>,
+    /// The boxes to build with such contents regardless.
+    wanted: crate::engine::dom::node::NodeSet<NodeId>,
+    wants_all: bool,
     /// What each node's children were built from; see the module comment.
     inputs: crate::engine::dom::node::NodeMap<NodeId, (u64, u64)>,
 }
@@ -58,11 +63,25 @@ impl RetainedBoxes {
         self.owners.insert(node.id(), parent.id());
     }
 
+    /// Builds the contents of `wanted` boxes in the next update.
+    pub(super) fn include(&mut self, wanted: &crate::engine::page::WantedContents) {
+        self.wants_all = wanted.all;
+        for &id in &wanted.boxes {
+            if self.wanted.insert(id) && self.omitted.remove(&id) {
+                let confining = self.nodes.get(&id).cloned();
+                for node in std::iter::successors(confining, Node::composed_parent) {
+                    self.inputs.remove(&node.id());
+                }
+            }
+        }
+    }
+
     /// Forgets `node` and the boxes it owns.
     fn remove(&mut self, node: NodeId) {
         let mut pending = vec![node];
         while let Some(node) = pending.pop() {
             self.nodes.remove(&node);
+            self.omitted.remove(&node);
             self.parents.remove(&node);
             self.owners.remove(&node);
             self.inputs.remove(&node);
@@ -118,6 +137,18 @@ impl BoxTree<'_> {
         Some((node.subtree_mutation_version(), styles))
     }
 
+    /// Whether `node` confines contents that show nothing, so a layout without them places and
+    /// paints everything else the same. Their geometry is laid out when script asks for it, as
+    /// for skipped contents: https://drafts.csswg.org/css-contain-2/#content-visibility
+    ///
+    /// A nested document takes its viewport from its frame's box, so frames are never left out.
+    fn confines_unseen(&self, node: &NodeRef) -> bool {
+        node.element().is_some()
+            && crate::engine::page::confines_unseen_contents(self.get(node))
+            && !Node::shadow_including_descendants(node)
+                .any(|inner| inner.represents_content_navigable())
+    }
+
     fn rebuild_children(&mut self, node: &NodeRef) {
         let id = node.id();
         self.rebuilt += 1;
@@ -155,7 +186,18 @@ impl BoxTree<'_> {
                 .insert((owner, wrapper.first), (wrapper.style.display, child));
         }
         self.placed.clear();
-        let children = self.children(node);
+        let omitted =
+            !self.boxes.wants_all && !self.boxes.wanted.contains(&id) && self.confines_unseen(node);
+        if omitted {
+            self.boxes.omitted.insert(id);
+        } else {
+            self.boxes.omitted.remove(&id);
+        }
+        let children = if omitted {
+            Vec::new()
+        } else {
+            self.children(node)
+        };
         let had_children = !children.is_empty();
         let normalized = self.normalize(node, children);
         for child in &normalized {
@@ -166,7 +208,7 @@ impl BoxTree<'_> {
                 self.boxes.parents.remove(&child.id());
             }
         }
-        if had_children || !normalized.is_empty() {
+        if omitted || had_children || !normalized.is_empty() {
             // Empty leaves keep their allocation-free fallback; pruned nonempty lists must retain
             // an explicit empty entry.
             self.boxes.children.insert(id, normalized);

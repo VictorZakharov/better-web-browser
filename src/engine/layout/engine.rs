@@ -181,7 +181,13 @@ fn layout_page_for_output<M: TextMeasurer>(
         root = parent;
     }
     clock.restart();
-    let box_tree = box_tree::BoxTree::retained(&root, styles, &page.layout_box_tree, !partial);
+    let box_tree = box_tree::BoxTree::retained(
+        &root,
+        styles,
+        &page.layout_box_tree,
+        !partial,
+        &page.wanted_contents.borrow(),
+    );
     pass.box_tree_micros = clock.lap();
     page.layout_reuse.borrow_mut().begin_pass(
         measurer
@@ -189,6 +195,7 @@ fn layout_page_for_output<M: TextMeasurer>(
             .map(|measurer_epoch| reuse::ReuseEnvironment {
                 scrollbar: page.scrollbar_thickness(),
                 canvas_replaced: page.canvas_is_replaced(),
+                wanted_contents: page.wanted_contents.borrow().boxes.len(),
                 measurer_epoch,
             }),
         (viewport_width, viewport_height),
@@ -229,6 +236,7 @@ fn layout_page_for_output<M: TextMeasurer>(
             } else {
                 HashMap::new()
             },
+            omitted_contents: box_tree.omitted_contents().collect(),
             node_bounds: Default::default(),
             resize_boxes: Default::default(),
             node_paint_order: Vec::new(),

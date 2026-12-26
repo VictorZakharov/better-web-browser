@@ -91,3 +91,57 @@ fn a_fixed_box_inside_a_closed_one_is_still_painted() {
     ));
     assert_eq!(laid.painted(), "[9]");
 }
+
+/// The style of a box whose contents nothing outside it can depend on.
+const CONFINED: &str = "position:absolute;width:1px;height:1px;overflow:hidden;\
+     contain:strict;clip-path:inset(50%)";
+
+/// Contents left out of a layout are no part of what it places or paints, and come back whole.
+#[test]
+fn confined_contents_are_laid_out_only_when_asked_for() {
+    let markup = format!(
+        "<main>before</main><div style='{CONFINED}'><b style='{PANEL}'>read</b>\
+         <table><tr><td>cell</td></tr></table></div><p>seen</p>"
+    );
+    let laid = Laid::new(&markup);
+    let find = |tag: &str| laid.page.dom.elements_named(tag).next().unwrap().id();
+    let lay_out = || layout_page(&laid.page, 800.0, 600.0, &mut FixedMeasurer);
+    let partial = lay_out();
+    assert_eq!(partial.omitted_contents, [find("div")]);
+    assert!(!partial.node_bounds.contains_key(&find("b")));
+
+    laid.page
+        .wanted_contents
+        .borrow_mut()
+        .boxes
+        .push(find("div"));
+    for _ in 0..2 {
+        let whole = lay_out();
+        assert!(whole.omitted_contents.is_empty());
+        let panel = whole.node_bounds[&find("b")];
+        assert_eq!((panel.width, panel.height), (50.0, 30.0));
+        assert!(whole.node_bounds.contains_key(&find("td")));
+        for tag in ["main", "div", "p"] {
+            assert_eq!(
+                partial.node_bounds[&find(tag)],
+                whole.node_bounds[&find(tag)]
+            );
+        }
+        assert_eq!(partial.content_height, whole.content_height);
+        assert_eq!(format!("{:?}", partial.items), format!("{:?}", whole.items));
+    }
+}
+
+/// A frame's box is its document's viewport, and only a box that confines everything qualifies.
+#[test]
+fn contents_that_reach_outside_are_always_laid_out() {
+    let laid = Laid::new(&format!(
+        "<div style='{CONFINED}'><iframe></iframe></div>\
+         <div style='{CONFINED};contain:none'><b>a</b></div>\
+         <div style='{CONFINED};clip-path:none'><i>b</i></div>"
+    ));
+    assert!(laid.output.omitted_contents.is_empty());
+    laid.bounds("iframe");
+    laid.bounds("b");
+    laid.bounds("i");
+}

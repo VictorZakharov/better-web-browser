@@ -129,7 +129,13 @@ fn retained_anonymous_boxes_keep_their_identity_while_the_tree_is_unchanged() {
     let styles = page.style(800.0);
     let store = std::cell::RefCell::new(RetainedBoxes::default());
     let build = |store: &std::cell::RefCell<RetainedBoxes>| {
-        let tree = BoxTree::retained(&page.dom.document, &styles, store, true);
+        let tree = BoxTree::retained(
+            &page.dom.document,
+            &styles,
+            store,
+            true,
+            &Default::default(),
+        );
         let table = tree.children(&main)[0].clone();
         assert!(tree.is_anonymous(table.id()) && !tree.is_transient_anonymous(table.id()));
         let row = tree.children(&table)[0].clone();

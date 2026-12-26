@@ -32,6 +32,8 @@ use std::rc::{Rc, Weak};
 pub(super) struct ReuseEnvironment {
     pub(super) scrollbar: f32,
     pub(super) canvas_replaced: bool,
+    /// Retained results cover the contents of these boxes only if they were wanted then.
+    pub(super) wanted_contents: usize,
     pub(super) measurer_epoch: u64,
 }
 
