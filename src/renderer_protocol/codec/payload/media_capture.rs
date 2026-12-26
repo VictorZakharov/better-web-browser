@@ -1,7 +1,6 @@
-use crate::fetch::RequestClient;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, MAX_CAPTURE_FRAME_BYTES, MediaCaptureAction, MediaCaptureError, MediaCaptureEvent,
+    MAX_CAPTURE_FRAME_BYTES, MediaCaptureAction, MediaCaptureError, MediaCaptureEvent,
     MediaCaptureFrame, MediaCaptureFrameKind, MediaCaptureRequest, MediaCaptureUpdate,
     ProtocolError,
 };
@@ -28,15 +27,8 @@ pub(super) fn encode_request(request: &MediaCaptureRequest) -> Result<Vec<u8>, P
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<MediaCaptureRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let client = RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<MediaCaptureAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => MediaCaptureAction::Start {
             camera: reader.bool()?,
             microphone: reader.bool()?,
@@ -46,7 +38,15 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<MediaCaptureRequest, Protoc
             track_id: reader.u8()?,
         },
         _ => return Err(ProtocolError::InvalidPayload("capture action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<MediaCaptureRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let client = reader.client()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = MediaCaptureRequest {
         document,
@@ -84,11 +84,8 @@ pub(super) fn encode_update(update: &MediaCaptureUpdate) -> Result<Vec<u8>, Prot
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaCaptureUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let event = match reader.u8()? {
+fn decode_event(reader: &mut WireReader<'_>) -> Result<MediaCaptureEvent, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => MediaCaptureEvent::Started {
             camera: reader.bool()?,
             microphone: reader.bool()?,
@@ -102,7 +99,14 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaCaptureUpdate, Protocol
         5 => MediaCaptureEvent::Error(MediaCaptureError::NotReadable),
         6 => MediaCaptureEvent::Error(MediaCaptureError::Abort),
         _ => return Err(ProtocolError::InvalidPayload("capture update event")),
-    };
+    })
+}
+
+pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaCaptureUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let event = decode_event(&mut reader)?;
     reader.finish()?;
     let update = MediaCaptureUpdate {
         document,
@@ -132,21 +136,20 @@ pub(super) fn encode_frame(frame: &MediaCaptureFrame) -> Result<Vec<u8>, Protoco
     Ok(writer.finish())
 }
 
-pub(super) fn decode_frame(bytes: &[u8]) -> Result<MediaCaptureFrame, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let track_id = reader.u64()?;
-    let sequence = reader.u64()?;
-    let timestamp_100ns = reader.u64()?;
-    let kind = match reader.u8()? {
+fn decode_frame_kind(reader: &mut WireReader<'_>) -> Result<MediaCaptureFrameKind, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => MediaCaptureFrameKind::VideoNv12,
         2 => MediaCaptureFrameKind::AudioPcm16,
         _ => return Err(ProtocolError::InvalidPayload("capture frame kind")),
-    };
-    let width_or_rate = reader.u32()?;
-    let height_or_frames = reader.u32()?;
-    let stride_or_channels = reader.u32()?;
+    })
+}
+
+pub(super) fn decode_frame(bytes: &[u8]) -> Result<MediaCaptureFrame, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let [request_id, track_id, sequence, timestamp_100ns] = reader.array(WireReader::u64)?;
+    let kind = decode_frame_kind(&mut reader)?;
+    let [width_or_rate, height_or_frames, stride_or_channels] = reader.array(WireReader::u32)?;
     let bytes = reader.bytes(MAX_CAPTURE_FRAME_BYTES)?;
     reader.finish()?;
     let frame = MediaCaptureFrame {
@@ -168,6 +171,8 @@ pub(super) fn decode_frame(bytes: &[u8]) -> Result<MediaCaptureFrame, ProtocolEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::RequestClient;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn capture_messages_round_trip_and_reject_bad_shapes() {

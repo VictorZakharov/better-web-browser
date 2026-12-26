@@ -1,6 +1,6 @@
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, ProtocolError, WakeLockAction, WakeLockDisposition, WakeLockRequest, WakeLockUpdate,
+    ProtocolError, WakeLockAction, WakeLockDisposition, WakeLockRequest, WakeLockUpdate,
 };
 
 pub(super) fn encode_request(request: &WakeLockRequest) -> Result<Vec<u8>, ProtocolError> {
@@ -20,12 +20,9 @@ pub(super) fn encode_request(request: &WakeLockRequest) -> Result<Vec<u8>, Proto
 pub(super) fn decode_request(bytes: &[u8]) -> Result<WakeLockRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = WakeLockRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         action: match reader.u8()? {
             1 => WakeLockAction::Acquire,
             2 => WakeLockAction::Release,
@@ -52,7 +49,7 @@ pub(super) fn encode_update(update: &WakeLockUpdate) -> Result<Vec<u8>, Protocol
 pub(super) fn decode_update(bytes: &[u8]) -> Result<WakeLockUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let update = WakeLockUpdate {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
         disposition: match reader.u8()? {
             1 => WakeLockDisposition::Granted,
@@ -68,6 +65,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<WakeLockUpdate, ProtocolErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn wake_lock_wire_validates_identity_and_direction() {

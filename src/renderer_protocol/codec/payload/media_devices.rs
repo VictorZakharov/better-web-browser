@@ -1,8 +1,6 @@
-use crate::fetch::RequestClient;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, MediaDeviceError, MediaDeviceRequest, MediaDeviceResult, MediaDeviceUpdate,
-    ProtocolError,
+    MediaDeviceError, MediaDeviceRequest, MediaDeviceResult, MediaDeviceUpdate, ProtocolError,
 };
 
 pub(super) fn encode_request(request: &MediaDeviceRequest) -> Result<Vec<u8>, ProtocolError> {
@@ -18,12 +16,9 @@ pub(super) fn encode_request(request: &MediaDeviceRequest) -> Result<Vec<u8>, Pr
 pub(super) fn decode_request(bytes: &[u8]) -> Result<MediaDeviceRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = MediaDeviceRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
     };
     reader.finish()?;
     request.validate()?;
@@ -47,11 +42,8 @@ pub(super) fn encode_update(update: &MediaDeviceUpdate) -> Result<Vec<u8>, Proto
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaDeviceUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let result = match reader.u8()? {
+fn decode_result(reader: &mut WireReader<'_>) -> Result<MediaDeviceResult, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => MediaDeviceResult::Presence {
             microphone: reader.bool()?,
             camera: reader.bool()?,
@@ -59,7 +51,14 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaDeviceUpdate, ProtocolE
         2 => MediaDeviceResult::Error(MediaDeviceError::NotAllowed),
         3 => MediaDeviceResult::Error(MediaDeviceError::NotReadable),
         _ => return Err(ProtocolError::InvalidPayload("media-device update")),
-    };
+    })
+}
+
+pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaDeviceUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let result = decode_result(&mut reader)?;
     reader.finish()?;
     let update = MediaDeviceUpdate {
         document,
@@ -73,6 +72,8 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<MediaDeviceUpdate, ProtocolE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::RequestClient;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn only_presence_bits_cross_the_wire() {

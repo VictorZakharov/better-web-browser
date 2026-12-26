@@ -3,7 +3,7 @@
 use crate::renderer_protocol::clipboard::MAX_CLIPBOARD_TEXT_BYTES;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    ClipboardAction, ClipboardError, ClipboardRequest, ClipboardUpdate, ClipboardValue, DocumentId,
+    ClipboardAction, ClipboardError, ClipboardRequest, ClipboardUpdate, ClipboardValue,
     ProtocolError,
 };
 
@@ -24,19 +24,20 @@ pub(super) fn encode_request(request: &ClipboardRequest) -> Result<Vec<u8>, Prot
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<ClipboardRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let client = crate::fetch::RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<ClipboardAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => ClipboardAction::ReadText,
         2 => ClipboardAction::WriteText(reader.string(MAX_CLIPBOARD_TEXT_BYTES)?),
         _ => return Err(ProtocolError::InvalidPayload("clipboard action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<ClipboardRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let client = reader.client()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = ClipboardRequest {
         document,
@@ -66,11 +67,10 @@ pub(super) fn encode_update(update: &ClipboardUpdate) -> Result<Vec<u8>, Protoco
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<ClipboardUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let result = match reader.u8()? {
+fn decode_result(
+    reader: &mut WireReader<'_>,
+) -> Result<Result<ClipboardValue, ClipboardError>, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => Ok(ClipboardValue::Text(
             reader.string(MAX_CLIPBOARD_TEXT_BYTES)?,
         )),
@@ -79,7 +79,14 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<ClipboardUpdate, ProtocolErr
         4 => Err(ClipboardError::NotFound),
         5 => Err(ClipboardError::NotReadable),
         _ => return Err(ProtocolError::InvalidPayload("clipboard result")),
-    };
+    })
+}
+
+pub(super) fn decode_update(bytes: &[u8]) -> Result<ClipboardUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let result = decode_result(&mut reader)?;
     reader.finish()?;
     let update = ClipboardUpdate {
         document,
@@ -93,6 +100,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<ClipboardUpdate, ProtocolErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
     use crate::renderer_protocol::{
         BrowserMessage, FrameReader, FrameWriter, RendererMessage, RendererSessionId,
     };

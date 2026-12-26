@@ -2,7 +2,7 @@
 
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DeviceRequest, DeviceUpdate, DocumentId, MAX_DEVICE_PAYLOAD_BYTES, ProtocolError,
+    DeviceRequest, DeviceUpdate, MAX_DEVICE_PAYLOAD_BYTES, ProtocolError,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -20,12 +20,9 @@ pub(super) fn encode_request(request: &DeviceRequest) -> Result<Vec<u8>, Protoco
 pub(super) fn decode_request(bytes: &[u8]) -> Result<DeviceRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = DeviceRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         action: read_json(&mut reader)?,
     };
     reader.finish()?;
@@ -45,7 +42,7 @@ pub(super) fn encode_update(update: &DeviceUpdate) -> Result<Vec<u8>, ProtocolEr
 pub(super) fn decode_update(bytes: &[u8]) -> Result<DeviceUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let update = DeviceUpdate {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
         reply: read_json(&mut reader)?,
     };
@@ -71,6 +68,7 @@ fn read_json<T: DeserializeOwned>(reader: &mut WireReader) -> Result<T, Protocol
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
     use crate::renderer_protocol::{
         Base64Bytes, BluetoothAction, BluetoothFilter, BrowserMessage, DeviceAction,
         DeviceErrorName, DeviceEvent, DeviceReply, DeviceValue, FrameReader, FrameWriter,

@@ -1,6 +1,7 @@
 //! Small explicit primitive codec shared by typed renderer payloads.
 
-use super::ProtocolError;
+use super::{DocumentId, ProtocolError};
+use crate::fetch::RequestClient;
 
 pub(super) struct WireWriter {
     bytes: Vec<u8>,
@@ -86,6 +87,14 @@ impl WireWriter {
         self.u32(length);
         self.put(value);
         Ok(())
+    }
+
+    /// A presence flag and then the value, if there is one.
+    pub(super) fn optional<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        self.bool(value.is_some());
+        if let Some(value) = value {
+            write(self, value);
+        }
     }
 
     pub(super) fn storage_string(
@@ -184,6 +193,69 @@ impl<'a> WireReader<'a> {
         Ok(self.take(length)?.to_vec())
     }
 
+    /// Several values of one kind, in wire order.
+    pub(super) fn array<T: Default, const N: usize>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<T, ProtocolError>,
+    ) -> Result<[T; N], ProtocolError> {
+        let mut values = std::array::from_fn(|_| T::default());
+        for value in &mut values {
+            *value = read(self)?;
+        }
+        Ok(values)
+    }
+
+    /// A value behind a presence flag.
+    pub(super) fn optional<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, ProtocolError>,
+    ) -> Result<Option<T>, ProtocolError> {
+        self.bool()?.then(|| read(self)).transpose()
+    }
+
+    /// An element count, checked before anything is allocated for it.
+    pub(super) fn count(
+        &mut self,
+        maximum: usize,
+        field: &'static str,
+    ) -> Result<usize, ProtocolError> {
+        let value = self.u32()? as usize;
+        (value <= maximum)
+            .then_some(value)
+            .ok_or(ProtocolError::InvalidPayload(field))
+    }
+
+    /// `count` elements; the caller has bounded `count`.
+    pub(super) fn list<T>(
+        &mut self,
+        count: usize,
+        read: impl Fn(&mut Self) -> Result<T, ProtocolError>,
+    ) -> Result<Vec<T>, ProtocolError> {
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(read(self)?);
+        }
+        Ok(values)
+    }
+
+    pub(super) fn nonzero(&mut self, field: &'static str) -> Result<u64, ProtocolError> {
+        let value = self.u64()?;
+        (value != 0)
+            .then_some(value)
+            .ok_or(ProtocolError::InvalidPayload(field))
+    }
+
+    pub(super) fn document(&mut self) -> Result<DocumentId, ProtocolError> {
+        DocumentId::new(self.u64()?)
+    }
+
+    pub(super) fn client(&mut self) -> Result<RequestClient, ProtocolError> {
+        Ok(RequestClient {
+            id: self.u64()?,
+            opaque: self.bool()?,
+        })
+    }
+
     pub(super) fn storage_string(
         &mut self,
         maximum: usize,
@@ -201,4 +273,18 @@ impl<'a> WireReader<'a> {
             .collect();
         Ok(crate::storage::StorageString::from_units(units))
     }
+}
+
+/// Adds one decoded or encoded element to a payload-wide total.
+pub(super) fn charge(
+    total: &mut usize,
+    amount: usize,
+    maximum: usize,
+    field: &'static str,
+) -> Result<(), ProtocolError> {
+    *total = total
+        .checked_add(amount)
+        .filter(|total| *total <= maximum)
+        .ok_or(ProtocolError::InvalidPayload(field))?;
+    Ok(())
 }

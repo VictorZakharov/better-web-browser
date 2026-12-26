@@ -1,6 +1,6 @@
 //! Lossless nullable DOMStrings in one strictly bounded change record.
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
-use crate::renderer_protocol::{DocumentId, ProtocolError, StorageSync};
+use crate::renderer_protocol::{ProtocolError, StorageSync};
 use crate::storage::{StorageChange, StorageString, StorageUpdate};
 
 pub(super) fn encode(sync: &StorageSync) -> Result<Vec<u8>, ProtocolError> {
@@ -25,21 +25,12 @@ pub(super) fn encode(sync: &StorageSync) -> Result<Vec<u8>, ProtocolError> {
 
 pub(super) fn decode(payload: &[u8]) -> Result<StorageSync, ProtocolError> {
     let mut reader = WireReader::new(payload);
-    let document = DocumentId::new(reader.u64()?)?;
-    let area = super::state::decode_area(reader.u8()?)?;
+    let document = reader.document()?;
+    let area = reader.u8().and_then(super::state::decode_area)?;
     let version = reader.u64()?;
     let acknowledgement = reader.u64()?;
     let source_url = reader.string(crate::limits::MAX_URL_BYTES)?;
-    let change = if reader.bool()? {
-        Some(StorageChange {
-            version,
-            key: nullable(&mut reader)?,
-            old_value: nullable(&mut reader)?,
-            new_value: nullable(&mut reader)?,
-        })
-    } else {
-        None
-    };
+    let change = reader.optional(|reader| decode_change(reader, version))?;
     reader.finish()?;
     let sync = StorageSync {
         document,
@@ -53,6 +44,18 @@ pub(super) fn decode(payload: &[u8]) -> Result<StorageSync, ProtocolError> {
     };
     sync.validate()?;
     Ok(sync)
+}
+
+fn decode_change(
+    reader: &mut WireReader<'_>,
+    version: u64,
+) -> Result<StorageChange, ProtocolError> {
+    Ok(StorageChange {
+        version,
+        key: nullable(reader)?,
+        old_value: nullable(reader)?,
+        new_value: nullable(reader)?,
+    })
 }
 
 fn nullable(reader: &mut WireReader<'_>) -> Result<Option<StorageString>, ProtocolError> {

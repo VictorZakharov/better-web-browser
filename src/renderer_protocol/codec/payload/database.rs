@@ -1,6 +1,6 @@
 use crate::limits::MAX_INDEXED_DB_IPC_BYTES;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
-use crate::renderer_protocol::{DatabaseCommand, DatabaseEvent, DocumentId, ProtocolError};
+use crate::renderer_protocol::{DatabaseCommand, DatabaseEvent, ProtocolError};
 
 pub(super) fn encode_command(command: &DatabaseCommand) -> Result<Vec<u8>, ProtocolError> {
     command.validate()?;
@@ -16,12 +16,9 @@ pub(super) fn encode_command(command: &DatabaseCommand) -> Result<Vec<u8>, Proto
 pub(super) fn decode_command(payload: &[u8]) -> Result<DatabaseCommand, ProtocolError> {
     let mut reader = WireReader::new(payload);
     let command = DatabaseCommand {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         payload: reader.string(MAX_INDEXED_DB_IPC_BYTES)?,
     };
     reader.finish()?;
@@ -41,7 +38,7 @@ pub(super) fn encode_event(event: &DatabaseEvent) -> Result<Vec<u8>, ProtocolErr
 pub(super) fn decode_event(payload: &[u8]) -> Result<DatabaseEvent, ProtocolError> {
     let mut reader = WireReader::new(payload);
     let event = DatabaseEvent {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
         payload: reader.string(MAX_INDEXED_DB_IPC_BYTES)?,
     };
@@ -53,6 +50,7 @@ pub(super) fn decode_event(payload: &[u8]) -> Result<DatabaseEvent, ProtocolErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn database_frames_roundtrip_and_reject_truncation() {

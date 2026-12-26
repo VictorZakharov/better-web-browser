@@ -1,10 +1,9 @@
 //! Bounded wire form of the traffic of peer-to-peer connections.
 
-use crate::fetch::RequestClient;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, MAX_PEER_DATAGRAM_BYTES, MAX_PEER_DATAGRAMS, PeerDatagram, PeerSocket,
-    PeerSocketCommand, PeerSocketEvent, PeerSocketOperation, PeerSocketUpdate, ProtocolError,
+    MAX_PEER_DATAGRAM_BYTES, MAX_PEER_DATAGRAMS, PeerDatagram, PeerSocket, PeerSocketCommand,
+    PeerSocketEvent, PeerSocketOperation, PeerSocketUpdate, ProtocolError,
 };
 use std::net::{IpAddr, SocketAddr};
 
@@ -34,25 +33,26 @@ pub(super) fn encode_command(command: &PeerSocketCommand) -> Result<Vec<u8>, Pro
     Ok(writer.finish())
 }
 
+fn decode_operation(reader: &mut WireReader<'_>) -> Result<PeerSocketOperation, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => PeerSocketOperation::Open,
+        2 => PeerSocketOperation::Resolve {
+            request: reader.u32()?,
+            host: reader.string(MAX_NAME)?,
+        },
+        3 => PeerSocketOperation::Send(read_datagrams(reader)?),
+        4 => PeerSocketOperation::Close,
+        _ => return Err(ProtocolError::InvalidPayload("peer socket operation")),
+    })
+}
+
 pub(super) fn decode_command(bytes: &[u8]) -> Result<PeerSocketCommand, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let command = PeerSocketCommand {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         connection: reader.u32()?,
-        client: RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
-        operation: match reader.u8()? {
-            1 => PeerSocketOperation::Open,
-            2 => PeerSocketOperation::Resolve {
-                request: reader.u32()?,
-                host: reader.string(MAX_NAME)?,
-            },
-            3 => PeerSocketOperation::Send(read_datagrams(&mut reader)?),
-            4 => PeerSocketOperation::Close,
-            _ => return Err(ProtocolError::InvalidPayload("peer socket operation")),
-        },
+        client: reader.client()?,
+        operation: decode_operation(&mut reader)?,
     };
     reader.finish()?;
     command.validate()?;
@@ -89,25 +89,31 @@ pub(super) fn encode_update(update: &PeerSocketUpdate) -> Result<Vec<u8>, Protoc
     Ok(writer.finish())
 }
 
+fn decode_event(reader: &mut WireReader<'_>) -> Result<PeerSocketEvent, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => PeerSocketEvent::Opened(read_list(reader, MAX_LISTED, read_socket)?),
+        2 => PeerSocketEvent::Resolved {
+            request: reader.u32()?,
+            addresses: read_list(reader, MAX_LISTED, read_ip)?,
+        },
+        3 => PeerSocketEvent::Received(read_datagrams(reader)?),
+        _ => return Err(ProtocolError::InvalidPayload("peer socket event")),
+    })
+}
+
+fn read_socket(reader: &mut WireReader<'_>) -> Result<PeerSocket, ProtocolError> {
+    Ok(PeerSocket {
+        address: read_address(reader)?,
+        name: Some(reader.string(MAX_NAME)?).filter(|name| !name.is_empty()),
+    })
+}
+
 pub(super) fn decode_update(bytes: &[u8]) -> Result<PeerSocketUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let update = PeerSocketUpdate {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         connection: reader.u32()?,
-        event: match reader.u8()? {
-            1 => PeerSocketEvent::Opened(read_list(&mut reader, MAX_LISTED, |reader| {
-                Ok(PeerSocket {
-                    address: read_address(reader)?,
-                    name: Some(reader.string(MAX_NAME)?).filter(|name| !name.is_empty()),
-                })
-            })?),
-            2 => PeerSocketEvent::Resolved {
-                request: reader.u32()?,
-                addresses: read_list(&mut reader, MAX_LISTED, read_ip)?,
-            },
-            3 => PeerSocketEvent::Received(read_datagrams(&mut reader)?),
-            _ => return Err(ProtocolError::InvalidPayload("peer socket event")),
-        },
+        event: decode_event(&mut reader)?,
     };
     reader.finish()?;
     update.validate()?;
@@ -177,6 +183,8 @@ fn read_ip(reader: &mut WireReader<'_>) -> Result<IpAddr, ProtocolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::RequestClient;
+    use crate::renderer_protocol::DocumentId;
 
     fn datagram() -> PeerDatagram {
         PeerDatagram {

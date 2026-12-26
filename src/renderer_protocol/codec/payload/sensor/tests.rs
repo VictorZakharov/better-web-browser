@@ -1,4 +1,5 @@
 use super::*;
+use crate::renderer_protocol::DocumentId;
 use crate::renderer_protocol::{
     BrowserMessage, FrameReader, FrameWriter, RendererMessage, RendererSessionId,
 };

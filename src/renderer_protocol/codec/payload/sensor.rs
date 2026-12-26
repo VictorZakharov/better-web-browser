@@ -1,7 +1,7 @@
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, ProtocolError, SensorAction, SensorError, SensorEvent, SensorKind,
-    SensorPermission, SensorReading, SensorRequest, SensorUpdate,
+    ProtocolError, SensorAction, SensorError, SensorEvent, SensorKind, SensorPermission,
+    SensorReading, SensorRequest, SensorUpdate,
 };
 
 fn kind_tag(kind: SensorKind) -> u8 {
@@ -53,7 +53,7 @@ fn optional_f64(writer: &mut WireWriter, value: Option<f64>) {
 }
 
 fn read_optional_f64(reader: &mut WireReader<'_>) -> Result<Option<f64>, ProtocolError> {
-    reader.bool()?.then(|| read_f64(reader)).transpose()
+    reader.optional(read_f64)
 }
 
 fn optional_vector(writer: &mut WireWriter, value: Option<[f64; 3]>) {
@@ -103,29 +103,30 @@ pub(super) fn encode_request(request: &SensorRequest) -> Result<Vec<u8>, Protoco
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<SensorRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let client = crate::fetch::RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let user_activation = reader.bool()?;
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<SensorAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => SensorAction::RequestPermission {
-            kind: kind_from_tag(reader.u8()?)?,
+            kind: reader.u8().and_then(kind_from_tag)?,
             absolute: reader.bool()?,
         },
         2 => SensorAction::Start {
-            kind: kind_from_tag(reader.u8()?)?,
-            frequency_hz: read_optional_f64(&mut reader)?,
+            kind: reader.u8().and_then(kind_from_tag)?,
+            frequency_hz: read_optional_f64(reader)?,
         },
         3 => SensorAction::Stop {
-            kind: kind_from_tag(reader.u8()?)?,
+            kind: reader.u8().and_then(kind_from_tag)?,
         },
         _ => return Err(ProtocolError::InvalidPayload("sensor action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<SensorRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let client = reader.client()?;
+    let user_activation = reader.bool()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = SensorRequest {
         document,
@@ -155,110 +156,150 @@ pub(super) fn encode_update(update: &SensorUpdate) -> Result<Vec<u8>, ProtocolEr
                 SensorError::NotSupported => 3,
             });
         }
-        SensorEvent::Reading(SensorReading::Orientation {
+        SensorEvent::Reading(reading) => encode_reading(&mut writer, reading),
+    }
+    Ok(writer.finish())
+}
+
+fn encode_reading(writer: &mut WireWriter, reading: &SensorReading) {
+    match reading {
+        SensorReading::Orientation {
             alpha,
             beta,
             gamma,
             absolute,
-        }) => {
+        } => {
             writer.u8(5);
-            optional_f64(&mut writer, *alpha);
-            optional_f64(&mut writer, *beta);
-            optional_f64(&mut writer, *gamma);
+            optional_f64(writer, *alpha);
+            optional_f64(writer, *beta);
+            optional_f64(writer, *gamma);
             writer.bool(*absolute);
         }
-        SensorEvent::Reading(SensorReading::Motion {
+        SensorReading::Motion {
             acceleration,
             acceleration_including_gravity,
             rotation_rate,
             interval_ms,
-        }) => {
+        } => {
             writer.u8(6);
-            optional_vector(&mut writer, *acceleration);
-            optional_vector(&mut writer, *acceleration_including_gravity);
-            optional_vector(&mut writer, *rotation_rate);
-            f64(&mut writer, *interval_ms);
+            optional_vector(writer, *acceleration);
+            optional_vector(writer, *acceleration_including_gravity);
+            optional_vector(writer, *rotation_rate);
+            f64(writer, *interval_ms);
         }
-        SensorEvent::Reading(SensorReading::ThreeAxis {
+        SensorReading::ThreeAxis {
             x,
             y,
             z,
             timestamp_ms,
-        }) => {
+        } => {
             writer.u8(7);
             for value in [x, y, z, timestamp_ms] {
-                f64(&mut writer, *value);
+                f64(writer, *value);
             }
         }
-        SensorEvent::Reading(SensorReading::Quaternion {
+        SensorReading::Quaternion {
             x,
             y,
             z,
             w,
             timestamp_ms,
-        }) => {
+        } => {
             writer.u8(8);
             for value in [x, y, z, w, timestamp_ms] {
-                f64(&mut writer, *value);
+                f64(writer, *value);
             }
         }
-        SensorEvent::Reading(SensorReading::Illuminance {
+        SensorReading::Illuminance {
             illuminance,
             timestamp_ms,
-        }) => {
+        } => {
             writer.u8(9);
-            f64(&mut writer, *illuminance);
-            f64(&mut writer, *timestamp_ms);
+            f64(writer, *illuminance);
+            f64(writer, *timestamp_ms);
         }
     }
-    Ok(writer.finish())
+}
+
+fn decode_event(reader: &mut WireReader<'_>) -> Result<SensorEvent, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => SensorEvent::Permission(SensorPermission::Granted),
+        2 => SensorEvent::Permission(SensorPermission::Denied),
+        3 => SensorEvent::Activated,
+        4 => SensorEvent::Error(decode_error(reader)?),
+        tag => SensorEvent::Reading(decode_reading(tag, reader)?),
+    })
+}
+
+fn decode_error(reader: &mut WireReader<'_>) -> Result<SensorError, ProtocolError> {
+    match reader.u8()? {
+        1 => Ok(SensorError::NotAllowed),
+        2 => Ok(SensorError::NotReadable),
+        3 => Ok(SensorError::NotSupported),
+        _ => Err(ProtocolError::InvalidPayload("sensor error")),
+    }
+}
+
+fn decode_reading(tag: u8, reader: &mut WireReader<'_>) -> Result<SensorReading, ProtocolError> {
+    match tag {
+        5 => decode_orientation(reader),
+        6 => decode_motion(reader),
+        7 => {
+            let [x, y, z, timestamp_ms] = reader.array(read_f64)?;
+            Ok(SensorReading::ThreeAxis {
+                x,
+                y,
+                z,
+                timestamp_ms,
+            })
+        }
+        8 => {
+            let [x, y, z, w, timestamp_ms] = reader.array(read_f64)?;
+            Ok(SensorReading::Quaternion {
+                x,
+                y,
+                z,
+                w,
+                timestamp_ms,
+            })
+        }
+        9 => {
+            let [illuminance, timestamp_ms] = reader.array(read_f64)?;
+            Ok(SensorReading::Illuminance {
+                illuminance,
+                timestamp_ms,
+            })
+        }
+        _ => Err(ProtocolError::InvalidPayload("sensor event")),
+    }
+}
+
+fn decode_orientation(reader: &mut WireReader<'_>) -> Result<SensorReading, ProtocolError> {
+    let [alpha, beta, gamma] = reader.array(read_optional_f64)?;
+    Ok(SensorReading::Orientation {
+        alpha,
+        beta,
+        gamma,
+        absolute: reader.bool()?,
+    })
+}
+
+fn decode_motion(reader: &mut WireReader<'_>) -> Result<SensorReading, ProtocolError> {
+    let [acceleration, acceleration_including_gravity, rotation_rate] =
+        reader.array(read_optional_vector)?;
+    Ok(SensorReading::Motion {
+        acceleration,
+        acceleration_including_gravity,
+        rotation_rate,
+        interval_ms: read_f64(reader)?,
+    })
 }
 
 pub(super) fn decode_update(bytes: &[u8]) -> Result<SensorUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
+    let document = reader.document()?;
     let request_id = reader.u64()?;
-    let event = match reader.u8()? {
-        1 => SensorEvent::Permission(SensorPermission::Granted),
-        2 => SensorEvent::Permission(SensorPermission::Denied),
-        3 => SensorEvent::Activated,
-        4 => SensorEvent::Error(match reader.u8()? {
-            1 => SensorError::NotAllowed,
-            2 => SensorError::NotReadable,
-            3 => SensorError::NotSupported,
-            _ => return Err(ProtocolError::InvalidPayload("sensor error")),
-        }),
-        5 => SensorEvent::Reading(SensorReading::Orientation {
-            alpha: read_optional_f64(&mut reader)?,
-            beta: read_optional_f64(&mut reader)?,
-            gamma: read_optional_f64(&mut reader)?,
-            absolute: reader.bool()?,
-        }),
-        6 => SensorEvent::Reading(SensorReading::Motion {
-            acceleration: read_optional_vector(&mut reader)?,
-            acceleration_including_gravity: read_optional_vector(&mut reader)?,
-            rotation_rate: read_optional_vector(&mut reader)?,
-            interval_ms: read_f64(&mut reader)?,
-        }),
-        7 => SensorEvent::Reading(SensorReading::ThreeAxis {
-            x: read_f64(&mut reader)?,
-            y: read_f64(&mut reader)?,
-            z: read_f64(&mut reader)?,
-            timestamp_ms: read_f64(&mut reader)?,
-        }),
-        8 => SensorEvent::Reading(SensorReading::Quaternion {
-            x: read_f64(&mut reader)?,
-            y: read_f64(&mut reader)?,
-            z: read_f64(&mut reader)?,
-            w: read_f64(&mut reader)?,
-            timestamp_ms: read_f64(&mut reader)?,
-        }),
-        9 => SensorEvent::Reading(SensorReading::Illuminance {
-            illuminance: read_f64(&mut reader)?,
-            timestamp_ms: read_f64(&mut reader)?,
-        }),
-        _ => return Err(ProtocolError::InvalidPayload("sensor event")),
-    };
+    let event = decode_event(&mut reader)?;
     reader.finish()?;
     let update = SensorUpdate {
         document,

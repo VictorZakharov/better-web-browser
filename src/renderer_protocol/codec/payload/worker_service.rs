@@ -2,8 +2,7 @@
 
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, MAX_WORKER_SERVICE_PAYLOAD_BYTES, ProtocolError, WorkerServiceRequest,
-    WorkerServiceUpdate,
+    MAX_WORKER_SERVICE_PAYLOAD_BYTES, ProtocolError, WorkerServiceRequest, WorkerServiceUpdate,
 };
 
 pub(super) fn encode_request(request: &WorkerServiceRequest) -> Result<Vec<u8>, ProtocolError> {
@@ -20,12 +19,9 @@ pub(super) fn encode_request(request: &WorkerServiceRequest) -> Result<Vec<u8>, 
 pub(super) fn decode_request(bytes: &[u8]) -> Result<WorkerServiceRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = WorkerServiceRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         source: reader.u32()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         payload: reader.string(MAX_WORKER_SERVICE_PAYLOAD_BYTES)?,
     };
     reader.finish()?;
@@ -45,7 +41,7 @@ pub(super) fn encode_update(update: &WorkerServiceUpdate) -> Result<Vec<u8>, Pro
 pub(super) fn decode_update(bytes: &[u8]) -> Result<WorkerServiceUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let update = WorkerServiceUpdate {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         target: reader.u32()?,
         payload: reader.string(MAX_WORKER_SERVICE_PAYLOAD_BYTES)?,
     };
@@ -57,6 +53,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<WorkerServiceUpdate, Protoco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn messages_roundtrip_and_reject_truncation_and_missing_routes() {

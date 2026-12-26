@@ -3,7 +3,7 @@ use crate::renderer_protocol::notification::{
 };
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, NotificationAction, NotificationEvent, NotificationPermission, NotificationRequest,
+    NotificationAction, NotificationEvent, NotificationPermission, NotificationRequest,
     NotificationUpdate, ProtocolError,
 };
 
@@ -27,15 +27,8 @@ pub(super) fn encode_request(request: &NotificationRequest) -> Result<Vec<u8>, P
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<NotificationRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let client = crate::fetch::RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<NotificationAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => NotificationAction::RequestPermission,
         2 => NotificationAction::Show {
             title: reader.string(MAX_NOTIFICATION_TITLE_BYTES)?,
@@ -44,7 +37,15 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<NotificationRequest, Protoc
         },
         3 => NotificationAction::Close,
         _ => return Err(ProtocolError::InvalidPayload("notification action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<NotificationRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let client = reader.client()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = NotificationRequest {
         document,
@@ -73,11 +74,8 @@ pub(super) fn encode_update(update: &NotificationUpdate) -> Result<Vec<u8>, Prot
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<NotificationUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let event = match reader.u8()? {
+fn decode_event(reader: &mut WireReader<'_>) -> Result<NotificationEvent, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => NotificationEvent::Permission(NotificationPermission::Default),
         2 => NotificationEvent::Permission(NotificationPermission::Granted),
         3 => NotificationEvent::Permission(NotificationPermission::Denied),
@@ -86,7 +84,14 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<NotificationUpdate, Protocol
         6 => NotificationEvent::Closed,
         7 => NotificationEvent::Error,
         _ => return Err(ProtocolError::InvalidPayload("notification event")),
-    };
+    })
+}
+
+pub(super) fn decode_update(bytes: &[u8]) -> Result<NotificationUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let event = decode_event(&mut reader)?;
     reader.finish()?;
     let update = NotificationUpdate {
         document,
@@ -100,6 +105,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<NotificationUpdate, Protocol
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn notification_frames_validate_bounds_and_client_identity() {

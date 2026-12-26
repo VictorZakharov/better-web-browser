@@ -1,3 +1,5 @@
+use crate::fetch::RequestClient;
+use crate::fetch::csp::ScriptSource;
 use crate::limits::{
     MAX_FETCH_HEADER_NAME_BYTES, MAX_FETCH_HEADER_VALUE_BYTES, MAX_REDIRECTS,
     MAX_RENDERER_FETCH_HEADERS, MAX_URL_BYTES,
@@ -47,48 +49,98 @@ pub(super) fn encode_request_head(
 pub(super) fn decode_request_head(
     reader: &mut WireReader<'_>,
 ) -> Result<FetchRequestHead, ProtocolError> {
+    let (request_id, document, clients) = decode_request_identity(reader)?;
+    let [client, resulting_client, embedding_client] = clients;
+    let initiator = reader.u8().and_then(decode_initiator)?;
+    let destination = reader.u8().and_then(decode_destination)?;
+    let script_source = decode_script_source(reader)?;
+    let (url, method, headers) = decode_request_line(reader)?;
+    let (mode, credentials, cache, redirect) = decode_request_modes(reader)?;
+    let (referrer, referrer_policy) = decode_referrer_fields(reader)?;
     let head = FetchRequestHead {
-        request_id: nonzero(reader.u64()?, "Fetch request")?,
-        document: DocumentId::new(reader.u64()?)?,
-        client: decode_client(reader)?,
-        resulting_client: decode_client(reader)?,
-        embedding_client: decode_client(reader)?,
-        initiator: decode_initiator(reader.u8()?)?,
-        destination: decode_destination(reader.u8()?)?,
-        script_source: match reader.u8()? {
-            0 => None,
-            1 => {
-                let parser_inserted = match reader.u8()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(ProtocolError::InvalidPayload("script parser flag")),
-                };
-                let nonce = reader.string(256)?;
-                Some(crate::fetch::csp::ScriptSource {
-                    nonce: (!nonce.is_empty()).then_some(nonce),
-                    parser_inserted,
-                })
-            }
-            _ => return Err(ProtocolError::InvalidPayload("script CSP metadata")),
-        },
-        url: reader.string(MAX_URL_BYTES)?,
-        method: reader.string(64)?,
-        headers: decode_headers(reader)?,
-        mode: decode_mode(reader.u8()?)?,
-        credentials: decode_credentials(reader.u8()?)?,
-        cache: decode_cache(reader.u8()?)?,
-        redirect: decode_redirect(reader.u8()?)?,
-        referrer: decode_referrer(reader)?,
-        referrer_policy: decode_referrer_policy(reader.u8()?)?,
+        request_id,
+        document,
+        client,
+        resulting_client,
+        embedding_client,
+        initiator,
+        destination,
+        script_source,
+        url,
+        method,
+        headers,
+        mode,
+        credentials,
+        cache,
+        redirect,
+        referrer,
+        referrer_policy,
         body_length: reader.u32()?,
-        keepalive: match reader.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(ProtocolError::InvalidPayload("Fetch keepalive flag")),
-        },
+        keepalive: decode_flag(reader, "Fetch keepalive flag")?,
     };
-    head.validate()?;
-    Ok(head)
+    head.validate().map(|()| head)
+}
+
+type Headers = Vec<(String, String)>;
+
+/// Request, resulting and embedding clients, in wire order.
+type RequestClients = [RequestClient; 3];
+
+fn decode_request_identity(
+    reader: &mut WireReader<'_>,
+) -> Result<(u64, DocumentId, RequestClients), ProtocolError> {
+    Ok((
+        reader.nonzero("Fetch request")?,
+        reader.document()?,
+        reader.array(decode_client)?,
+    ))
+}
+
+fn decode_script_source(
+    reader: &mut WireReader<'_>,
+) -> Result<Option<ScriptSource>, ProtocolError> {
+    match reader.u8()? {
+        0 => Ok(None),
+        1 => {
+            let parser_inserted = decode_flag(reader, "script parser flag")?;
+            let nonce = reader.string(256)?;
+            Ok(Some(ScriptSource {
+                nonce: (!nonce.is_empty()).then_some(nonce),
+                parser_inserted,
+            }))
+        }
+        _ => Err(ProtocolError::InvalidPayload("script CSP metadata")),
+    }
+}
+
+fn decode_request_line(
+    reader: &mut WireReader<'_>,
+) -> Result<(String, String, Headers), ProtocolError> {
+    Ok((
+        reader.string(MAX_URL_BYTES)?,
+        reader.string(64)?,
+        decode_headers(reader)?,
+    ))
+}
+
+fn decode_request_modes(
+    reader: &mut WireReader<'_>,
+) -> Result<(FetchMode, FetchCredentials, FetchCache, FetchRedirect), ProtocolError> {
+    Ok((
+        reader.u8().and_then(decode_mode)?,
+        reader.u8().and_then(decode_credentials)?,
+        reader.u8().and_then(decode_cache)?,
+        reader.u8().and_then(decode_redirect)?,
+    ))
+}
+
+fn decode_referrer_fields(
+    reader: &mut WireReader<'_>,
+) -> Result<(FetchReferrer, FetchReferrerPolicy), ProtocolError> {
+    Ok((
+        decode_referrer(reader)?,
+        reader.u8().and_then(decode_referrer_policy)?,
+    ))
 }
 
 pub(super) fn encode_response_head(
@@ -124,31 +176,33 @@ pub(super) fn encode_response_head(
 pub(super) fn decode_response_head(
     reader: &mut WireReader<'_>,
 ) -> Result<FetchResponseHead, ProtocolError> {
-    let request_id = nonzero(reader.u64()?, "Fetch response")?;
+    let request_id = reader.nonzero("Fetch response")?;
     let result = match reader.u8()? {
-        1 => {
-            let response_type = decode_response_type(reader.u8()?)?;
-            let count = reader.u32()? as usize;
-            if count == 0 || count > MAX_REDIRECTS + 1 {
-                return Err(ProtocolError::InvalidPayload("Fetch response URLs"));
-            }
-            let urls = (0..count)
-                .map(|_| reader.string(MAX_URL_BYTES))
-                .collect::<Result<Vec<_>, _>>()?;
-            FetchResponseResult::Success {
-                response_type,
-                urls,
-                status: reader.u16()?,
-                headers: decode_headers(reader)?,
-            }
-        }
+        1 => decode_success(reader)?,
         2 => FetchResponseResult::Failure(BrowserFetchError {
-            kind: decode_error_kind(reader.u8()?)?,
+            kind: reader.u8().and_then(decode_error_kind)?,
             message: reader.string(64 * 1024)?,
         }),
         _ => return Err(ProtocolError::InvalidPayload("Fetch response result")),
     };
     Ok(FetchResponseHead { request_id, result })
+}
+
+fn decode_success(reader: &mut WireReader<'_>) -> Result<FetchResponseResult, ProtocolError> {
+    let response_type = reader.u8().and_then(decode_response_type)?;
+    let count = reader.u32()? as usize;
+    if count == 0 || count > MAX_REDIRECTS + 1 {
+        return Err(ProtocolError::InvalidPayload("Fetch response URLs"));
+    }
+    let urls = (0..count)
+        .map(|_| reader.string(MAX_URL_BYTES))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(FetchResponseResult::Success {
+        response_type,
+        urls,
+        status: reader.u16()?,
+        headers: decode_headers(reader)?,
+    })
 }
 
 pub(super) fn error_kind_tag(kind: BrowserFetchErrorKind) -> u8 {
@@ -192,7 +246,7 @@ fn encode_headers(
     Ok(())
 }
 
-fn decode_headers(reader: &mut WireReader<'_>) -> Result<Vec<(String, String)>, ProtocolError> {
+fn decode_headers(reader: &mut WireReader<'_>) -> Result<Headers, ProtocolError> {
     let count = reader.u32()? as usize;
     if count > MAX_RENDERER_FETCH_HEADERS {
         return Err(ProtocolError::InvalidPayload("header count"));
@@ -228,22 +282,19 @@ fn decode_referrer(reader: &mut WireReader<'_>) -> Result<FetchReferrer, Protoco
     }
 }
 
-fn nonzero(value: u64, field: &'static str) -> Result<u64, ProtocolError> {
-    (value != 0)
-        .then_some(value)
-        .ok_or(ProtocolError::InvalidPayload(field))
+fn decode_client(reader: &mut WireReader<'_>) -> Result<RequestClient, ProtocolError> {
+    Ok(RequestClient {
+        id: reader.u64()?,
+        opaque: decode_flag(reader, "Fetch client origin flag")?,
+    })
 }
 
-fn decode_client(
-    reader: &mut WireReader<'_>,
-) -> Result<crate::fetch::RequestClient, ProtocolError> {
-    let id = reader.u64()?;
-    let opaque = match reader.u8()? {
-        0 => false,
-        1 => true,
-        _ => return Err(ProtocolError::InvalidPayload("Fetch client origin flag")),
-    };
-    Ok(crate::fetch::RequestClient { id, opaque })
+fn decode_flag(reader: &mut WireReader<'_>, field: &'static str) -> Result<bool, ProtocolError> {
+    match reader.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(ProtocolError::InvalidPayload(field)),
+    }
 }
 
 macro_rules! tagged_enum {

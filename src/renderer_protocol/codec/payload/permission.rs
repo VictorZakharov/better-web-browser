@@ -1,6 +1,6 @@
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, PermissionName, PermissionRequest, PermissionState, PermissionUpdate, ProtocolError,
+    PermissionName, PermissionRequest, PermissionState, PermissionUpdate, ProtocolError,
 };
 
 fn write_name(writer: &mut WireWriter, name: PermissionName) {
@@ -45,12 +45,9 @@ pub(super) fn encode_request(request: &PermissionRequest) -> Result<Vec<u8>, Pro
 pub(super) fn decode_request(bytes: &[u8]) -> Result<PermissionRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = PermissionRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         embedded: reader.bool()?,
         name: read_name(&mut reader)?,
     };
@@ -74,17 +71,21 @@ pub(super) fn encode_update(update: &PermissionUpdate) -> Result<Vec<u8>, Protoc
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<PermissionUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let name = read_name(&mut reader)?;
-    let state = match reader.u8()? {
+fn decode_state(reader: &mut WireReader<'_>) -> Result<PermissionState, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => PermissionState::Prompt,
         2 => PermissionState::Granted,
         3 => PermissionState::Denied,
         _ => return Err(ProtocolError::InvalidPayload("permission state")),
-    };
+    })
+}
+
+pub(super) fn decode_update(bytes: &[u8]) -> Result<PermissionUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let name = read_name(&mut reader)?;
+    let state = decode_state(&mut reader)?;
     let rejected = reader.bool()?;
     reader.finish()?;
     let update = PermissionUpdate {
@@ -101,6 +102,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<PermissionUpdate, ProtocolEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn query_and_change_round_trip_with_bounded_tags() {

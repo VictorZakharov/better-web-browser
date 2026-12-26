@@ -2,7 +2,7 @@
 
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    CredentialRequest, CredentialUpdate, DocumentId, MAX_CREDENTIAL_PAYLOAD_BYTES, ProtocolError,
+    CredentialRequest, CredentialUpdate, MAX_CREDENTIAL_PAYLOAD_BYTES, ProtocolError,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -20,12 +20,9 @@ pub(super) fn encode_request(request: &CredentialRequest) -> Result<Vec<u8>, Pro
 pub(super) fn decode_request(bytes: &[u8]) -> Result<CredentialRequest, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let request = CredentialRequest {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
-        client: crate::fetch::RequestClient {
-            id: reader.u64()?,
-            opaque: reader.bool()?,
-        },
+        client: reader.client()?,
         action: read_json(&mut reader)?,
     };
     reader.finish()?;
@@ -45,7 +42,7 @@ pub(super) fn encode_update(update: &CredentialUpdate) -> Result<Vec<u8>, Protoc
 pub(super) fn decode_update(bytes: &[u8]) -> Result<CredentialUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
     let update = CredentialUpdate {
-        document: DocumentId::new(reader.u64()?)?,
+        document: reader.document()?,
         request_id: reader.u64()?,
         result: read_json(&mut reader)?,
     };
@@ -71,6 +68,7 @@ fn read_json<T: DeserializeOwned>(reader: &mut WireReader) -> Result<T, Protocol
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
     use crate::renderer_protocol::{
         Attachment, Base64Bytes, BrowserMessage, CredentialAction, CredentialAssertion,
         CredentialDescriptor, CredentialError, CredentialValue, FrameReader, FrameWriter,

@@ -3,8 +3,7 @@
 use crate::limits::{MAX_URL_BYTES, MAX_WEBSOCKET_MESSAGE_BYTES};
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, ProtocolError, WebSocketCommand, WebSocketEvent, WebSocketEventKind,
-    WebSocketOperation,
+    ProtocolError, WebSocketCommand, WebSocketEvent, WebSocketEventKind, WebSocketOperation,
 };
 
 pub(super) fn encode_command(command: &WebSocketCommand) -> Result<Vec<u8>, ProtocolError> {
@@ -16,12 +15,7 @@ pub(super) fn encode_command(command: &WebSocketCommand) -> Result<Vec<u8>, Prot
     writer.bool(command.client.opaque);
     match &command.operation {
         WebSocketOperation::Open { url, protocols } => {
-            writer.u8(1);
-            writer.string(url)?;
-            writer.u8(protocols.len() as u8);
-            for protocol in protocols {
-                writer.string(protocol)?;
-            }
+            encode_opening(&mut writer, url, protocols)?;
         }
         WebSocketOperation::Send { binary, data } => {
             writer.u8(2);
@@ -38,27 +32,23 @@ pub(super) fn encode_command(command: &WebSocketCommand) -> Result<Vec<u8>, Prot
     Ok(writer.finish())
 }
 
-pub(super) fn decode_command(payload: &[u8]) -> Result<WebSocketCommand, ProtocolError> {
-    let mut reader = WireReader::new(payload);
-    let document = DocumentId::new(reader.u64()?)?;
-    let socket_id = reader.u64()?;
-    let client = crate::fetch::RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let operation = match reader.u8()? {
-        1 => {
-            let url = reader.string(MAX_URL_BYTES)?;
-            let count = reader.u8()?;
-            if count > 32 {
-                return Err(ProtocolError::InvalidPayload("WebSocket protocol count"));
-            }
-            let mut protocols = Vec::with_capacity(count as usize);
-            for _ in 0..count {
-                protocols.push(reader.string(128)?);
-            }
-            WebSocketOperation::Open { url, protocols }
-        }
+fn encode_opening(
+    writer: &mut WireWriter,
+    url: &str,
+    protocols: &[String],
+) -> Result<(), ProtocolError> {
+    writer.u8(1);
+    writer.string(url)?;
+    writer.u8(protocols.len() as u8);
+    for protocol in protocols {
+        writer.string(protocol)?;
+    }
+    Ok(())
+}
+
+fn decode_operation(reader: &mut WireReader<'_>) -> Result<WebSocketOperation, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => decode_opening(reader)?,
         2 => WebSocketOperation::Send {
             binary: reader.bool()?,
             data: reader.bytes(MAX_WEBSOCKET_MESSAGE_BYTES)?,
@@ -69,7 +59,28 @@ pub(super) fn decode_command(payload: &[u8]) -> Result<WebSocketCommand, Protoco
         },
         4 => WebSocketOperation::Cancel,
         _ => return Err(ProtocolError::InvalidPayload("WebSocket operation")),
-    };
+    })
+}
+
+fn decode_opening(reader: &mut WireReader<'_>) -> Result<WebSocketOperation, ProtocolError> {
+    let url = reader.string(MAX_URL_BYTES)?;
+    let count = reader.u8()?;
+    if count > 32 {
+        return Err(ProtocolError::InvalidPayload("WebSocket protocol count"));
+    }
+    let mut protocols = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        protocols.push(reader.string(128)?);
+    }
+    Ok(WebSocketOperation::Open { url, protocols })
+}
+
+pub(super) fn decode_command(payload: &[u8]) -> Result<WebSocketCommand, ProtocolError> {
+    let mut reader = WireReader::new(payload);
+    let document = reader.document()?;
+    let socket_id = reader.u64()?;
+    let client = reader.client()?;
+    let operation = decode_operation(&mut reader)?;
     reader.finish()?;
     let command = WebSocketCommand {
         document,
@@ -115,11 +126,8 @@ pub(super) fn encode_event(event: &WebSocketEvent) -> Result<Vec<u8>, ProtocolEr
     Ok(writer.finish())
 }
 
-pub(super) fn decode_event(payload: &[u8]) -> Result<WebSocketEvent, ProtocolError> {
-    let mut reader = WireReader::new(payload);
-    let document = DocumentId::new(reader.u64()?)?;
-    let socket_id = reader.u64()?;
-    let kind = match reader.u8()? {
+fn decode_event_kind(reader: &mut WireReader<'_>) -> Result<WebSocketEventKind, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => WebSocketEventKind::Open {
             protocol: reader.string(128)?,
         },
@@ -131,13 +139,24 @@ pub(super) fn decode_event(payload: &[u8]) -> Result<WebSocketEvent, ProtocolErr
         5 => WebSocketEventKind::Sent {
             bytes: reader.u32()?,
         },
-        4 => WebSocketEventKind::Close {
-            code: reader.u16()?,
-            reason: reader.string(123)?,
-            clean: reader.bool()?,
-        },
+        4 => decode_closure(reader)?,
         _ => return Err(ProtocolError::InvalidPayload("WebSocket event kind")),
-    };
+    })
+}
+
+fn decode_closure(reader: &mut WireReader<'_>) -> Result<WebSocketEventKind, ProtocolError> {
+    Ok(WebSocketEventKind::Close {
+        code: reader.u16()?,
+        reason: reader.string(123)?,
+        clean: reader.bool()?,
+    })
+}
+
+pub(super) fn decode_event(payload: &[u8]) -> Result<WebSocketEvent, ProtocolError> {
+    let mut reader = WireReader::new(payload);
+    let document = reader.document()?;
+    let socket_id = reader.u64()?;
+    let kind = decode_event_kind(&mut reader)?;
     reader.finish()?;
     let event = WebSocketEvent {
         document,
@@ -151,6 +170,7 @@ pub(super) fn decode_event(payload: &[u8]) -> Result<WebSocketEvent, ProtocolErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn command_and_event_roundtrip_binary_data() {

@@ -4,7 +4,7 @@ use crate::limits::{
 };
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    BrowserMessage, CookieMutation, CookieStateSnapshot, DocumentId, PolicyMutation, ProtocolError,
+    BrowserMessage, CookieMutation, CookieStateSnapshot, PolicyMutation, ProtocolError,
     RendererMessage, StateSnapshotApplied, StateSnapshotKind, StorageMutationRequest,
     StorageSnapshotEnd, StorageSnapshotEntry, StorageSnapshotStart,
 };
@@ -16,10 +16,7 @@ pub(super) fn encode_browser_state(
     let mut writer = WireWriter::new();
     let kind = match message {
         BrowserMessage::CookieSnapshot(snapshot) => {
-            snapshot.validate()?;
-            writer.u64(snapshot.document.get());
-            writer.u64(snapshot.version);
-            writer.string(&snapshot.header)?;
+            encode_cookie_snapshot(&mut writer, snapshot)?;
             0x0131
         }
         BrowserMessage::StorageSnapshotStart(start) => {
@@ -31,11 +28,7 @@ pub(super) fn encode_browser_state(
             0x0133
         }
         BrowserMessage::StorageSnapshotEntry(item) => {
-            item.validate()?;
-            writer.u64(item.document.get());
-            writer.u8(area_tag(item.area));
-            writer.storage_string(&item.entry.key)?;
-            writer.storage_string(&item.entry.value)?;
+            encode_snapshot_entry(&mut writer, item)?;
             0x0135
         }
         BrowserMessage::StorageSnapshotEnd(end) => {
@@ -50,56 +43,91 @@ pub(super) fn encode_browser_state(
     Ok((kind, writer.finish()))
 }
 
+fn encode_cookie_snapshot(
+    writer: &mut WireWriter,
+    snapshot: &CookieStateSnapshot,
+) -> Result<(), ProtocolError> {
+    snapshot.validate()?;
+    writer.u64(snapshot.document.get());
+    writer.u64(snapshot.version);
+    writer.string(&snapshot.header)
+}
+
+fn encode_snapshot_entry(
+    writer: &mut WireWriter,
+    item: &StorageSnapshotEntry,
+) -> Result<(), ProtocolError> {
+    item.validate()?;
+    writer.u64(item.document.get());
+    writer.u8(area_tag(item.area));
+    writer.storage_string(&item.entry.key)?;
+    writer.storage_string(&item.entry.value)
+}
+
 pub(super) fn decode_browser_state(
     kind: u16,
     payload: &[u8],
 ) -> Result<BrowserMessage, ProtocolError> {
     let mut reader = WireReader::new(payload);
     let message = match kind {
-        0x0131 => {
-            let snapshot = CookieStateSnapshot {
-                document: DocumentId::new(reader.u64()?)?,
-                version: nonzero(reader.u64()?, "cookie snapshot")?,
-                header: reader.string(MAX_COOKIE_HEADER_BYTES)?,
-            };
-            snapshot.validate()?;
-            BrowserMessage::CookieSnapshot(snapshot)
-        }
-        0x0133 => {
-            let start = StorageSnapshotStart {
-                document: DocumentId::new(reader.u64()?)?,
-                area: decode_area(reader.u8()?)?,
-                version: nonzero(reader.u64()?, "storage snapshot")?,
-                entry_count: reader.u32()?,
-            };
-            start.validate()?;
-            BrowserMessage::StorageSnapshotStart(start)
-        }
-        0x0135 => {
-            let item = StorageSnapshotEntry {
-                document: DocumentId::new(reader.u64()?)?,
-                area: decode_area(reader.u8()?)?,
-                entry: StorageEntry {
-                    key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
-                    value: reader.storage_string(MAX_STORAGE_VALUE_BYTES)?,
-                },
-            };
-            item.validate()?;
-            BrowserMessage::StorageSnapshotEntry(item)
-        }
-        0x0137 => {
-            let end = StorageSnapshotEnd {
-                document: DocumentId::new(reader.u64()?)?,
-                area: decode_area(reader.u8()?)?,
-                version: nonzero(reader.u64()?, "storage snapshot")?,
-            };
-            end.validate()?;
-            BrowserMessage::StorageSnapshotEnd(end)
-        }
-        _ => return Err(ProtocolError::UnexpectedMessage(kind)),
-    };
+        0x0131 => decode_cookie_snapshot(&mut reader).map(BrowserMessage::CookieSnapshot),
+        0x0133 => decode_snapshot_start(&mut reader).map(BrowserMessage::StorageSnapshotStart),
+        0x0135 => decode_snapshot_entry(&mut reader).map(BrowserMessage::StorageSnapshotEntry),
+        0x0137 => decode_snapshot_end(&mut reader).map(BrowserMessage::StorageSnapshotEnd),
+        _ => Err(ProtocolError::UnexpectedMessage(kind)),
+    }?;
     reader.finish()?;
     Ok(message)
+}
+
+fn decode_cookie_snapshot(
+    reader: &mut WireReader<'_>,
+) -> Result<CookieStateSnapshot, ProtocolError> {
+    let snapshot = CookieStateSnapshot {
+        document: reader.document()?,
+        version: reader.nonzero("cookie snapshot")?,
+        header: reader.string(MAX_COOKIE_HEADER_BYTES)?,
+    };
+    snapshot.validate()?;
+    Ok(snapshot)
+}
+
+fn decode_snapshot_start(
+    reader: &mut WireReader<'_>,
+) -> Result<StorageSnapshotStart, ProtocolError> {
+    let start = StorageSnapshotStart {
+        document: reader.document()?,
+        area: reader.u8().and_then(decode_area)?,
+        version: reader.nonzero("storage snapshot")?,
+        entry_count: reader.u32()?,
+    };
+    start.validate()?;
+    Ok(start)
+}
+
+fn decode_snapshot_entry(
+    reader: &mut WireReader<'_>,
+) -> Result<StorageSnapshotEntry, ProtocolError> {
+    let item = StorageSnapshotEntry {
+        document: reader.document()?,
+        area: reader.u8().and_then(decode_area)?,
+        entry: StorageEntry {
+            key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
+            value: reader.storage_string(MAX_STORAGE_VALUE_BYTES)?,
+        },
+    };
+    item.validate()?;
+    Ok(item)
+}
+
+fn decode_snapshot_end(reader: &mut WireReader<'_>) -> Result<StorageSnapshotEnd, ProtocolError> {
+    let end = StorageSnapshotEnd {
+        document: reader.document()?,
+        area: reader.u8().and_then(decode_area)?,
+        version: reader.nonzero("storage snapshot")?,
+    };
+    end.validate()?;
+    Ok(end)
 }
 
 pub(super) fn encode_renderer_state(
@@ -114,31 +142,11 @@ pub(super) fn encode_renderer_state(
             0x0132
         }
         RendererMessage::PolicyMutation(mutation) => {
-            mutation.validate()?;
-            writer.u64(mutation.document.get());
-            writer.u64(mutation.client_id);
-            writer.string(&mutation.serialized)?;
+            encode_policy_mutation(&mut writer, mutation)?;
             0x013a
         }
         RendererMessage::StorageMutation(request) => {
-            request.validate()?;
-            writer.u64(request.document.get());
-            writer.u8(area_tag(request.mutation.area));
-            writer.u64(request.mutation.expected_version);
-            writer.u64(request.sequence);
-            writer.string(&request.source_url)?;
-            match &request.mutation.operation {
-                StorageOperation::Set { key, value } => {
-                    writer.u8(1);
-                    writer.storage_string(key)?;
-                    writer.storage_string(value)?;
-                }
-                StorageOperation::Remove { key } => {
-                    writer.u8(2);
-                    writer.storage_string(key)?;
-                }
-                StorageOperation::Clear => writer.u8(3),
-            }
+            encode_storage_mutation(&mut writer, request)?;
             0x0134
         }
         RendererMessage::StateSnapshotApplied(applied) => {
@@ -153,72 +161,125 @@ pub(super) fn encode_renderer_state(
     Ok((kind, writer.finish()))
 }
 
+fn encode_policy_mutation(
+    writer: &mut WireWriter,
+    mutation: &PolicyMutation,
+) -> Result<(), ProtocolError> {
+    mutation.validate()?;
+    writer.u64(mutation.document.get());
+    writer.u64(mutation.client_id);
+    writer.string(&mutation.serialized)
+}
+
+fn encode_storage_mutation(
+    writer: &mut WireWriter,
+    request: &StorageMutationRequest,
+) -> Result<(), ProtocolError> {
+    request.validate()?;
+    writer.u64(request.document.get());
+    writer.u8(area_tag(request.mutation.area));
+    writer.u64(request.mutation.expected_version);
+    writer.u64(request.sequence);
+    writer.string(&request.source_url)?;
+    match &request.mutation.operation {
+        StorageOperation::Set { key, value } => {
+            writer.u8(1);
+            writer.storage_string(key)?;
+            writer.storage_string(value)?;
+        }
+        StorageOperation::Remove { key } => {
+            writer.u8(2);
+            writer.storage_string(key)?;
+        }
+        StorageOperation::Clear => writer.u8(3),
+    }
+    Ok(())
+}
+
 pub(super) fn decode_renderer_state(
     kind: u16,
     payload: &[u8],
 ) -> Result<RendererMessage, ProtocolError> {
     let mut reader = WireReader::new(payload);
     let message = match kind {
-        0x0132 => {
-            let mutation = CookieMutation {
-                document: DocumentId::new(reader.u64()?)?,
-                assignment: reader.string(MAX_COOKIE_ASSIGNMENT_BYTES)?,
-            };
-            mutation.validate()?;
-            RendererMessage::CookieMutation(mutation)
-        }
-        0x013a => {
-            let mutation = PolicyMutation {
-                document: DocumentId::new(reader.u64()?)?,
-                client_id: reader.u64()?,
-                serialized: reader.string(16 * 1024)?,
-            };
-            mutation.validate()?;
-            RendererMessage::PolicyMutation(mutation)
-        }
-        0x0134 => {
-            let document = DocumentId::new(reader.u64()?)?;
-            let area = decode_area(reader.u8()?)?;
-            let expected_version = nonzero(reader.u64()?, "storage mutation")?;
-            let sequence = nonzero(reader.u64()?, "storage sequence")?;
-            let source_url = reader.string(crate::limits::MAX_URL_BYTES)?;
-            let operation = match reader.u8()? {
-                1 => StorageOperation::Set {
-                    key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
-                    value: reader.storage_string(MAX_STORAGE_VALUE_BYTES)?,
-                },
-                2 => StorageOperation::Remove {
-                    key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
-                },
-                3 => StorageOperation::Clear,
-                _ => return Err(ProtocolError::InvalidPayload("storage mutation operation")),
-            };
-            let request = StorageMutationRequest {
-                document,
-                sequence,
-                source_url,
-                mutation: StorageMutation {
-                    area,
-                    expected_version,
-                    operation,
-                },
-            };
-            request.validate()?;
-            RendererMessage::StorageMutation(request)
-        }
-        0x0136 => {
-            let applied = StateSnapshotApplied {
-                document: DocumentId::new(reader.u64()?)?,
-                kind: decode_snapshot_kind(reader.u8()?)?,
-                version: nonzero(reader.u64()?, "state snapshot acknowledgement")?,
-            };
-            applied.validate()?;
-            RendererMessage::StateSnapshotApplied(applied)
-        }
-        _ => return Err(ProtocolError::UnexpectedMessage(kind)),
-    };
+        0x0132 => decode_cookie_mutation(&mut reader).map(RendererMessage::CookieMutation),
+        0x013a => decode_policy_mutation(&mut reader).map(RendererMessage::PolicyMutation),
+        0x0134 => decode_storage_mutation(&mut reader).map(RendererMessage::StorageMutation),
+        0x0136 => decode_snapshot_applied(&mut reader).map(RendererMessage::StateSnapshotApplied),
+        _ => Err(ProtocolError::UnexpectedMessage(kind)),
+    }?;
     reader.finish()?;
     Ok(message)
+}
+
+fn decode_cookie_mutation(reader: &mut WireReader<'_>) -> Result<CookieMutation, ProtocolError> {
+    let mutation = CookieMutation {
+        document: reader.document()?,
+        assignment: reader.string(MAX_COOKIE_ASSIGNMENT_BYTES)?,
+    };
+    mutation.validate()?;
+    Ok(mutation)
+}
+
+fn decode_policy_mutation(reader: &mut WireReader<'_>) -> Result<PolicyMutation, ProtocolError> {
+    let mutation = PolicyMutation {
+        document: reader.document()?,
+        client_id: reader.u64()?,
+        serialized: reader.string(16 * 1024)?,
+    };
+    mutation.validate()?;
+    Ok(mutation)
+}
+
+fn decode_storage_mutation(
+    reader: &mut WireReader<'_>,
+) -> Result<StorageMutationRequest, ProtocolError> {
+    let document = reader.document()?;
+    let area = reader.u8().and_then(decode_area)?;
+    let expected_version = reader.nonzero("storage mutation")?;
+    let sequence = reader.nonzero("storage sequence")?;
+    let source_url = reader.string(crate::limits::MAX_URL_BYTES)?;
+    let operation = decode_storage_operation(reader)?;
+    let request = StorageMutationRequest {
+        document,
+        sequence,
+        source_url,
+        mutation: StorageMutation {
+            area,
+            expected_version,
+            operation,
+        },
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+fn decode_storage_operation(
+    reader: &mut WireReader<'_>,
+) -> Result<StorageOperation, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => StorageOperation::Set {
+            key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
+            value: reader.storage_string(MAX_STORAGE_VALUE_BYTES)?,
+        },
+        2 => StorageOperation::Remove {
+            key: reader.storage_string(MAX_STORAGE_KEY_BYTES)?,
+        },
+        3 => StorageOperation::Clear,
+        _ => return Err(ProtocolError::InvalidPayload("storage mutation operation")),
+    })
+}
+
+fn decode_snapshot_applied(
+    reader: &mut WireReader<'_>,
+) -> Result<StateSnapshotApplied, ProtocolError> {
+    let applied = StateSnapshotApplied {
+        document: reader.document()?,
+        kind: reader.u8().and_then(decode_snapshot_kind)?,
+        version: reader.nonzero("state snapshot acknowledgement")?,
+    };
+    applied.validate()?;
+    Ok(applied)
 }
 
 pub(super) fn area_tag(area: StorageAreaKind) -> u8 {
@@ -251,10 +312,4 @@ fn decode_snapshot_kind(tag: u8) -> Result<StateSnapshotKind, ProtocolError> {
         3 => Ok(StateSnapshotKind::SessionStorage),
         _ => Err(ProtocolError::InvalidPayload("state snapshot kind")),
     }
-}
-
-fn nonzero(value: u64, field: &'static str) -> Result<u64, ProtocolError> {
-    (value != 0)
-        .then_some(value)
-        .ok_or(ProtocolError::InvalidPayload(field))
 }

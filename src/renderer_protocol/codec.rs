@@ -165,9 +165,12 @@ impl<R: Read> FrameReader<R> {
         decode_renderer(kind, &payload)
     }
 
-    fn read_frame(&mut self, direction: Direction) -> Result<(u16, Vec<u8>), ProtocolError> {
-        let mut header = [0_u8; HEADER_LENGTH];
-        self.inner.read_exact(&mut header)?;
+    /// Checks everything before the session, and returns the kind and payload length.
+    fn accept_kind(
+        &self,
+        header: &[u8; HEADER_LENGTH],
+        direction: Direction,
+    ) -> Result<(u16, u32), ProtocolError> {
         if header[..4] != MAGIC {
             return Err(ProtocolError::InvalidMagic);
         }
@@ -188,6 +191,14 @@ impl<R: Read> FrameReader<R> {
         if payload_length as usize > self.max_payload.min(payload_limit(kind)) {
             return Err(ProtocolError::PayloadTooLarge(payload_length));
         }
+        Ok((kind, payload_length))
+    }
+
+    fn read_frame(&mut self, direction: Direction) -> Result<(u16, Vec<u8>), ProtocolError> {
+        let mut header = [0_u8; HEADER_LENGTH];
+        self.inner.read_exact(&mut header)?;
+        let (kind, payload_length) = self.accept_kind(&header, direction)?;
+
         let session = get_u64(&header[16..24]);
         if session != self.session.get() {
             return Err(ProtocolError::WrongSession {
