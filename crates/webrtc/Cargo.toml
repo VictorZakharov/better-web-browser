@@ -16,3 +16,7 @@ serde_json.workspace = true
 # (Provenance: https://github.com/algesten/str0m)
 str0m = { version = "=0.26.0", default-features = false, features = ["wincrypto"] }
 windows.workspace = true
+
+# The limit is in clippy.toml.
+[lints.clippy]
+cognitive_complexity = "warn"

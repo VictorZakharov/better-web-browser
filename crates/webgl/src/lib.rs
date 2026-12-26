@@ -1,6 +1,8 @@
 //! Renderer-owned GLES2 contexts with a WebGL compatibility/zero-initialization boundary.
 //! ANGLE owns GLSL parsing, translation and driver calls. Browser handles never expose pointers.
 #![cfg(windows)]
+// Long scenarios with many checks are fine in tests.
+#![cfg_attr(test, allow(clippy::cognitive_complexity))]
 use mozangle::gles::ffi as gl;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};

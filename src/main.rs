@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// Long scenarios with many checks are fine in tests.
+#![cfg_attr(test, allow(clippy::cognitive_complexity))]
 
 // Page layout, style and parsing allocate constantly, and the Windows heap took about 10% of the
 // renderer's busy time on a large article. mimalloc cuts its CPU by about 16% for about 25% more

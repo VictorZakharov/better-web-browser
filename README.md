@@ -224,6 +224,7 @@ cargo test --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ./scripts/check-source-size.ps1
+./scripts/check-function-complexity.ps1
 ./scripts/prepare-v8.ps1 -Profile release
 ./scripts/prepare-angle.ps1
 ./scripts/prepare-dxc.ps1 -Profile release

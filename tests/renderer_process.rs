@@ -1,4 +1,6 @@
 #![cfg(target_os = "windows")]
+// Long scenarios with many checks are fine in tests.
+#![allow(clippy::cognitive_complexity)]
 
 #[path = "renderer_process/accessibility.rs"]
 mod accessibility;

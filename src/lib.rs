@@ -1,3 +1,5 @@
+// Long scenarios with many checks are fine in tests.
+#![cfg_attr(test, allow(clippy::cognitive_complexity))]
 pub mod branding;
 pub mod broadcast_channel;
 pub mod cache_storage;

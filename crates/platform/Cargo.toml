@@ -9,3 +9,7 @@ publish = false
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-sys.workspace = true
+
+# The limit is in clippy.toml.
+[lints.clippy]
+cognitive_complexity = "warn"

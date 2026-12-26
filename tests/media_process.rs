@@ -1,4 +1,6 @@
 #![cfg(target_os = "windows")]
+// Long scenarios with many checks are fine in tests.
+#![allow(clippy::cognitive_complexity)]
 
 use better_web_browser::media_process::{
     MediaLaunchOptions, MediaSession, MediaStartupFault, MediaWorkerState,

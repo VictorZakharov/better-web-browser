@@ -17,3 +17,7 @@ windows.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 # Build-only, MIT OR Apache-2.0; compiles the small ANGLE worker-delegate adapter.
 cc = "1.2"
+
+# The limit is in clippy.toml.
+[lints.clippy]
+cognitive_complexity = "warn"
