@@ -82,3 +82,4 @@
 - If any code path can open a browser window, stop and fix that path before running it. A visible launch is allowed only when the user explicitly requests one.
 - Keep repeated and long-running browser checks headless even when a single manual check might seem harmless; unexpected windows disrupt the user's desktop.
 - Run `cargo test --test renderer_process` and `cargo test --test live_runtime` as the normal Windows user (an escalated shell in Codex), while preserving their hidden `CREATE_NO_WINDOW` launch paths. The filesystem-sandbox identity cannot access the user's AppContainer profile and produces a false renderer-launch/profile-open failure.
+- Renderer tests must not depend on how far the parser gets before the first frame. Use `RendererSession` and the loaders from `tests/renderer_process/support`, and check a new test with `BREEZE_TEST_YIELDING_PARSER=1`, which makes the parser stop after every step, as on a very busy machine.

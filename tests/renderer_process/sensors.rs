@@ -2,7 +2,7 @@
 
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     DocumentId, SensorAction, SensorEvent, SensorKind, SensorPermission, SensorReading,
     SensorRequest, SensorUpdate,

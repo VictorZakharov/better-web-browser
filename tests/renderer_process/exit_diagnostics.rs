@@ -1,6 +1,5 @@
 //! Input can beat the UI's next event drain after a renderer has already exited.
 use super::support::*;
-use better_web_browser::renderer_process::RendererSession;
 use better_web_browser::renderer_protocol::{DocumentInput, ScrollInput, TestCommand};
 use std::time::{Duration, Instant};
 

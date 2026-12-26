@@ -1,6 +1,5 @@
 use super::support::*;
 use better_web_browser::engine::{ControlKind, DisplayItem};
-use better_web_browser::renderer_process::RendererSession;
 use better_web_browser::renderer_protocol::{DocumentNodeId, RendererPresentation};
 use std::time::{Duration, Instant};
 

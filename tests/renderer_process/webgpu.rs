@@ -2,7 +2,7 @@
 use super::support::*;
 use super::webgl::completed_page;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererSession, RendererState};
+use better_web_browser::renderer_process::RendererState;
 use std::time::Duration;
 
 #[test]

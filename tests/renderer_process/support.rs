@@ -1,4 +1,6 @@
-use better_web_browser::renderer_process::{RendererEvent, RendererLaunchOptions, RendererSession};
+#[path = "support/session.rs"]
+mod session;
+use better_web_browser::renderer_process::{RendererEvent, RendererLaunchOptions};
 use better_web_browser::renderer_protocol::{
     DocumentId, DocumentInput, DocumentNodeId, DocumentStart, DocumentState, FocusInput,
     InputModifiers, KeyPhase, KeyboardInput, NavigationCause, NavigationDisposition, PointerButton,
@@ -6,6 +8,7 @@ use better_web_browser::renderer_protocol::{
     RendererPresentation, TextInput,
 };
 use better_web_browser::storage::StorageAreaSnapshot;
+pub(crate) use session::RendererSession;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,6 +18,8 @@ pub(super) fn options() -> RendererLaunchOptions {
     let mut options = RendererLaunchOptions::new(env!("CARGO_BIN_EXE_better-web-browser"));
     options.test_mode = true;
     options.silent_audio = true;
+    // Runs the whole suite with an early paint between any two steps of the parser.
+    options.yielding_parser = std::env::var_os("BREEZE_TEST_YIELDING_PARSER").is_some();
     options.heartbeat_interval = Duration::from_millis(50);
     options.unresponsive_timeout = Duration::from_secs(2);
     options.unresponsive_kill_timeout = Duration::from_millis(500);

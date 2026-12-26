@@ -1,5 +1,6 @@
+use super::support::RendererSession;
 use super::{SERIAL, options};
-use better_web_browser::renderer_process::{RendererSession, RendererState};
+use better_web_browser::renderer_process::RendererState;
 use better_web_browser::renderer_protocol::TestCommand;
 
 #[test]

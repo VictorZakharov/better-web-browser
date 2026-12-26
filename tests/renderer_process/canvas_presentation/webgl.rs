@@ -2,7 +2,7 @@
 use super::super::support::*;
 use super::modern_images::completed;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use std::time::Duration;
 
 #[test]

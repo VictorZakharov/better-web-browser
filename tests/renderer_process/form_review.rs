@@ -1,7 +1,6 @@
 //! Review regressions exercised through hidden renderer input and presentation.
 use super::support::*;
 use better_web_browser::engine::{ControlKind, ControlSpec, DisplayItem};
-use better_web_browser::renderer_process::RendererSession;
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::time::Duration;
 

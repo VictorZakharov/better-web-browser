@@ -1,5 +1,4 @@
 use super::support::*;
-use better_web_browser::renderer_process::RendererSession;
 
 #[test]
 fn crypto_randomness_contract_runs_inside_app_container() {

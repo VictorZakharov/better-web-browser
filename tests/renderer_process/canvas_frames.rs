@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::RendererPresentation;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -217,7 +217,10 @@ fn root_and_child_canvas_bitmaps_are_deferred_within_the_wire_budget() {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut session = RendererSession::launch(options()).expect("launch hidden renderer");
+    let mut launch = options();
+    // Four 2048-pixel bitmaps take a debug build about two seconds on a busy machine.
+    launch.unresponsive_timeout = Duration::from_secs(10);
+    let mut session = RendererSession::launch(launch).expect("launch hidden renderer");
     let initial = load_html_document(
         &session,
         244,

@@ -111,9 +111,10 @@ pub use input::{
 };
 pub use message::{
     BrowserMessage, BrowsingContextId, ContainmentReport, Nonce,
-    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PROTOCOL_ERROR,
-    RENDERER_DIAGNOSTIC_TASK_STAGE, RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic,
-    RendererLimits, RendererMessage, RendererSessionId, RestrictionReport, TestCommand,
+    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PARSER_YIELDED,
+    RENDERER_DIAGNOSTIC_PROTOCOL_ERROR, RENDERER_DIAGNOSTIC_TASK_STAGE,
+    RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic, RendererLimits, RendererMessage,
+    RendererSessionId, RestrictionReport, TestCommand,
 };
 pub use presentation::{
     AttributeDiagnostics, CustomPropertyDiagnostics, HistoryAction, ItemBase,

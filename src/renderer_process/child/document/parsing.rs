@@ -23,6 +23,7 @@ impl DocumentRuntime {
         outcome: &mut ScriptOutcome,
     ) -> Result<(), String> {
         let started = Instant::now();
+        let mut yielded = false;
         while self.parser.is_some() {
             self.collect_document_stream_changes();
             if self.parser.is_none() {
@@ -43,7 +44,8 @@ impl DocumentRuntime {
                 connection.send_policy_updates(self.id, outcome)?;
                 if self.parser_scripts.blocked() {
                     self.start_presentational_preloads(connection)?;
-                    if started.elapsed() >= Duration::from_millis(8) {
+                    if started.elapsed() >= connection.parser_slice() {
+                        yielded = true;
                         break;
                     }
                     continue;
@@ -164,11 +166,22 @@ impl DocumentRuntime {
             connection.send_policy_updates(self.id, outcome)?;
             self.start_presentational_preloads(connection)?;
             self.sync_script_layout_page();
-            if started.elapsed() >= Duration::from_millis(8) {
+            if started.elapsed() >= connection.parser_slice() {
+                yielded = true;
                 break;
             }
         }
         self.merge_parser_render_changes(outcome);
+        if connection.reports_parser_yields() {
+            if yielded && self.parser.is_some() {
+                connection.report_parser_yield();
+                self.rendering.parser_yielded = true;
+            } else if std::mem::take(&mut self.rendering.parser_yielded) {
+                // Presents where a parser that never paused would have. A document that is
+                // still streaming in keeps its usual frame spacing.
+                self.rendering.frame_requested |= self.navigation.is_none();
+            }
+        }
         Ok(())
     }
 

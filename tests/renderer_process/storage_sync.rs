@@ -1,6 +1,6 @@
 //! Two real hidden AppContainer renderers sharing the production storage authority.
 use super::support::*;
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::{
     BrowsingContextId, DocumentId, PresentationAcknowledgement,
 };
@@ -30,6 +30,8 @@ impl Tab {
     fn load_at(hub: &StorageCoordinator, id: u64, url: &str, html: &str) -> Self {
         let document = DocumentId::new(id).unwrap();
         let mut launch = options();
+        // Copying full-quota values takes a debug build seconds on a busy machine.
+        launch.unresponsive_timeout = Duration::from_secs(10);
         launch.browsing_context = BrowsingContextId::new(id).unwrap();
         let session = RendererSession::launch(launch).expect("launch hidden renderer");
         let mut start = document_start(document, html.len());

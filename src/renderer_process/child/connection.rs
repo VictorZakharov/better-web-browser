@@ -40,9 +40,10 @@ use super::handle_test;
 use crate::limits::MAX_RENDERER_PRESENTATION_BYTES;
 use crate::renderer_protocol::{
     BrowserMessage, DocumentId, DocumentStart, FrameReader, FrameWriter, ProtocolError,
-    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PROTOCOL_ERROR,
-    RENDERER_DIAGNOSTIC_TASK_STAGE, RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic,
-    RendererMessage, RendererPresentation, TestCommand, TransferAssembler, TransferChunk,
+    RENDERER_DIAGNOSTIC_INTERNAL_ERROR, RENDERER_DIAGNOSTIC_PARSER_YIELDED,
+    RENDERER_DIAGNOSTIC_PROTOCOL_ERROR, RENDERER_DIAGNOSTIC_TASK_STAGE,
+    RENDERER_DIAGNOSTIC_TASK_STARTED, RendererDiagnostic, RendererMessage, RendererPresentation,
+    TestCommand, TransferAssembler, TransferChunk,
 };
 use std::collections::VecDeque;
 use std::fs::File;
@@ -55,6 +56,8 @@ pub(super) struct ChildConnection {
     writer: writer::SharedWriter,
     stages: stage_reports::StageReports,
     test_mode: bool,
+    /// How long the parser works before the page may paint.
+    parser_slice: Duration,
     stopping: bool,
     /// See `BrowserMessage::AccessibilityPolicy`; new documents start with it.
     accessibility_enabled: bool,
@@ -79,12 +82,26 @@ pub(super) struct ChildConnection {
 }
 
 impl ChildConnection {
+    pub(super) fn parser_slice(&self) -> Duration {
+        self.parser_slice
+    }
+
+    /// Lets tests tell an early frame from one that the document had to wait at.
+    pub(super) fn report_parser_yield(&mut self) {
+        self.send_diagnostic(RENDERER_DIAGNOSTIC_PARSER_YIELDED, "");
+    }
+
+    pub(super) fn reports_parser_yields(&self) -> bool {
+        self.test_mode
+    }
+
     pub(super) fn new(
         reader: FrameReader<File>,
         writer: FrameWriter<File>,
         test_mode: bool,
         text: RendererTextSystem,
         media: Option<crate::media_process::MediaClient>,
+        parser_slice: Duration,
     ) -> Self {
         let writer = writer::SharedWriter::new(writer);
         let media = media.map(|client| media::AsyncMediaClient::new(client, writer.clone()));
@@ -100,6 +117,7 @@ impl ChildConnection {
             writer,
             stages,
             test_mode,
+            parser_slice,
             stopping: false,
             accessibility_enabled: false,
             pending: VecDeque::new(),

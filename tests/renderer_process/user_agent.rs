@@ -1,6 +1,5 @@
 use super::support::*;
 use better_web_browser::branding::UserAgentMode;
-use better_web_browser::renderer_process::RendererSession;
 
 #[test]
 fn selected_identity_reaches_each_isolated_document_realm() {

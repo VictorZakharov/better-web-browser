@@ -49,6 +49,8 @@ pub struct RendererLaunchOptions {
     pub unresponsive_kill_timeout: Duration,
     pub first_presentation_timeout: Duration,
     pub test_mode: bool,
+    /// Tests only: the parser yields to painting after every step, as it does on a busy machine.
+    pub yielding_parser: bool,
     pub enable_media: bool,
     pub silent_audio: bool,
     pub muted_audio: bool,
@@ -69,6 +71,7 @@ impl RendererLaunchOptions {
             unresponsive_kill_timeout: RENDERER_UNRESPONSIVE_KILL_TIMEOUT,
             first_presentation_timeout: RENDERER_FIRST_PRESENTATION_TIMEOUT,
             test_mode: false,
+            yielding_parser: false,
             enable_media: false,
             silent_audio: false,
             muted_audio: false,
@@ -238,6 +241,9 @@ fn command_line(
     );
     if options.test_mode {
         command.push_str(" --renderer-test-mode");
+        if options.yielding_parser {
+            command.push_str(" --renderer-yielding-parser");
+        }
     }
     if let Some(media) = media {
         let handles = media.renderer_handles();

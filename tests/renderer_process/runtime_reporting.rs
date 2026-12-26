@@ -1,6 +1,6 @@
 use super::support::*;
 use better_web_browser::limits::{MAX_RUNTIME_REPORT_ENTRIES, MAX_RUNTIME_REPORT_TEXT_BYTES};
-use better_web_browser::renderer_process::{RendererEvent, RendererSession};
+use better_web_browser::renderer_process::RendererEvent;
 use better_web_browser::renderer_protocol::PresentationAcknowledgement;
 use std::time::Duration;
 

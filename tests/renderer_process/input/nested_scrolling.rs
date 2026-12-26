@@ -213,7 +213,7 @@ fn canceling_a_native_wheel_prevents_the_scroll_default_action() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let session = RendererSession::launch(options()).expect("hidden renderer");
-    let initial = load_html_document(
+    let initial = load_scripted_html_document(
         &session,
         161,
         r#"<!doctype html><style>body{margin:0}
@@ -223,14 +223,6 @@ fn canceling_a_native_wheel_prevents_the_scroll_default_action() {
             e.preventDefault(); document.getElementById('status').textContent='cancelled:'+document.getElementById('pane').scrollTop+':'+e.isTrusted;
         },{passive:false});</script>"#,
     );
-    session
-        .acknowledge_presentation(PresentationAcknowledgement {
-            document: initial.document,
-            revision: initial.revision,
-            presented: true,
-            controls_applied: true,
-        })
-        .unwrap();
     session
         .send_input(wheel(initial.document, 1, 75.0))
         .unwrap();

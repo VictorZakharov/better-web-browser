@@ -25,6 +25,8 @@ pub(super) struct RenderBlocking {
     pub(super) script_frame_delayed: bool,
     /// The browser asked for the next frame now, as for an assistive technology's first tree.
     pub(super) frame_requested: bool,
+    /// Test mode only: the parser stopped because its time was up, and has not gone on yet.
+    pub(super) parser_yielded: bool,
     /// Since when layout waits for changes nobody can see; see `unseen_layout`.
     pub(super) unseen_since: Option<Instant>,
     /// When the parser last received streamed document input, while more is expected.
@@ -42,6 +44,7 @@ impl Default for RenderBlocking {
             frame_delayed: false,
             script_frame_delayed: false,
             frame_requested: false,
+            parser_yielded: false,
             unseen_since: None,
             parser_input: None,
         }

@@ -7,6 +7,7 @@ pub(super) struct ChildOptions {
     pub(super) user_agent_mode: crate::branding::UserAgentMode,
     pub(super) memory_budget: crate::renderer_budget::RendererBudget,
     pub(super) test_mode: bool,
+    pub(super) yielding_parser: bool,
     pub(super) fault: Option<StartupFault>,
     pub(super) media: Option<media::ChildMediaOptions>,
 }
@@ -62,14 +63,15 @@ impl ChildOptions {
             })
             .transpose()?
             .unwrap_or_default();
+        let given = |name: &str| arguments.iter().any(|argument| argument == name);
+        let test_mode = given("--renderer-test-mode");
         Ok(Self {
             nonce,
             session,
             user_agent_mode,
             memory_budget,
-            test_mode: arguments
-                .iter()
-                .any(|argument| argument == "--renderer-test-mode"),
+            test_mode,
+            yielding_parser: test_mode && given("--renderer-yielding-parser"),
             fault,
             media: media::ChildMediaOptions::parse(arguments)?,
         })

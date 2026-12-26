@@ -113,9 +113,7 @@ mod webgpu;
 mod xhr_reuse;
 
 use better_web_browser::engine::DisplayItem;
-use better_web_browser::renderer_process::{
-    RendererEvent, RendererExitReason, RendererSession, RendererState,
-};
+use better_web_browser::renderer_process::{RendererEvent, RendererExitReason, RendererState};
 use better_web_browser::renderer_protocol::{BrowsingContextId, TestCommand};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
