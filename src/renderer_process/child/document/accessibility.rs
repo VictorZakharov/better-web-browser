@@ -154,6 +154,33 @@ fn collect_bounds(
         }
     }
 
+    union_image_bounds(&mut bounds, page, layout);
+
+    let descendants = Node::composed_descendants(&page.dom.document).collect::<Vec<_>>();
+    for node in descendants.iter().rev() {
+        if let Some(rect) = bounds.get(&node.id()).copied()
+            && let Some(parent) = Node::composed_parent(node)
+        {
+            union_bound(&mut bounds, parent.id(), rect);
+        }
+    }
+    bounds.insert(
+        page.dom.document.id(),
+        RectF {
+            x: 0.0,
+            y: 0.0,
+            width: viewport.width,
+            height: viewport.height,
+        },
+    );
+    bounds
+}
+
+fn union_image_bounds(
+    bounds: &mut crate::engine::dom::node::NodeMap<NodeId, RectF>,
+    page: &Page,
+    layout: &crate::engine::LayoutOutput,
+) {
     // Image display items don't carry an interaction target. Match the renderer-owned image URL
     // and alternative text in DOM order; decorative/mask images have an empty alternative.
     let images = layout
@@ -182,28 +209,9 @@ fn collect_bounds(
             !used[*index] && item.1 == alternative && url.as_deref().is_none_or(|url| item.0 == url)
         }) {
             used[index] = true;
-            union_bound(&mut bounds, node.id(), *rect);
+            union_bound(bounds, node.id(), *rect);
         }
     }
-
-    let descendants = Node::composed_descendants(&page.dom.document).collect::<Vec<_>>();
-    for node in descendants.iter().rev() {
-        if let Some(rect) = bounds.get(&node.id()).copied()
-            && let Some(parent) = Node::composed_parent(node)
-        {
-            union_bound(&mut bounds, parent.id(), rect);
-        }
-    }
-    bounds.insert(
-        page.dom.document.id(),
-        RectF {
-            x: 0.0,
-            y: 0.0,
-            width: viewport.width,
-            height: viewport.height,
-        },
-    );
-    bounds
 }
 
 fn union_bound(

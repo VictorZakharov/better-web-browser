@@ -12,27 +12,10 @@ impl DocumentRuntime {
         previous_scroll_timer: Option<Option<u64>>,
         connection: &mut ChildConnection,
     ) -> Result<Option<AdvanceResult>, String> {
-        let needs_present = wheel.is_some() || force_accessibility_update
-            || self.pending_viewport_scroll_event
-            || outcome.render_requested
-            || outcome.executed > 0
-            || !outcome.errors.is_empty()
-            || !outcome.console.is_empty()
-            || !outcome.diagnostics.is_empty()
-            || outcome.navigation_url.is_some()
-            // Quiet input can queue a form-navigation task. Geometry observers already
-            // publish their own wakeup after sampling; do not bypass that checkpoint.
-            || (!self.has_pending_geometry_observers()
-                && self.next_timer_micros().is_some_and(|next| {
-                    previous_scroll_timer.is_none_or(|previous| {
-                        previous.is_none_or(|previous| next < previous)
-                    })
-                }))
-            || outcome.viewport_scroll_y.is_some()
-            || outcome.viewport_wheel_delta_y != 0.0
-            || !outcome.history_actions.is_empty()
-            || !outcome.cookie_updates.is_empty();
-        if !needs_present {
+        if !(wheel.is_some()
+            || force_accessibility_update
+            || self.needs_presentation(&outcome, previous_scroll_timer))
+        {
             return Ok(None);
         }
         let (style, style_time) = if outcome.render_requested {
@@ -97,6 +80,32 @@ impl DocumentRuntime {
         }
         self.presentation(outcome, style, load, connection, wheel)
             .map(Some)
+    }
+
+    fn needs_presentation(
+        &mut self,
+        outcome: &ScriptOutcome,
+        previous_scroll_timer: Option<Option<u64>>,
+    ) -> bool {
+        self.pending_viewport_scroll_event
+            || outcome.render_requested
+            || outcome.executed > 0
+            || !outcome.errors.is_empty()
+            || !outcome.console.is_empty()
+            || !outcome.diagnostics.is_empty()
+            || outcome.navigation_url.is_some()
+            // Quiet input can queue a form-navigation task. Geometry observers already
+            // publish their own wakeup after sampling; do not bypass that checkpoint.
+            || (!self.has_pending_geometry_observers()
+                && self.next_timer_micros().is_some_and(|next| {
+                    previous_scroll_timer.is_none_or(|previous| {
+                        previous.is_none_or(|previous| next < previous)
+                    })
+                }))
+            || outcome.viewport_scroll_y.is_some()
+            || outcome.viewport_wheel_delta_y != 0.0
+            || !outcome.history_actions.is_empty()
+            || !outcome.cookie_updates.is_empty()
     }
 
     pub(super) fn refresh_input_styles(

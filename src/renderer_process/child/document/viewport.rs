@@ -133,27 +133,12 @@ impl DocumentRuntime {
             })?
             .outcome;
         self.admit_user_input_outcome(&mut outcome, connection)?;
-        // The cascade sees the style width, never the layout width: a classic scrollbar that
-        // appears or disappears narrows layout without changing media queries or viewport
-        // units. Keep cached styles then, and refresh only what resize handlers invalidated.
-        let same_environment = same_style_environment(&previous, &viewport);
-        let resized_only = same_style_environment(
-            &crate::renderer_protocol::PresentedViewport {
-                style_width: viewport.style_width,
-                height: viewport.height,
-                ..previous
-            },
+        let invalidation = resize_invalidation(
+            &previous,
             &viewport,
+            &outcome.invalidation,
+            self.page.dom.document.id(),
         );
-        let invalidation = if same_environment || resized_only {
-            // A new size answers media queries again; the cascade finds the styles that used it.
-            crate::engine::invalidation::RenderInvalidation {
-                rebuild_style_rules: outcome.invalidation.rebuild_style_rules || !same_environment,
-                ..outcome.invalidation.clone()
-            }
-        } else {
-            crate::engine::invalidation::RenderInvalidation::full(self.page.dom.document.id())
-        };
         let style = self.page.refresh_resources_after_invalidation_for_viewport(
             viewport.style_width,
             viewport.height,
@@ -178,4 +163,33 @@ fn same_style_environment(
         && previous.height == next.height
         && previous.dpi == next.dpi
         && previous.prefers_dark_color_scheme == next.prefers_dark_color_scheme
+}
+
+fn resize_invalidation(
+    previous: &crate::renderer_protocol::PresentedViewport,
+    viewport: &crate::renderer_protocol::PresentedViewport,
+    handlers: &crate::engine::invalidation::RenderInvalidation,
+    root: crate::engine::dom::NodeId,
+) -> crate::engine::invalidation::RenderInvalidation {
+    // The cascade sees the style width, never the layout width: a classic scrollbar that
+    // appears or disappears narrows layout without changing media queries or viewport
+    // units. Keep cached styles then, and refresh only what resize handlers invalidated.
+    let same_environment = same_style_environment(previous, viewport);
+    let resized_only = same_style_environment(
+        &crate::renderer_protocol::PresentedViewport {
+            style_width: viewport.style_width,
+            height: viewport.height,
+            ..*previous
+        },
+        viewport,
+    );
+    if same_environment || resized_only {
+        // A new size answers media queries again; the cascade finds the styles that used it.
+        crate::engine::invalidation::RenderInvalidation {
+            rebuild_style_rules: handlers.rebuild_style_rules || !same_environment,
+            ..handlers.clone()
+        }
+    } else {
+        crate::engine::invalidation::RenderInvalidation::full(root)
+    }
 }

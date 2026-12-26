@@ -22,155 +22,7 @@ impl DocumentRuntime {
         connection: &mut ChildConnection,
         outcome: &mut ScriptOutcome,
     ) -> Result<(), String> {
-        let started = Instant::now();
-        let mut yielded = false;
-        while self.parser.is_some() {
-            self.collect_document_stream_changes();
-            if self.parser.is_none() {
-                break;
-            }
-            self.prepare_document_streams();
-            if !self.parser_runnable() {
-                break;
-            }
-            if outcome.navigation_url.is_some() {
-                break;
-            }
-            if self.parser_scripts.blocked() {
-                if !self.parser_scripts.blocking_ready() || self.parser_stylesheets_pending() {
-                    break;
-                }
-                self.execute_pending_parser_script(connection, outcome)?;
-                connection.send_policy_updates(self.id, outcome)?;
-                if self.parser_scripts.blocked() {
-                    self.start_presentational_preloads(connection)?;
-                    if started.elapsed() >= connection.parser_slice() {
-                        yielded = true;
-                        break;
-                    }
-                    continue;
-                }
-            }
-            self.update_render_blockers();
-            let previous_links = self
-                .stylesheet_nodes()
-                .iter()
-                .map(|node| (node.id(), node.subtree_mutation_version()))
-                .collect::<Vec<_>>();
-            let parser = self.parser.as_mut().expect("active parser");
-            let pending_checkpoint = parser.next.is_some();
-            let previous_version = parser.parser.dom().mutation_version();
-            let previous_quirks = parser.parser.dom().quirks_mode.get();
-            let step = parser
-                .next
-                .take()
-                .unwrap_or_else(|| parser.parser.advance());
-            let quirks_changed = previous_quirks != parser.parser.dom().quirks_mode.get();
-            let dom_changed = pending_checkpoint
-                || previous_version != parser.parser.dom().mutation_version()
-                || quirks_changed;
-            self.page
-                .dom
-                .quirks_mode
-                .set(parser.parser.dom().quirks_mode.get());
-            self.page
-                .dom
-                .errors
-                .replace(parser.parser.dom().errors.borrow().clone());
-            if dom_changed {
-                self.page.discover_parsed_resources();
-                self.record_parser_stylesheets(&previous_links);
-                let registration_roots = self.page.dom.take_parser_registration_roots();
-                if let Some(runtime) = self.script_runtime.as_mut() {
-                    runtime.set_quirks_mode(
-                        self.page.dom.quirks_mode.get()
-                            != html5ever::tree_builder::QuirksMode::NoQuirks,
-                    );
-                    merge_outcome(
-                        outcome,
-                        runtime.parser_dom_changed(
-                            self.page.dom.take_parser_mutations(),
-                            registration_roots,
-                        ),
-                        self.page.dom.document.id(),
-                    );
-                }
-                if let Some(url) = self.page.immediate_refresh_url() {
-                    outcome.navigation_url = Some(url);
-                    break;
-                }
-                // Quirks mode changes how existing rules match. Structural edits are
-                // scoped from the parser's own journal after this loop.
-                if quirks_changed {
-                    outcome.request_full_render();
-                    outcome.invalidation = crate::engine::invalidation::RenderInvalidation::full(
-                        self.page.dom.document.id(),
-                    );
-                }
-            }
-            match step {
-                ParserStep::CspMeta(node) => {
-                    if let Some(runtime) = self.script_runtime.as_mut() {
-                        merge_outcome(
-                            outcome,
-                            runtime.process_parser_csp_meta(&node)?,
-                            self.page.dom.document.id(),
-                        );
-                    }
-                }
-                ParserStep::CustomElement(node) => {
-                    self.construct_parser_element(node, outcome);
-                }
-                ParserStep::Encoding(label) => {
-                    self.parser_encoding(&label);
-                    if self.encoding_restart_pending() {
-                        break;
-                    }
-                }
-                ParserStep::NeedInput => {}
-                ParserStep::Script(node) => {
-                    let import_map = self
-                        .script_runtime
-                        .as_mut()
-                        .and_then(|runtime| runtime.process_parser_import_map(&node));
-                    if let Some(import_map) = import_map {
-                        merge_outcome(outcome, import_map, self.page.dom.document.id());
-                    } else if let Some(script) = self.page.prepare_parser_script(node) {
-                        if let Some(runtime) = self.script_runtime.as_mut() {
-                            runtime.mark_parser_script_prepared(&script.node);
-                        }
-                        self.parser_scripts.enqueue(script);
-                    }
-                }
-                ParserStep::End => {
-                    self.parser = None;
-                    if self
-                        .navigation
-                        .as_ref()
-                        .is_some_and(|input| input.decoder.ended())
-                    {
-                        self.navigation = None;
-                    }
-                    self.parser_scripts.set_parsing(false);
-                    if let Some(runtime) = self.script_runtime.as_mut() {
-                        runtime
-                            .set_deferred_scripts_pending(self.parser_scripts.deferred_pending());
-                        merge_outcome(
-                            outcome,
-                            runtime.finish_document_lifecycle(),
-                            self.page.dom.document.id(),
-                        );
-                    }
-                }
-            }
-            connection.send_policy_updates(self.id, outcome)?;
-            self.start_presentational_preloads(connection)?;
-            self.sync_script_layout_page();
-            if started.elapsed() >= connection.parser_slice() {
-                yielded = true;
-                break;
-            }
-        }
+        let yielded = self.run_parser(connection, outcome)?;
         self.merge_parser_render_changes(outcome);
         if connection.reports_parser_yields() {
             if yielded && self.parser.is_some() {
@@ -183,6 +35,195 @@ impl DocumentRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Returns whether the parser stopped only because its time slice ended.
+    fn run_parser(
+        &mut self,
+        connection: &mut ChildConnection,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<bool, String> {
+        let started = Instant::now();
+        while self.parser_may_step(outcome) {
+            if self.parser_scripts.blocked() && !self.run_blocking_script(connection, outcome)? {
+                if started.elapsed() >= connection.parser_slice() {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if !self.step_parser(outcome)? {
+                break;
+            }
+            connection.send_policy_updates(self.id, outcome)?;
+            self.start_presentational_preloads(connection)?;
+            self.sync_script_layout_page();
+            if started.elapsed() >= connection.parser_slice() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn parser_may_step(&mut self, outcome: &ScriptOutcome) -> bool {
+        if self.parser.is_none() {
+            return false;
+        }
+        self.collect_document_stream_changes();
+        if self.parser.is_none() {
+            return false;
+        }
+        self.prepare_document_streams();
+        self.parser_runnable() && outcome.navigation_url.is_none()
+    }
+
+    /// Runs the ready script that blocks the parser. Returns whether the parser may go on.
+    fn run_blocking_script(
+        &mut self,
+        connection: &mut ChildConnection,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<bool, String> {
+        self.execute_pending_parser_script(connection, outcome)?;
+        connection.send_policy_updates(self.id, outcome)?;
+        if self.parser_scripts.blocked() {
+            self.start_presentational_preloads(connection)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Takes one parser step. Returns false when the document must navigate or restart instead.
+    fn step_parser(&mut self, outcome: &mut ScriptOutcome) -> Result<bool, String> {
+        self.update_render_blockers();
+        let previous_links = self
+            .stylesheet_nodes()
+            .iter()
+            .map(|node| (node.id(), node.subtree_mutation_version()))
+            .collect::<Vec<_>>();
+        let parser = self.parser.as_mut().expect("active parser");
+        let pending_checkpoint = parser.next.is_some();
+        let previous_version = parser.parser.dom().mutation_version();
+        let previous_quirks = parser.parser.dom().quirks_mode.get();
+        let step = parser
+            .next
+            .take()
+            .unwrap_or_else(|| parser.parser.advance());
+        let quirks_changed = previous_quirks != parser.parser.dom().quirks_mode.get();
+        let dom_changed = pending_checkpoint
+            || previous_version != parser.parser.dom().mutation_version()
+            || quirks_changed;
+        self.page
+            .dom
+            .quirks_mode
+            .set(parser.parser.dom().quirks_mode.get());
+        self.page
+            .dom
+            .errors
+            .replace(parser.parser.dom().errors.borrow().clone());
+        if dom_changed && !self.publish_parser_changes(&previous_links, quirks_changed, outcome) {
+            return Ok(false);
+        }
+        self.apply_parser_step(step, outcome)
+    }
+
+    /// Returns false when a refresh pragma navigates away at once.
+    fn publish_parser_changes(
+        &mut self,
+        previous_links: &[(crate::engine::dom::NodeId, u64)],
+        quirks_changed: bool,
+        outcome: &mut ScriptOutcome,
+    ) -> bool {
+        self.page.discover_parsed_resources();
+        self.record_parser_stylesheets(previous_links);
+        let registration_roots = self.page.dom.take_parser_registration_roots();
+        if let Some(runtime) = self.script_runtime.as_mut() {
+            runtime.set_quirks_mode(
+                self.page.dom.quirks_mode.get() != html5ever::tree_builder::QuirksMode::NoQuirks,
+            );
+            merge_outcome(
+                outcome,
+                runtime
+                    .parser_dom_changed(self.page.dom.take_parser_mutations(), registration_roots),
+                self.page.dom.document.id(),
+            );
+        }
+        if let Some(url) = self.page.immediate_refresh_url() {
+            outcome.navigation_url = Some(url);
+            return false;
+        }
+        // Quirks mode changes how existing rules match. Structural edits are
+        // scoped from the parser's own journal after this loop.
+        if quirks_changed {
+            outcome.request_full_render();
+            outcome.invalidation =
+                crate::engine::invalidation::RenderInvalidation::full(self.page.dom.document.id());
+        }
+        true
+    }
+
+    fn apply_parser_step(
+        &mut self,
+        step: ParserStep,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<bool, String> {
+        match step {
+            ParserStep::CspMeta(node) => {
+                if let Some(runtime) = self.script_runtime.as_mut() {
+                    merge_outcome(
+                        outcome,
+                        runtime.process_parser_csp_meta(&node)?,
+                        self.page.dom.document.id(),
+                    );
+                }
+            }
+            ParserStep::CustomElement(node) => self.construct_parser_element(node, outcome),
+            ParserStep::Encoding(label) => {
+                self.parser_encoding(&label);
+                return Ok(!self.encoding_restart_pending());
+            }
+            ParserStep::NeedInput => {}
+            ParserStep::Script(node) => self.prepare_parsed_script(node, outcome),
+            ParserStep::End => self.finish_parsing(outcome),
+        }
+        Ok(true)
+    }
+
+    fn prepare_parsed_script(
+        &mut self,
+        node: crate::engine::dom::NodeRef,
+        outcome: &mut ScriptOutcome,
+    ) {
+        let import_map = self
+            .script_runtime
+            .as_mut()
+            .and_then(|runtime| runtime.process_parser_import_map(&node));
+        if let Some(import_map) = import_map {
+            merge_outcome(outcome, import_map, self.page.dom.document.id());
+        } else if let Some(script) = self.page.prepare_parser_script(node) {
+            if let Some(runtime) = self.script_runtime.as_mut() {
+                runtime.mark_parser_script_prepared(&script.node);
+            }
+            self.parser_scripts.enqueue(script);
+        }
+    }
+
+    fn finish_parsing(&mut self, outcome: &mut ScriptOutcome) {
+        self.parser = None;
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|input| input.decoder.ended())
+        {
+            self.navigation = None;
+        }
+        self.parser_scripts.set_parsing(false);
+        if let Some(runtime) = self.script_runtime.as_mut() {
+            runtime.set_deferred_scripts_pending(self.parser_scripts.deferred_pending());
+            merge_outcome(
+                outcome,
+                runtime.finish_document_lifecycle(),
+                self.page.dom.document.id(),
+            );
+        }
     }
 
     /// Scopes the next checkpoint to what the parser touched, including content inserted
@@ -254,12 +295,11 @@ impl DocumentRuntime {
             runtime.execute_parser_element(node, parser.parser, prepare, self.page.scripts.len());
         parser.parser = result.parser;
         self.parser = Some(parser);
-        for (script, executed) in result.prepared {
-            self.page.scripts.push(script.clone());
-            if !executed {
-                self.parser_scripts.enqueue(script);
-            }
-        }
+        super::parser_scripts::admit_written_scripts(
+            &mut self.page,
+            &mut self.parser_scripts,
+            result.prepared,
+        );
         if result.mutated {
             self.page.discover_parsed_resources();
             self.record_written_stylesheets(result.stylesheets);
