@@ -69,6 +69,48 @@ impl BrowserState {
         }
     }
 
+    /// Mirrors a page's value and selection into its native control, unless the control is newer.
+    unsafe fn install_text_selection(&mut self, index: usize, update: &TextSelectionUpdate) {
+        let control = &self.page_controls[index];
+        if !page_controls::selection::is_text_edit(control.spec.kind)
+            || !sequence_is_current(
+                update.observed_input_sequence,
+                self.renderer_input_sequence,
+                control.last_native_input_sequence,
+                control.last_renderer_selection_sequence,
+            )
+        {
+            self.pending_text_selections.remove(&update.target);
+            return;
+        }
+        let window = control.window;
+        let kind = control.spec.kind;
+        let previous_suppression = self.suppress_page_control_focus;
+        self.suppress_page_control_focus = true;
+        page_controls::selection::sync_html_value(window, kind, &update.value);
+        let applied = page_controls::selection::apply_html_selection(
+            window,
+            kind,
+            update.selection_start,
+            update.selection_end,
+            update.direction == TextSelectionDirection::Backward,
+        );
+        self.suppress_page_control_focus = previous_suppression;
+        let native = page_controls::selection::read_edit_selection(window);
+        self.page_controls[index]
+            .last_text
+            .clone_from(&update.value);
+        self.page_controls[index]
+            .spec
+            .value
+            .clone_from(&update.value);
+        self.page_controls[index].last_selection = applied;
+        self.page_controls[index].last_native_selection = native;
+        self.page_controls[index].last_direction = update.direction;
+        self.page_controls[index].last_renderer_selection_sequence = update.observed_input_sequence;
+        self.pending_text_selections.remove(&update.target);
+    }
+
     pub(in crate::windows_app) unsafe fn apply_text_selection_update(
         &mut self,
         update: TextSelectionUpdate,
@@ -93,45 +135,7 @@ impl BrowserState {
             })
             .flatten();
         if let Some(index) = matching {
-            let control = &self.page_controls[index];
-            if !page_controls::selection::is_text_edit(control.spec.kind)
-                || !sequence_is_current(
-                    update.observed_input_sequence,
-                    self.renderer_input_sequence,
-                    control.last_native_input_sequence,
-                    control.last_renderer_selection_sequence,
-                )
-            {
-                self.pending_text_selections.remove(&update.target);
-                return;
-            }
-            let window = control.window;
-            let kind = control.spec.kind;
-            let previous_suppression = self.suppress_page_control_focus;
-            self.suppress_page_control_focus = true;
-            page_controls::selection::sync_html_value(window, kind, &update.value);
-            let applied = page_controls::selection::apply_html_selection(
-                window,
-                kind,
-                update.selection_start,
-                update.selection_end,
-                update.direction == TextSelectionDirection::Backward,
-            );
-            self.suppress_page_control_focus = previous_suppression;
-            let native = page_controls::selection::read_edit_selection(window);
-            self.page_controls[index]
-                .last_text
-                .clone_from(&update.value);
-            self.page_controls[index]
-                .spec
-                .value
-                .clone_from(&update.value);
-            self.page_controls[index].last_selection = applied;
-            self.page_controls[index].last_native_selection = native;
-            self.page_controls[index].last_direction = update.direction;
-            self.page_controls[index].last_renderer_selection_sequence =
-                update.observed_input_sequence;
-            self.pending_text_selections.remove(&update.target);
+            self.install_text_selection(index, &update);
             return;
         }
         // A parser script can set selection before the first native ControlSpec.

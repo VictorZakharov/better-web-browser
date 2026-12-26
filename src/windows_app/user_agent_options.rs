@@ -39,24 +39,19 @@ fn mode_for_command(command: usize) -> Option<UserAgentMode> {
 }
 
 impl BrowserState {
-    pub(super) unsafe fn open_user_agent_options(&mut self) {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            self.set_status(&last_error("create User-Agent options menu"));
-            return;
-        }
-        let selected = self.app.selected_user_agent_mode.get();
+    /// Adds both groups of choices. An error names the call that failed.
+    unsafe fn append_choices(
+        menu: Hmenu,
+        selected: UserAgentMode,
+        selected_budget: RendererBudget,
+    ) -> Result<(), String> {
         for (id, mode) in CHOICES {
             let label = wide(mode.label());
             let flags = MF_STRING | if mode == selected { MF_CHECKED } else { 0 };
             if AppendMenuW(menu, flags, id, label.as_ptr()) == 0 {
-                self.set_status(&last_error("add User-Agent option"));
-                DestroyMenu(menu);
-                return;
+                return Err(last_error("add User-Agent option"));
             }
         }
-
-        let selected_budget = self.app.selected_memory_budget.get();
         for (id, budget) in MEMORY_CHOICES {
             let label = wide(budget.label());
             let flags = MF_STRING
@@ -66,10 +61,52 @@ impl BrowserState {
                     0
                 };
             if AppendMenuW(menu, flags, id, label.as_ptr()) == 0 {
-                self.set_status(&last_error("add renderer budget option"));
-                DestroyMenu(menu);
-                return;
+                return Err(last_error("add renderer budget option"));
             }
+        }
+        Ok(())
+    }
+
+    unsafe fn choose_memory_budget(&mut self, budget: RendererBudget) {
+        if let Err(error) = super::memory_preferences::save(&self.app.profile, budget) {
+            self.set_status(&format!("Could not save renderer memory budget: {error}"));
+            return;
+        }
+        self.app.selected_memory_budget.set(budget);
+        let message = wide(&format!(
+            "Saved {}. Restart Breeze to apply the budget. This is a per-renderer limit; multiple tabs can use more memory in total.",
+            budget.label()
+        ));
+        let title = wide("Breeze Options");
+        MessageBoxW(self.window, message.as_ptr(), title.as_ptr(), 0);
+    }
+
+    unsafe fn choose_user_agent_mode(&mut self, mode: UserAgentMode) {
+        if let Err(error) = user_agent_preferences::save(&self.app.profile, mode) {
+            self.set_status(&format!("Could not save User-Agent option: {error}"));
+            return;
+        }
+        self.app.selected_user_agent_mode.set(mode);
+        let message = wide(&format!(
+            "Saved {} as the User-Agent mode. Restart Breeze to apply it to requests, pages, and workers.",
+            mode.label()
+        ));
+        let title = wide("Breeze Options");
+        MessageBoxW(self.window, message.as_ptr(), title.as_ptr(), 0);
+    }
+
+    pub(super) unsafe fn open_user_agent_options(&mut self) {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            self.set_status(&last_error("create User-Agent options menu"));
+            return;
+        }
+        let selected = self.app.selected_user_agent_mode.get();
+        let selected_budget = self.app.selected_memory_budget.get();
+        if let Err(error) = Self::append_choices(menu, selected, selected_budget) {
+            self.set_status(&error);
+            DestroyMenu(menu);
+            return;
         }
 
         let mut bounds: Rect = std::mem::zeroed();
@@ -90,39 +127,14 @@ impl BrowserState {
         ) as usize;
         DestroyMenu(menu);
         if let Some(budget) = budget_for_command(command) {
-            if budget == selected_budget {
-                return;
+            if budget != selected_budget {
+                self.choose_memory_budget(budget);
             }
-            if let Err(error) = super::memory_preferences::save(&self.app.profile, budget) {
-                self.set_status(&format!("Could not save renderer memory budget: {error}"));
-                return;
-            }
-            self.app.selected_memory_budget.set(budget);
-            let message = wide(&format!(
-                "Saved {}. Restart Breeze to apply the budget. This is a per-renderer limit; multiple tabs can use more memory in total.",
-                budget.label()
-            ));
-            let title = wide("Breeze Options");
-            MessageBoxW(self.window, message.as_ptr(), title.as_ptr(), 0);
             return;
         }
-        let Some(mode) = mode_for_command(command) else {
-            return;
-        };
-        if mode == selected {
-            return;
+        if let Some(mode) = mode_for_command(command).filter(|mode| *mode != selected) {
+            self.choose_user_agent_mode(mode);
         }
-        if let Err(error) = user_agent_preferences::save(&self.app.profile, mode) {
-            self.set_status(&format!("Could not save User-Agent option: {error}"));
-            return;
-        }
-        self.app.selected_user_agent_mode.set(mode);
-        let message = wide(&format!(
-            "Saved {} as the User-Agent mode. Restart Breeze to apply it to requests, pages, and workers.",
-            mode.label()
-        ));
-        let title = wide("Breeze Options");
-        MessageBoxW(self.window, message.as_ptr(), title.as_ptr(), 0);
     }
 }
 

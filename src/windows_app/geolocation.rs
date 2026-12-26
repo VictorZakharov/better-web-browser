@@ -114,6 +114,37 @@ struct ActiveGeo {
     acquisition_started_millis: u64,
 }
 
+impl ActiveGeo {
+    /// Reports a cached position, or a timeout of zero, before the provider is asked. Returns
+    /// whether that ends the request.
+    fn answer_at_once(&mut self, cached: Option<GeolocationPosition>) -> bool {
+        if let Some(cached) = cached
+            && self.last_timestamp_millis != Some(cached.timestamp_millis)
+        {
+            self.last_timestamp_millis = Some(cached.timestamp_millis);
+            self.context
+                .emit(GeolocationEvent::Position(cached), !self.watch);
+            if !self.watch {
+                return true;
+            }
+        }
+        if self.timeout_millis == 0 && self.last_timestamp_millis.is_none() {
+            self.context.emit(error(GeoFailure::Timeout), !self.watch);
+            return !self.watch;
+        }
+        false
+    }
+
+    /// timeout=0 reports once if no cached position; an active watch then waits for
+    /// PositionChanged rather than spinning every tick.
+    fn arm_deadline(&mut self) {
+        self.deadline = self
+            .remaining
+            .filter(|duration| !duration.is_zero())
+            .and_then(|duration| Instant::now().checked_add(duration));
+    }
+}
+
 pub(super) struct GeolocationService {
     permissions: HashMap<String, bool>,
     deferred: HashMap<GeoKey, GeoContext>,
@@ -292,30 +323,15 @@ impl GeolocationService {
         if !active.access_granted {
             return;
         }
-        if let Some(cached) = cache_hit(
+        let cached = cache_hit(
             &self.cache,
             &active.context.origin,
             active.high_accuracy,
             active.maximum_age_millis,
-        ) && active.last_timestamp_millis != Some(cached.timestamp_millis)
-        {
-            active.last_timestamp_millis = Some(cached.timestamp_millis);
-            active
-                .context
-                .emit(GeolocationEvent::Position(cached), !active.watch);
-            if !active.watch {
-                self.active.remove(&key);
-                return;
-            }
-        }
-        if active.timeout_millis == 0 && active.last_timestamp_millis.is_none() {
-            active
-                .context
-                .emit(error(GeoFailure::Timeout), !active.watch);
-            if !active.watch {
-                self.active.remove(&key);
-                return;
-            }
+        );
+        if active.answer_at_once(cached) {
+            self.active.remove(&key);
+            return;
         }
         active.generation = active.generation.wrapping_add(1);
         active.acquisition_started_millis = unix_time_millis();
@@ -342,12 +358,7 @@ impl GeolocationService {
             Ok(source) => {
                 active.source = Some(source);
                 active.retry_after = None;
-                // timeout=0 reports once if no cached position; an active watch
-                // then waits for PositionChanged rather than spinning every tick.
-                active.deadline = active
-                    .remaining
-                    .filter(|duration| !duration.is_zero())
-                    .and_then(|duration| Instant::now().checked_add(duration));
+                active.arm_deadline();
             }
             Err(failure) => {
                 let terminal = !active.watch || failure == GeoFailure::PermissionDenied;

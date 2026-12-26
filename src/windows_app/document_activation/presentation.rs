@@ -26,13 +26,16 @@ impl PresentationChanges {
 }
 
 impl BrowserState {
+    fn accepts_presentation(&self, presentation: &RendererPresentation) -> bool {
+        self.navigation.owns_document(presentation.document)
+            && presentation.revision > self.renderer_revision
+    }
+
     pub(in crate::windows_app) unsafe fn activate_renderer_presentation(
         &mut self,
         mut presentation: RendererPresentation,
     ) {
-        if !self.navigation.owns_document(presentation.document)
-            || presentation.revision <= self.renderer_revision
-        {
+        if !self.accepts_presentation(&presentation) {
             return;
         }
         let first_presentation = self.renderer_revision == 0;

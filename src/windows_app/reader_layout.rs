@@ -131,6 +131,11 @@ unsafe fn layout_spans(
 
     let mut pending_space = false;
     for span in spans {
+        let span_color = if span.link.is_some() {
+            rgb(38, 102, 180)
+        } else {
+            color
+        };
         for (word, preceded_by_space) in words_with_spacing(&span.text) {
             let needs_space = line_has_text && (pending_space || preceded_by_space);
             let display = if needs_space {
@@ -152,11 +157,7 @@ unsafe fn layout_spans(
                     text: display_without_space,
                     link: span.link.clone(),
                     font,
-                    color: if span.link.is_some() {
-                        rgb(38, 102, 180)
-                    } else {
-                        color
-                    },
+                    color: span_color,
                 });
             } else {
                 output.push(DrawItem {
@@ -167,11 +168,7 @@ unsafe fn layout_spans(
                     text: display,
                     link: span.link.clone(),
                     font,
-                    color: if span.link.is_some() {
-                        rgb(38, 102, 180)
-                    } else {
-                        color
-                    },
+                    color: span_color,
                 });
             }
             x += item_width;

@@ -108,24 +108,46 @@ impl WorkerServices {
             });
     }
 
+    fn unregister(&self, origin: &str, registration: u32, resolver: Option<Resolver>) {
+        self.with(|state| {
+            let done = state
+                .registrations
+                .get_mut(&registration)
+                .is_some_and(|record| {
+                    record.origin == origin && !std::mem::replace(&mut record.unregistered, true)
+                });
+            state.unsaved |= done;
+            if let Some(resolver) = resolver {
+                resolver.settle(state, Ok(Settled::Unregistered(done)));
+            }
+            state.try_clear(registration);
+        });
+    }
+
+    fn update_newest(
+        &self,
+        origin: &str,
+        registration: u32,
+        resolver: &mut Option<Resolver>,
+    ) -> Result<(), RegistrationError> {
+        let script = self.with(|state| {
+            let record = state
+                .registrations
+                .get(&registration)
+                .filter(|record| record.origin == origin && !record.unregistered)?;
+            let worker = state.workers.get(&record.newest()?)?;
+            Some((worker.url.clone(), worker.module))
+        });
+        let script =
+            script.ok_or(("InvalidStateError", "The registration has no worker".into()))?;
+        let client = script.0.clone();
+        self.update(origin, registration, &client, script, resolver)
+    }
+
     fn perform(&self, origin: &str, job: Job, mut resolver: Option<Resolver>) {
         let result = match job {
             Job::Unregister { registration } => {
-                self.with(|state| {
-                    let done = state
-                        .registrations
-                        .get_mut(&registration)
-                        .is_some_and(|record| {
-                            record.origin == origin
-                                && !std::mem::replace(&mut record.unregistered, true)
-                        });
-                    state.unsaved |= done;
-                    if let Some(resolver) = resolver.take() {
-                        resolver.settle(state, Ok(Settled::Unregistered(done)));
-                    }
-                    state.try_clear(registration);
-                });
-                return;
+                return self.unregister(origin, registration, resolver);
             }
             Job::Register {
                 client,
@@ -141,23 +163,7 @@ impl WorkerServices {
                 update_via_cache,
                 &mut resolver,
             ),
-            Job::Update { registration } => {
-                let script = self.with(|state| {
-                    let record = state
-                        .registrations
-                        .get(&registration)
-                        .filter(|record| record.origin == origin && !record.unregistered)?;
-                    let worker = state.workers.get(&record.newest()?)?;
-                    Some((worker.url.clone(), worker.module))
-                });
-                match script {
-                    Some(script) => {
-                        let client = script.0.clone();
-                        self.update(origin, registration, &client, script, &mut resolver)
-                    }
-                    None => Err(("InvalidStateError", "The registration has no worker".into())),
-                }
-            }
+            Job::Update { registration } => self.update_newest(origin, registration, &mut resolver),
         };
         if let Err(error) = result
             && let Some(resolver) = resolver
@@ -243,6 +249,43 @@ impl WorkerServices {
         result
     }
 
+    /// Starts a worker with the fetched script and waits until it runs.
+    fn start_version(
+        &self,
+        origin: &str,
+        registration: u32,
+        (url, module): (String, bool),
+        script: StoredScript,
+    ) -> Result<u32, String> {
+        let (started, wait_start) = mpsc::channel();
+        let worker = self.with(|state| {
+            let kind = WorkerKind::Service { registration };
+            let id = state.add_worker(origin, url.clone(), module, kind);
+            let record = state.workers.get_mut(&id).expect("worker was just added");
+            record.scripts = BTreeMap::from([(url.clone(), Arc::new(script))]);
+            if let Err(error) = state.start(self, id) {
+                state.workers.remove(&id);
+                return Err(error);
+            }
+            if let Some(run) = state
+                .workers
+                .get_mut(&id)
+                .and_then(|worker| worker.run.as_mut())
+            {
+                run.on_start.push(started);
+            }
+            Ok(id)
+        })?;
+        let running = wait_start
+            .recv_timeout(START_WAIT)
+            .unwrap_or_else(|_| Err("the service worker took too long to start".into()));
+        if let Err(error) = running {
+            self.with(|state| state.discard(worker));
+            return Err(format!("The service worker could not start: {error}"));
+        }
+        Ok(worker)
+    }
+
     /// https://w3c.github.io/ServiceWorker/#update-algorithm
     fn update(
         &self,
@@ -291,36 +334,9 @@ impl WorkerServices {
             return Ok(());
         }
 
-        let (started, wait_start) = mpsc::channel();
         let worker = self
-            .with(|state| {
-                let kind = WorkerKind::Service { registration };
-                let id = state.add_worker(origin, url.clone(), module, kind);
-                let record = state.workers.get_mut(&id).expect("worker was just added");
-                record.scripts = BTreeMap::from([(url.clone(), Arc::new(script))]);
-                if let Err(error) = state.start(self, id) {
-                    state.workers.remove(&id);
-                    return Err(error);
-                }
-                if let Some(run) = state
-                    .workers
-                    .get_mut(&id)
-                    .and_then(|worker| worker.run.as_mut())
-                {
-                    run.on_start.push(started);
-                }
-                Ok(id)
-            })
+            .start_version(origin, registration, (url, module), script)
             .map_err(failure)?;
-        let running = wait_start
-            .recv_timeout(START_WAIT)
-            .unwrap_or_else(|_| Err("the service worker took too long to start".into()));
-        if let Err(error) = running {
-            self.with(|state| state.discard(worker));
-            return Err(failure(format!(
-                "The service worker could not start: {error}"
-            )));
-        }
         self.install(registration, worker, resolver);
         Ok(())
     }

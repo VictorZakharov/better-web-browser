@@ -177,6 +177,42 @@ pub(in crate::windows_app) unsafe extern "system" fn chrome_control_proc(
     DefSubclassProc(window, message, wparam, lparam)
 }
 
+/// Tells the page's window when focus enters or leaves its controls, not when it moves
+/// between them.
+unsafe fn notify_control_focus(window: Hwnd, message: u32, wparam: Wparam, control_id: usize) {
+    let parent = GetParent(window);
+    let next = wparam as Hwnd;
+    let moves_between_page_controls = message == WM_KILLFOCUS
+        && !next.is_null()
+        && GetParent(next) == parent
+        && GetDlgCtrlID(next) >= ID_PAGE_CONTROL_BASE as i32;
+    if !parent.is_null() && !moves_between_page_controls {
+        SendMessageW(
+            parent,
+            WM_APP_PAGE_CONTROL_FOCUS,
+            control_id,
+            isize::from(message == WM_SETFOCUS),
+        );
+    }
+}
+
+unsafe fn edited_selection(window: Hwnd, intent: TextEditIntent) -> Option<PageEditSelection> {
+    (intent != TextEditIntent::Unspecified)
+        .then(|| {
+            let (start, end) = edit_selection(window);
+            PageEditSelection {
+                window: window as usize,
+                start,
+                end,
+            }
+        })
+        .filter(|selection| {
+            selection.start <= selection.end
+                && selection.end as usize
+                    <= better_web_browser::limits::MAX_RENDERER_TEXT_INPUT_BYTES
+        })
+}
+
 pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
     window: Hwnd,
     message: u32,
@@ -190,20 +226,7 @@ pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
     }
     let selection_may_change = page_controls::selection::selection_may_change(message, wparam);
     if matches!(message, WM_SETFOCUS | WM_KILLFOCUS) {
-        let parent = GetParent(window);
-        let next = wparam as Hwnd;
-        let moves_between_page_controls = message == WM_KILLFOCUS
-            && !next.is_null()
-            && GetParent(next) == parent
-            && GetDlgCtrlID(next) >= ID_PAGE_CONTROL_BASE as i32;
-        if !parent.is_null() && !moves_between_page_controls {
-            SendMessageW(
-                parent,
-                WM_APP_PAGE_CONTROL_FOCUS,
-                control_id,
-                isize::from(message == WM_SETFOCUS),
-            );
-        }
+        notify_control_focus(window, message, wparam, control_id);
     }
     let intent = page_edit_intent(
         message,
@@ -216,20 +239,7 @@ pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
         },
     );
     let previous = PAGE_EDIT_INTENT.with(|current| current.replace(intent));
-    let selection = (intent != TextEditIntent::Unspecified)
-        .then(|| {
-            let (start, end) = edit_selection(window);
-            PageEditSelection {
-                window: window as usize,
-                start,
-                end,
-            }
-        })
-        .filter(|selection| {
-            selection.start <= selection.end
-                && selection.end as usize
-                    <= better_web_browser::limits::MAX_RENDERER_TEXT_INPUT_BYTES
-        });
+    let selection = edited_selection(window, intent);
     let previous_selection = PAGE_EDIT_SELECTION.with(|current| current.replace(selection));
     let result = DefSubclassProc(window, message, wparam, lparam);
     PAGE_EDIT_SELECTION.with(|current| current.set(previous_selection));

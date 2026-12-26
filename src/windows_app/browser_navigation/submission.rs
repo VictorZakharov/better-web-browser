@@ -1,8 +1,38 @@
 //! Consume one renderer navigation effect with its method, target, and input provenance.
 use super::*;
+use better_web_browser::navigation::request::NavigationOptions;
 use better_web_browser::renderer_protocol::RuntimeReport;
 
 impl BrowserState {
+    /// The history entry of a page's navigation, or `None` when the page may not navigate.
+    unsafe fn history_for_navigation(
+        &mut self,
+        options: &NavigationOptions,
+        url: &str,
+    ) -> Option<HistoryMode> {
+        let requested = if options.user_initiated {
+            HistoryMode::Push
+        } else if options.form_submission {
+            if !self.script_navigation.allow_form() {
+                self.set_status(
+                    "Form navigation blocked: the document navigation limit was reached",
+                );
+                return None;
+            }
+            HistoryMode::ScriptPush
+        } else {
+            if !self.allow_script_navigation(url) {
+                return None;
+            }
+            HistoryMode::ScriptPush
+        };
+        Some(if options.replace_history {
+            HistoryMode::Script
+        } else {
+            requested
+        })
+    }
+
     pub(in crate::windows_app) unsafe fn follow_runtime_navigation(
         &mut self,
         report: &RuntimeReport,
@@ -32,33 +62,8 @@ impl BrowserState {
                 return false;
             }
         };
-        let mut history = if options.user_initiated {
-            if options.replace_history {
-                HistoryMode::Script
-            } else {
-                HistoryMode::Push
-            }
-        } else if options.form_submission {
-            if !self.script_navigation.allow_form() {
-                self.set_status(
-                    "Form navigation blocked: the document navigation limit was reached",
-                );
-                return false;
-            }
-            if options.replace_history {
-                HistoryMode::Script
-            } else {
-                HistoryMode::ScriptPush
-            }
-        } else {
-            if !self.allow_script_navigation(&url) {
-                return false;
-            }
-            if options.replace_history {
-                HistoryMode::Script
-            } else {
-                HistoryMode::ScriptPush
-            }
+        let Some(mut history) = self.history_for_navigation(options, &url) else {
+            return false;
         };
         let referrer = (!options.noreferrer)
             .then(|| self.current_url().map(str::to_owned))

@@ -116,6 +116,20 @@ fn open_database_worker(
     Ok(Arc::new(worker))
 }
 
+type LocalData = (
+    Arc<better_web_browser::storage::LocalStorage>,
+    Arc<super::renderer_fetch::DatabaseWorker>,
+);
+
+fn open_local_data(profile: &Path) -> Result<LocalData, String> {
+    let local_storage = Arc::new(
+        better_web_browser::storage::LocalStorage::open(profile.join("local-storage.json"))
+            .map_err(|error| error.to_string())?,
+    );
+    let database_worker = open_database_worker(profile, &local_storage)?;
+    Ok((local_storage, database_worker))
+}
+
 impl BrowserApplication {
     pub(super) fn new(
         instance: Hinstance,
@@ -124,11 +138,8 @@ impl BrowserApplication {
         let profile = super::profile::directory()?;
         let profile_lock = super::profile::acquire_exclusive_lock(&profile)?;
         let (user_agent_mode, memory_budget) = load_preferences(&profile)?;
-        let local_storage = Arc::new(
-            better_web_browser::storage::LocalStorage::open(profile.join("local-storage.json"))
-                .map_err(|error| error.to_string())?,
-        );
-        let database_worker = open_database_worker(&profile, &local_storage)?;
+        let (local_storage, database_worker) = open_local_data(&profile)?;
+
         let speech_service = super::speech_synthesis::SpeechSynthesisService::spawn()?;
         let sensor_service = super::sensors::SensorService::spawn()?;
         let protocol_handlers = better_web_browser::protocol_handlers::Registry::open(&profile)?;

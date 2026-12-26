@@ -13,6 +13,83 @@ use better_web_browser::renderer_protocol::{
 };
 
 impl BrowserState {
+    /// The current activation ledger is tab/document scoped, not frame scoped.
+    /// A descendant cannot borrow a top-level click to access host clipboard.
+    fn admits_clipboard_request(
+        &mut self,
+        tab_id: TabId,
+        request: &ClipboardRequest,
+        session_id: u64,
+        origin: &Origin,
+    ) -> bool {
+        top_level_clipboard_client_eligible(request.client)
+            && clipboard_origin_eligible(origin)
+            && self.request_is_current(tab_id, request, session_id, origin)
+            && self.consume_transient_activation(tab_id, request.document)
+    }
+
+    /// The saved decision, or the person's answer. `None` means that the page changed while the
+    /// question was open.
+    fn clipboard_permission(
+        &mut self,
+        tab_id: TabId,
+        request: &ClipboardRequest,
+        session_id: u64,
+        origin: &Origin,
+    ) -> Option<bool> {
+        let access = match request.action {
+            ClipboardAction::ReadText => Access::Read,
+            ClipboardAction::WriteText(_) => Access::Write,
+        };
+        let decision = self.app.clipboard.borrow().decision(origin, access);
+        if decision.is_some() {
+            return decision;
+        }
+        let action = match access {
+            Access::Read => "read text from",
+            Access::Write => "write text to",
+        };
+        let question = wide(&format!(
+            "Allow {} to {action} your system clipboard for this browser session?",
+            origin.serialize()
+        ));
+        let title = wide("Breeze clipboard permission");
+        // MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2: denial is the default.
+        let accepted =
+            unsafe { MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x124) == 6 };
+        // MessageBox pumps a nested UI loop. Navigation, tab selection or
+        // renderer replacement can happen while the prompt is open.
+        if !self.request_is_current(tab_id, request, session_id, origin) {
+            return None;
+        }
+        self.app
+            .clipboard
+            .borrow_mut()
+            .decide(origin.clone(), access, accepted);
+        self.broadcast_permission_changes(&origin.serialize());
+        Some(accepted)
+    }
+
+    fn perform_clipboard_action(
+        &self,
+        action: &ClipboardAction,
+    ) -> Result<ClipboardValue, ClipboardError> {
+        match action {
+            ClipboardAction::ReadText => self
+                .app
+                .clipboard
+                .borrow()
+                .read_text(self.window)
+                .map(ClipboardValue::Text),
+            ClipboardAction::WriteText(text) => self
+                .app
+                .clipboard
+                .borrow()
+                .write_text(self.window, text)
+                .map(|()| ClipboardValue::Written),
+        }
+    }
+
     pub(in crate::windows_app) fn handle_clipboard_request(
         &mut self,
         tab_id: TabId,
@@ -43,67 +120,18 @@ impl BrowserState {
             reject(&sink, &request, ClipboardError::NotAllowed);
             return;
         };
-        // The current activation ledger is tab/document scoped, not frame scoped.
-        // A descendant cannot borrow a top-level click to access host clipboard.
-        if !top_level_clipboard_client_eligible(request.client)
-            || !clipboard_origin_eligible(&owner.origin)
+        if !self.admits_clipboard_request(tab_id, &request, session_id, &owner.origin) {
+            reject(&sink, &request, ClipboardError::NotAllowed);
+            return;
+        }
+        let allowed = self.clipboard_permission(tab_id, &request, session_id, &owner.origin);
+        if allowed != Some(true)
             || !self.request_is_current(tab_id, &request, session_id, &owner.origin)
-            || !self.consume_transient_activation(tab_id, request.document)
         {
             reject(&sink, &request, ClipboardError::NotAllowed);
             return;
         }
-        let access = match request.action {
-            ClipboardAction::ReadText => Access::Read,
-            ClipboardAction::WriteText(_) => Access::Write,
-        };
-        let decision = self.app.clipboard.borrow().decision(&owner.origin, access);
-        let allowed = if let Some(decision) = decision {
-            decision
-        } else {
-            let action = match access {
-                Access::Read => "read text from",
-                Access::Write => "write text to",
-            };
-            let question = wide(&format!(
-                "Allow {} to {action} your system clipboard for this browser session?",
-                owner.origin.serialize()
-            ));
-            let title = wide("Breeze clipboard permission");
-            // MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2: denial is the default.
-            let accepted =
-                unsafe { MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x124) == 6 };
-            // MessageBox pumps a nested UI loop. Navigation, tab selection or
-            // renderer replacement can happen while the prompt is open.
-            if !self.request_is_current(tab_id, &request, session_id, &owner.origin) {
-                reject(&sink, &request, ClipboardError::NotAllowed);
-                return;
-            }
-            self.app
-                .clipboard
-                .borrow_mut()
-                .decide(owner.origin.clone(), access, accepted);
-            self.broadcast_permission_changes(&owner.origin.serialize());
-            accepted
-        };
-        if !allowed || !self.request_is_current(tab_id, &request, session_id, &owner.origin) {
-            reject(&sink, &request, ClipboardError::NotAllowed);
-            return;
-        }
-        let result = match &request.action {
-            ClipboardAction::ReadText => self
-                .app
-                .clipboard
-                .borrow()
-                .read_text(self.window)
-                .map(ClipboardValue::Text),
-            ClipboardAction::WriteText(text) => self
-                .app
-                .clipboard
-                .borrow()
-                .write_text(self.window, text)
-                .map(|()| ClipboardValue::Written),
-        };
+        let result = self.perform_clipboard_action(&request.action);
         let _ = sink.try_send(ClipboardUpdate {
             document: request.document,
             request_id: request.request_id,

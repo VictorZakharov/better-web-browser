@@ -143,6 +143,14 @@ impl Cancellation {
     }
 }
 
+fn attachment_code(attachment: Attachment) -> u32 {
+    match attachment {
+        Attachment::Any => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_ANY,
+        Attachment::Platform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
+        Attachment::CrossPlatform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
+    }
+}
+
 pub(super) fn create(
     window: usize,
     party: &str,
@@ -170,11 +178,7 @@ pub(super) fn create(
         // Version 4 added the preference for a discoverable credential.
         dwVersion: if library.version >= 3 { 4 } else { 3 },
         dwTimeoutMilliseconds: options.timeout_millis,
-        dwAuthenticatorAttachment: match options.attachment {
-            Attachment::Any => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_ANY,
-            Attachment::Platform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
-            Attachment::CrossPlatform => WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
-        },
+        dwAuthenticatorAttachment: attachment_code(options.attachment),
         bRequireResidentKey: BOOL::from(resident == Requirement::Required),
         bPreferResidentKey: BOOL::from(resident == Requirement::Preferred),
         dwUserVerificationRequirement: verification(options.user_verification),

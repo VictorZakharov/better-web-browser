@@ -5,12 +5,51 @@ use crate::windows_app::{
     app_state::BrowserState,
     platform::{GetForegroundWindow, IsIconic, IsWindowVisible},
 };
+use better_web_browser::fetch::RequestClient;
 use better_web_browser::renderer_process::CredentialUpdateSink;
 use better_web_browser::renderer_protocol::{
     CredentialAction, CredentialRequest, CredentialUpdate, CredentialValue,
 };
 
+type Work = Box<dyn FnOnce(&native::Cancellation) -> native::Outcome + Send>;
+
+fn is_top_level(client: RequestClient) -> bool {
+    client.id == 0 && !client.opaque
+}
+
 impl BrowserState {
+    /// Checks a request that shows the system prompt, and returns what the worker thread does.
+    fn prompt_work(
+        &mut self,
+        tab_id: TabId,
+        document: DocumentId,
+        origin: Option<Origin>,
+        action: CredentialAction,
+    ) -> Result<Work, CredentialError> {
+        let origin = origin.ok_or(CredentialError::NotAllowed)?;
+        let requested = match &action {
+            CredentialAction::Create(options) => options.rp_id.as_deref(),
+            CredentialAction::Get(options) => options.rp_id.as_deref(),
+            _ => None,
+        };
+        let party = relying_party(&origin, requested)?;
+        if !self.may_prompt_for_credential(tab_id, document) {
+            return Err(CredentialError::NotAllowed);
+        }
+        let window = self.window as usize;
+        Ok(Box::new(move |cancellation| match action {
+            CredentialAction::Create(options) => {
+                let data = client_data("webauthn.create", &options.challenge, &origin);
+                native::create(window, &party, &options, data, cancellation)
+            }
+            CredentialAction::Get(options) => {
+                let data = client_data("webauthn.get", &options.challenge, &origin);
+                native::get(window, &party, &options, data, cancellation)
+            }
+            _ => Err(CredentialError::Unknown),
+        }))
+    }
+
     pub(in crate::windows_app) fn handle_credential_request(
         &mut self,
         tab_id: TabId,
@@ -39,57 +78,34 @@ impl BrowserState {
             request_id: request.request_id,
         };
         let key = |id| (tab_id, request.document, id);
-        let work: Box<dyn FnOnce(&native::Cancellation) -> native::Outcome + Send> =
-            match request.action {
-                CredentialAction::Cancel { target } => {
-                    let wanted = key(target);
-                    self.app
-                        .credentials
-                        .borrow()
-                        .cancel(|active| *active == wanted);
-                    return;
-                }
-                CredentialAction::PlatformVerifierAvailable => Box::new(|_| {
-                    Ok(CredentialValue::PlatformVerifier {
-                        available: native::platform_verifier_available(),
+        let work: Work = match request.action {
+            CredentialAction::Cancel { target } => {
+                let wanted = key(target);
+                self.app
+                    .credentials
+                    .borrow()
+                    .cancel(|active| *active == wanted);
+                return;
+            }
+            CredentialAction::PlatformVerifierAvailable => Box::new(|_| {
+                Ok(CredentialValue::PlatformVerifier {
+                    available: native::platform_verifier_available(),
+                })
+            }),
+            // Permissions Policy cannot delegate this to a frame yet, so frames are refused.
+            action => {
+                let origin = owner
+                    .ok()
+                    .filter(|owner| {
+                        is_top_level(request.client) && owner.origin.is_potentially_trustworthy()
                     })
-                }),
-                // Permissions Policy cannot delegate this to a frame yet, so frames are refused.
-                action => {
-                    let Some(owner) = owner.ok().filter(|owner| {
-                        request.client.id == 0
-                            && !request.client.opaque
-                            && owner.origin.is_potentially_trustworthy()
-                    }) else {
-                        return reply.send(Err(CredentialError::NotAllowed));
-                    };
-                    let requested = match &action {
-                        CredentialAction::Create(options) => options.rp_id.as_deref(),
-                        CredentialAction::Get(options) => options.rp_id.as_deref(),
-                        _ => None,
-                    };
-                    let party = match relying_party(&owner.origin, requested) {
-                        Ok(party) => party,
-                        Err(error) => return reply.send(Err(error)),
-                    };
-                    if !self.may_prompt_for_credential(tab_id, request.document) {
-                        return reply.send(Err(CredentialError::NotAllowed));
-                    }
-                    let window = self.window as usize;
-                    let origin = owner.origin;
-                    Box::new(move |cancellation| match action {
-                        CredentialAction::Create(options) => {
-                            let data = client_data("webauthn.create", &options.challenge, &origin);
-                            native::create(window, &party, &options, data, cancellation)
-                        }
-                        CredentialAction::Get(options) => {
-                            let data = client_data("webauthn.get", &options.challenge, &origin);
-                            native::get(window, &party, &options, data, cancellation)
-                        }
-                        _ => Err(CredentialError::Unknown),
-                    })
+                    .map(|owner| owner.origin);
+                match self.prompt_work(tab_id, request.document, origin, action) {
+                    Ok(work) => work,
+                    Err(error) => return reply.send(Err(error)),
                 }
-            };
+            }
+        };
         self.app
             .credentials
             .borrow_mut()

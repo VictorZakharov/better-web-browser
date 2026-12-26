@@ -1,6 +1,22 @@
 //! Native sampling into a zeroed, owned premultiplied DIB.
 use super::*;
 
+/// Two device contexts, for the source and the target bitmap, or neither.
+unsafe fn memory_contexts(dc: Hdc) -> Option<(Hdc, Hdc)> {
+    let source_dc = CreateCompatibleDC(dc);
+    let target_dc = CreateCompatibleDC(dc);
+    if source_dc.is_null() || target_dc.is_null() {
+        if !source_dc.is_null() {
+            DeleteDC(source_dc);
+        }
+        if !target_dc.is_null() {
+            DeleteDC(target_dc);
+        }
+        return None;
+    }
+    Some((source_dc, target_dc))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn resample(
     source: Hbitmap,
@@ -36,17 +52,7 @@ pub(super) unsafe fn resample(
     // Zero preserves premultiplied colors and alpha. For reflection the native
     // matrix/placement is replayed exactly; pre-flipping texels is not equivalent.
     std::ptr::write_bytes(pixels.as_ptr(), 0, bytes);
-    let source_dc = CreateCompatibleDC(dc);
-    let target_dc = CreateCompatibleDC(dc);
-    if source_dc.is_null() || target_dc.is_null() {
-        if !source_dc.is_null() {
-            DeleteDC(source_dc);
-        }
-        if !target_dc.is_null() {
-            DeleteDC(target_dc);
-        }
-        return None;
-    }
+    let (source_dc, target_dc) = memory_contexts(dc)?;
     let old_source = SelectObject(source_dc, source);
     let old_target = SelectObject(target_dc, handle);
     let selected = |previous: Hgdiobj| !previous.is_null() && previous as isize != -1;

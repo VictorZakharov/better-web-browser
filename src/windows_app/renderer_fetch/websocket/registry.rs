@@ -67,6 +67,43 @@ impl RendererWebSocketRegistry {
         }
     }
 
+    /// Takes a slot for one socket. The flag tells whether a refusal is reported: a duplicate
+    /// that belongs to another client is not.
+    fn reserve(
+        &self,
+        key: (DocumentId, u64),
+        client: RequestClient,
+        commands: mpsc::SyncSender<WebSocketOperation>,
+        canceled: &Arc<AtomicBool>,
+    ) -> (Option<SocketPairPermit>, bool) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = entries.get(&key) {
+            return (None, existing.client == client);
+        }
+        let open = entries
+            .keys()
+            .filter(|(document, _)| *document == key.0)
+            .count();
+        if open >= MAX_SOCKETS_PER_DOCUMENT {
+            return (None, true);
+        }
+        let permit = SocketPairPermit::reserve();
+        if permit.is_some() {
+            entries.insert(
+                key,
+                SocketEntry {
+                    commands,
+                    canceled: Arc::clone(canceled),
+                    client,
+                },
+            );
+        }
+        (permit, true)
+    }
+
     pub(super) fn command(
         &self,
         command: WebSocketCommand,
@@ -81,35 +118,7 @@ impl RendererWebSocketRegistry {
             WebSocketOperation::Open { url, protocols } => {
                 let (sender, receiver) = mpsc::sync_channel(COMMAND_QUEUE);
                 let canceled = Arc::new(AtomicBool::new(false));
-                let (permit, notify_failure) = {
-                    let mut entries = self
-                        .entries
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Some(existing) = entries.get(&key) {
-                        (None, existing.client == command.client)
-                    } else if entries
-                        .keys()
-                        .filter(|(document, _)| *document == command.document)
-                        .count()
-                        >= MAX_SOCKETS_PER_DOCUMENT
-                    {
-                        (None, true)
-                    } else {
-                        let permit = SocketPairPermit::reserve();
-                        if permit.is_some() {
-                            entries.insert(
-                                key,
-                                SocketEntry {
-                                    commands: sender,
-                                    canceled: Arc::clone(&canceled),
-                                    client: command.client,
-                                },
-                            );
-                        }
-                        (permit, true)
-                    }
-                };
+                let (permit, notify_failure) = self.reserve(key, command.client, sender, &canceled);
                 let Some(permit) = permit else {
                     if notify_failure {
                         emit_failure(&sink, key);

@@ -3,6 +3,65 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+impl ActiveGeo {
+    /// Delivers a fix and returns whether the request is finished.
+    fn accept_position(
+        &mut self,
+        position: GeolocationPosition,
+        cache: &mut HashMap<(String, bool), GeolocationPosition>,
+    ) -> bool {
+        if !position_is_current(
+            &position,
+            self.acquisition_started_millis,
+            self.maximum_age_millis,
+        ) {
+            // WinRT may return a fix older than the requested maximumAge.
+            // A one-shot has no further native callback to await, while a
+            // watch can still receive a fresh PositionChanged event.
+            if !self.watch {
+                self.context
+                    .emit(error(GeoFailure::PositionUnavailable), true);
+            }
+            return !self.watch;
+        }
+        if self.last_timestamp_millis == Some(position.timestamp_millis) {
+            return false;
+        }
+        self.last_timestamp_millis = Some(position.timestamp_millis);
+        cache.insert(
+            (self.context.origin.clone(), self.high_accuracy),
+            position.clone(),
+        );
+        self.context
+            .emit(GeolocationEvent::Position(position), !self.watch);
+        self.restart_timeout();
+        !self.watch
+    }
+
+    /// Reports a failure and returns whether the request is finished.
+    fn accept_failure(&mut self, failure: GeoFailure) -> bool {
+        let terminal = !self.watch || failure == GeoFailure::PermissionDenied;
+        self.context.emit(error(failure), terminal);
+        self.restart_timeout();
+        terminal
+    }
+
+    /// Keeps the rest of the timeout while the tab is hidden, and stops the provider.
+    fn pause(&mut self, now: Instant) {
+        if let Some(deadline) = self.deadline.take() {
+            self.remaining = Some(deadline.saturating_duration_since(now));
+        }
+        if self.source.take().is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    fn restart_timeout(&mut self) {
+        self.remaining = finite_timeout(self.timeout_millis);
+        self.arm_deadline();
+    }
+}
+
 impl GeolocationService {
     fn process_event(
         &mut self,
@@ -32,58 +91,12 @@ impl GeolocationService {
                 if active.generation != generation || visible_tab != Some(key.tab) {
                     return;
                 }
-                match result {
-                    Ok(position) => {
-                        if !position_is_current(
-                            &position,
-                            active.acquisition_started_millis,
-                            active.maximum_age_millis,
-                        ) {
-                            // WinRT may return a fix older than the requested maximumAge.
-                            // A one-shot has no further native callback to await, while a
-                            // watch can still receive a fresh PositionChanged event.
-                            if !active.watch {
-                                active
-                                    .context
-                                    .emit(error(GeoFailure::PositionUnavailable), true);
-                                self.active.remove(&key);
-                            }
-                            return;
-                        }
-                        if active.last_timestamp_millis == Some(position.timestamp_millis) {
-                            return;
-                        }
-                        active.last_timestamp_millis = Some(position.timestamp_millis);
-                        self.cache.insert(
-                            (active.context.origin.clone(), active.high_accuracy),
-                            position.clone(),
-                        );
-                        active
-                            .context
-                            .emit(GeolocationEvent::Position(position), !active.watch);
-                        active.remaining = finite_timeout(active.timeout_millis);
-                        active.deadline = active
-                            .remaining
-                            .filter(|duration| !duration.is_zero())
-                            .and_then(|duration| Instant::now().checked_add(duration));
-                        if !active.watch {
-                            self.active.remove(&key);
-                        }
-                    }
-                    Err(failure) => {
-                        active.context.emit(
-                            error(failure),
-                            !active.watch || failure == GeoFailure::PermissionDenied,
-                        );
-                        active.remaining = finite_timeout(active.timeout_millis);
-                        active.deadline = active
-                            .remaining
-                            .filter(|duration| !duration.is_zero())
-                            .and_then(|duration| Instant::now().checked_add(duration));
-                        if !active.watch || failure == GeoFailure::PermissionDenied {
-                            self.active.remove(&key);
-                        }
-                    }
+                let finished = match result {
+                    Ok(position) => active.accept_position(position, &mut self.cache),
+                    Err(failure) => active.accept_failure(failure),
+                };
+                if finished {
+                    self.active.remove(&key);
                 }
             }
         }
@@ -149,12 +162,7 @@ impl GeolocationService {
                 continue;
             };
             if !visible {
-                if let Some(deadline) = active.deadline.take() {
-                    active.remaining = Some(deadline.saturating_duration_since(now));
-                }
-                if active.source.take().is_some() {
-                    active.generation = active.generation.wrapping_add(1);
-                }
+                active.pause(now);
                 continue;
             }
             if active.access_granted && active.source.is_none() {
