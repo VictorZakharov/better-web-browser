@@ -16,7 +16,8 @@ mod file_picker;
 pub(super) mod responses;
 mod sensor;
 pub use control_updates::{
-    ClipboardUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink, PermissionUpdateSink,
+    ClipboardUpdateSink, CredentialUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink,
+    PermissionUpdateSink,
 };
 pub use file_picker::FilePickerUpdateSink;
 pub(crate) use sensor::QueuedSensorUpdate;

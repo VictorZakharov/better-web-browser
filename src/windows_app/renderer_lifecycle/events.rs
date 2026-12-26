@@ -152,6 +152,9 @@ impl BrowserState {
                 RendererEvent::ClipboardRequest(request) => {
                     self.handle_clipboard_request(id, request);
                 }
+                RendererEvent::CredentialRequest(request) => {
+                    self.handle_credential_request(id, request);
+                }
                 RendererEvent::FilePickerRequest(request) => {
                     self.handle_file_picker_request(id, request);
                 }

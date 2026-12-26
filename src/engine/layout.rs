@@ -5,7 +5,6 @@ mod clip_path;
 mod controls;
 pub(crate) mod engine;
 mod flex;
-mod foreign_object;
 mod forms;
 mod grid;
 mod hit_test;

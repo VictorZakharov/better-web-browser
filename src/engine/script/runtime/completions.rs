@@ -1,5 +1,6 @@
 //! Asynchronous Fetch and worker event delivery into the retained realm.
 mod clipboard;
+mod credential;
 mod file_picker;
 mod worker_events;
 

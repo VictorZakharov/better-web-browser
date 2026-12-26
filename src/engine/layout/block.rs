@@ -4,6 +4,7 @@ mod decoration;
 mod effects;
 pub(crate) mod filter;
 pub(super) mod floats;
+mod foreign_object;
 pub(super) mod margins;
 pub(super) mod paint_order;
 mod positioned;

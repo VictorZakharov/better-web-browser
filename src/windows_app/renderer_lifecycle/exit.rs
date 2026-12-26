@@ -21,6 +21,7 @@ impl BrowserState {
         self.retire_sensors_for_tab(id);
         self.retire_wake_locks_for_tab(id);
         self.retire_permissions_for_tab(id);
+        self.retire_credentials_for_tab(id);
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.pending_renderer_inputs.clear();
         }

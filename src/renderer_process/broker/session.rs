@@ -199,6 +199,15 @@ impl RendererSession {
         )
     }
 
+    pub fn credential_update_sink(&self, document: DocumentId) -> super::CredentialUpdateSink {
+        super::CredentialUpdateSink::new(
+            document,
+            self.credential_updates.clone(),
+            Arc::clone(&self.credential_overflow),
+            self.wake.clone(),
+        )
+    }
+
     pub fn file_picker_update_sink(&self, document: DocumentId) -> super::FilePickerUpdateSink {
         super::FilePickerUpdateSink::new(
             document,

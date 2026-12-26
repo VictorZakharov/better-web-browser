@@ -34,6 +34,7 @@ pub struct ScriptOutcome {
     pub notification_actions: Vec<ScriptNotificationAction>,
     pub protocol_handler_actions: Vec<ScriptProtocolHandlerAction>,
     pub clipboard_actions: Vec<ScriptClipboardAction>,
+    pub credential_actions: Vec<ScriptCredentialAction>,
     pub file_picker_actions: Vec<ScriptFilePickerAction>,
     pub selection_actions: Vec<ScriptSelectionAction>,
     pub permission_actions: Vec<crate::renderer_protocol::PermissionRequest>,

@@ -20,7 +20,11 @@ struct UserSpace {
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     /// Lays out the foreign objects of `svg`, whose viewport is `content` on the page.
-    pub(super) fn layout_foreign_objects(&mut self, svg: &NodeRef, content: RectF) {
+    pub(in crate::engine::layout) fn layout_foreign_objects(
+        &mut self,
+        svg: &NodeRef,
+        content: RectF,
+    ) {
         if svg.tag_name() != Some("svg") || content.width <= 0.0 || content.height <= 0.0 {
             return;
         }

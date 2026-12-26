@@ -7,6 +7,7 @@ mod accessibility;
 mod broadcast_channel;
 mod clipboard;
 mod codec;
+mod credential;
 mod database;
 mod document;
 mod fetch;
@@ -33,6 +34,11 @@ pub use broadcast_channel::{BroadcastCommand, BroadcastDelivery, BroadcastOperat
 pub use clipboard::{
     ClipboardAction, ClipboardError, ClipboardRequest, ClipboardUpdate, ClipboardValue,
     MAX_CLIPBOARD_TEXT_BYTES,
+};
+pub use credential::{
+    Attachment, Attestation, Base64Bytes, CredentialAction, CredentialAssertion,
+    CredentialCreation, CredentialDescriptor, CredentialError, CredentialRequest, CredentialUpdate,
+    CredentialValue, MAX_CREDENTIAL_PAYLOAD_BYTES, Requirement,
 };
 pub use database::{DATABASE_RETIRE_CLIENT_PAYLOAD, DatabaseCommand, DatabaseEvent};
 pub use geolocation::{

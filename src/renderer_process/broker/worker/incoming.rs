@@ -111,6 +111,7 @@ impl Broker {
                     | RendererMessage::MediaCaptureRequest(_)
                     | RendererMessage::SensorRequest(_)
                     | RendererMessage::ClipboardRequest(_)
+                    | RendererMessage::CredentialRequest(_)
                     | RendererMessage::FilePickerRequest(_)
                     | RendererMessage::StateSnapshotApplied(_)),
                 ) => {
