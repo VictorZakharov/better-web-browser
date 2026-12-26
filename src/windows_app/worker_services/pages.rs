@@ -137,45 +137,8 @@ impl WorkerServices {
         module: bool,
         credentials: String,
     ) -> Result<(), String> {
-        let origin =
-            tuple_origin(&sender.client).ok_or("an opaque origin has no shared workers")?;
-        let script =
-            better_web_browser::fetch::FetchUrl::parse(&url).map_err(|error| error.to_string())?;
-        if script.origin().serialize() != origin {
-            return Err("the script must be same-origin".into());
-        }
-        sender
-            .client
-            .policy
-            .check_request(RequestDestination::Worker, &url, 0)
-            .map_err(|error| error.to_string())?;
-        let existing = state.workers.values().find(|worker| {
-            worker.origin == origin
-                && worker.url == url
-                && matches!(&worker.kind, WorkerKind::Shared { name: known, .. } if *known == name)
-        });
-        let worker = match existing {
-            Some(worker) => {
-                let same = worker.module == module
-                    && matches!(&worker.kind, WorkerKind::Shared { credentials: known, .. }
-                        if *known == credentials);
-                if !same {
-                    return Err("a shared worker with this name has other options".into());
-                }
-                worker.id
-            }
-            None => state.add_worker(
-                &origin,
-                url,
-                module,
-                WorkerKind::Shared {
-                    name,
-                    credentials,
-                    secure: sender.client.origin.is_potentially_trustworthy(),
-                    connections: Vec::new(),
-                },
-            ),
-        };
+        let origin = shared_worker_origin(sender, &url)?;
+        let worker = state.shared_worker(sender, &origin, (url, name, module, credentials))?;
         if let Err(error) = state.start(self, worker) {
             state.workers.remove(&worker);
             return Err(error);
@@ -203,8 +166,6 @@ impl WorkerServices {
         else {
             return;
         };
-        let key = sender.key;
-        let resolver = |request| Resolver::page(key, request);
         match message {
             FromPage::Attach => self.with(|state| attach(state, &sender)),
             FromPage::Port {
@@ -212,23 +173,28 @@ impl WorkerServices {
                 endpoint,
                 data,
             } => self.with(|state| {
-                if state.owns_worker(&origin, worker)
-                    && let Some(client) = state.clients.get(&key)
-                {
+                if let Some(client) = state.service_worker_sender(&sender, &origin, worker) {
                     let message = port_message(&client.id, endpoint, data.as_deref());
                     state.post(worker, message);
                 }
             }),
             FromPage::WorkerMessage { worker, data } => self.with(|state| {
-                let visible = !state.hidden_tabs.contains(&key.0);
-                if state.owns_worker(&origin, worker)
-                    && let Some(client) = state.clients.get(&key)
-                {
+                let visible = !state.hidden_tabs.contains(&sender.key.0);
+                if let Some(client) = state.service_worker_sender(&sender, &origin, worker) {
                     let message = json!({"type": "message", "origin": origin, "data": data,
                         "client": client.describe(visible)});
                     let _ = state.dispatch(self, worker, EventKind::Message, message);
                 }
             }),
+            message => self.registration_request(sender, origin, message),
+        }
+    }
+
+    /// What a page asks about its origin's registrations.
+    fn registration_request(&self, sender: Sender, origin: String, message: FromPage) {
+        let key = sender.key;
+        let resolver = |request| Resolver::page(key, request);
+        match message {
             FromPage::Register {
                 request,
                 url,
@@ -266,16 +232,9 @@ impl WorkerServices {
                     .collect();
                 state.reply(key, request, json!({"registrations": registrations}));
             }),
-            FromPage::Ready { request } => self.with(|state| {
-                let Some(client) = state.clients.get_mut(&key) else {
-                    return;
-                };
-                client.ready_requests.push(request);
-                let url = client.url.clone();
-                if let Some(registration) = state.match_registration(&origin, &url) {
-                    state.answer_ready(registration);
-                }
-            }),
+            FromPage::Ready { request } => {
+                self.with(|state| state.await_ready(key, &origin, request))
+            }
             FromPage::Update {
                 request,
                 registration,
@@ -292,7 +251,7 @@ impl WorkerServices {
                 Job::Unregister { registration },
                 Some(resolver(request)),
             ),
-            FromPage::SharedConnect { .. } => {}
+            _ => {}
         }
     }
 
@@ -312,6 +271,64 @@ impl WorkerServices {
 }
 
 impl State {
+    /// The client behind a message to a service worker of its origin.
+    fn service_worker_sender(
+        &self,
+        sender: &Sender,
+        origin: &str,
+        worker: u32,
+    ) -> Option<&super::state::Client> {
+        if !self.owns_worker(origin, worker) {
+            return None;
+        }
+        self.clients.get(&sender.key)
+    }
+
+    fn await_ready(&mut self, key: ClientKey, origin: &str, request: u32) {
+        let Some(client) = self.clients.get_mut(&key) else {
+            return;
+        };
+        client.ready_requests.push(request);
+        let url = client.url.clone();
+        if let Some(registration) = self.match_registration(origin, &url) {
+            self.answer_ready(registration);
+        }
+    }
+
+    /// Finds the shared worker that a page asks for, or adds it.
+    fn shared_worker(
+        &mut self,
+        sender: &Sender,
+        origin: &str,
+        (url, name, module, credentials): (String, String, bool, String),
+    ) -> Result<u32, String> {
+        let existing = self.workers.values().find(|worker| {
+            worker.origin == origin
+                && worker.url == url
+                && matches!(&worker.kind, WorkerKind::Shared { name: known, .. } if *known == name)
+        });
+        let Some(worker) = existing else {
+            return Ok(self.add_worker(
+                origin,
+                url,
+                module,
+                WorkerKind::Shared {
+                    name,
+                    credentials,
+                    secure: sender.client.origin.is_potentially_trustworthy(),
+                    connections: Vec::new(),
+                },
+            ));
+        };
+        let same = worker.module == module
+            && matches!(&worker.kind, WorkerKind::Shared { credentials: known, .. }
+                if *known == credentials);
+        if !same {
+            return Err("a shared worker with this name has other options".into());
+        }
+        Ok(worker.id)
+    }
+
     fn owns_worker(&self, origin: &str, worker: u32) -> bool {
         self.workers.get(&worker).is_some_and(|worker| {
             worker.origin == origin && matches!(worker.kind, WorkerKind::Service { .. })
@@ -327,7 +344,21 @@ impl State {
     }
 }
 
-/// The page looked at `navigator.serviceWorker` for the first time.
+fn shared_worker_origin(sender: &Sender, url: &str) -> Result<String, String> {
+    let origin = tuple_origin(&sender.client).ok_or("an opaque origin has no shared workers")?;
+    let script =
+        better_web_browser::fetch::FetchUrl::parse(url).map_err(|error| error.to_string())?;
+    if script.origin().serialize() != origin {
+        return Err("the script must be same-origin".into());
+    }
+    sender
+        .client
+        .policy
+        .check_request(RequestDestination::Worker, url, 0)
+        .map_err(|error| error.to_string())?;
+    Ok(origin)
+}
+
 fn attach(state: &mut State, sender: &Sender) {
     let Some(client) = state.clients.get(&sender.key) else {
         return;

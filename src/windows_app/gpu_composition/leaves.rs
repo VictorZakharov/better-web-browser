@@ -32,16 +32,7 @@ impl Compositor {
                 rect,
                 color,
                 radius,
-            } => {
-                let rect = placement.rect(*rect);
-                if groups.visible(rect) {
-                    if *radius > 0.0 {
-                        shapes::paint(self, rect, *color, *radius * scale, None)?;
-                    } else {
-                        primitives::solid(&self.device, rect, *color, *radius * scale)?;
-                    }
-                }
-            }
+            } => self.paint_solid(placement.rect(*rect), *color, *radius * scale, groups),
             DisplayItem::BorderRect {
                 rect,
                 widths,
@@ -49,18 +40,19 @@ impl Compositor {
                 radius,
             } => {
                 let rect = placement.rect(*rect);
-                if groups.visible(rect) {
-                    let widths = widths.map(|width| width * scale);
-                    shapes::paint_border(self, rect, *colors, widths, *radius * scale)?;
+                if !groups.visible(rect) {
+                    return Ok(());
                 }
+                let widths = widths.map(|width| width * scale);
+                shapes::paint_border(self, rect, *colors, widths, *radius * scale)
             }
-            DisplayItem::Image { .. } => self.paint_image(item, images, placement, groups)?,
+            DisplayItem::Image { .. } => self.paint_image(item, images, placement, groups),
             DisplayItem::Text {
                 rect,
                 color,
                 glyphs: run,
                 ..
-            } => self.paint_glyphs(*rect, *color, run, glyphs, placement, groups)?,
+            } => self.paint_glyphs(*rect, *color, run, glyphs, placement, groups),
             DisplayItem::BackgroundImage {
                 clip_rect,
                 tile_rect,
@@ -69,33 +61,51 @@ impl Compositor {
                 repeat_y,
                 pixelated,
             } => {
-                if groups.visible(placement.rect(*clip_rect)) {
-                    self.paint_background(
-                        images,
-                        *clip_rect,
-                        *tile_rect,
-                        url,
-                        [*repeat_x, *repeat_y],
-                        *pixelated,
-                        scale,
-                        scroll,
-                    )?;
+                if !groups.visible(placement.rect(*clip_rect)) {
+                    return Ok(());
                 }
+                self.paint_background(
+                    images,
+                    *clip_rect,
+                    *tile_rect,
+                    url,
+                    [*repeat_x, *repeat_y],
+                    *pixelated,
+                    scale,
+                    scroll,
+                )
             }
             DisplayItem::Control(spec) => {
                 if needs_native_content(spec) && groups.visible(placement.rect(spec.rect)) {
                     return Err("GPU native control content requires bitmap fallback".into());
                 }
+                Ok(())
             }
             DisplayItem::PaintBoundary { .. }
             | DisplayItem::NodeBoundary { .. }
             | DisplayItem::CssGradient { .. }
             | DisplayItem::CssBoxShadow { .. }
             | DisplayItem::BeginCssMask { .. }
-            | DisplayItem::EmbeddedFrame { .. } => {}
-            _ => return Err("unhandled GPU page paint group".into()),
+            | DisplayItem::EmbeddedFrame { .. } => Ok(()),
+            _ => Err("unhandled GPU page paint group".into()),
         }
-        Ok(())
+    }
+
+    fn paint_solid(
+        &mut self,
+        rect: D2D_RECT_F,
+        color: Color,
+        radius: f32,
+        groups: &groups::Groups,
+    ) -> Result<(), String> {
+        if !groups.visible(rect) {
+            return Ok(());
+        }
+        if radius > 0.0 {
+            shapes::paint(self, rect, color, radius, None)
+        } else {
+            primitives::solid(&self.device, rect, color, radius)
+        }
     }
 
     fn paint_image(

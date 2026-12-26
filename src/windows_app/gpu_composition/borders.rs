@@ -30,65 +30,20 @@ pub(super) fn paint(
     {
         return Err("native GPU border exceeds the bitmap budget".into());
     }
+    let border = Border {
+        width,
+        height,
+        widths,
+        colors,
+        radius,
+    };
+    if coverage::large_shape(width, height) && border.paint_sides(compositor, bounds)? {
+        return Ok(());
+    }
     let key = format!(
         "native-border:{width}:{height}:{}:{widths:?}:{colors:?}",
         radius.to_bits()
     );
-    let rect = Rect {
-        left: 0,
-        top: 0,
-        right: width as i32,
-        bottom: height as i32,
-    };
-    let ring = std::cell::OnceCell::new();
-    let mut covered = coverage::large_shape(width, height);
-    if covered {
-        for (side, color) in colors.iter().enumerate() {
-            if color.alpha == 0 || widths[side] == 0.0 {
-                continue;
-            }
-            let geometry_key = format!(
-                "native-border-coverage:{width}:{height}:{}:{widths:?}:{side}",
-                radius.to_bits()
-            );
-            if !compositor.coverage.paint(
-                &compositor.device,
-                &geometry_key,
-                bounds,
-                *color,
-                || {
-                    let ring = ring
-                        .get_or_init(|| {
-                            let region = coverage::Region(unsafe {
-                                super::super::paint_primitives::border_ring(&rect, widths, radius)
-                            });
-                            if region.0.is_null() {
-                                Err("native GPU border ring is unavailable".to_string())
-                            } else {
-                                Ok(region)
-                            }
-                        })
-                        .as_ref()
-                        .map_err(Clone::clone)?;
-                    let region = unsafe {
-                        super::super::paint_primitives::border_side_region(
-                            &rect, widths, side, ring.0,
-                        )
-                    };
-                    if region.is_null() {
-                        return Err("native GPU border side is unavailable".into());
-                    }
-                    Ok(coverage::Region(region))
-                },
-            )? {
-                covered = false;
-                break;
-            }
-        }
-    }
-    if covered {
-        return Ok(());
-    }
     let bitmap = compositor.images.generated(&compositor.device, &key, || {
         raster(width, height, widths, colors, radius)
     })?;
@@ -103,6 +58,85 @@ pub(super) fn paint(
         primitives::Sampling::Native,
     );
     Ok(())
+}
+
+struct Border {
+    width: u32,
+    height: u32,
+    widths: [f32; 4],
+    colors: [Color; 4],
+    radius: f32,
+}
+
+impl Border {
+    /// Fills each side's geometry. Returns false when one needs the bitmap instead.
+    fn paint_sides(&self, compositor: &mut Compositor, bounds: D2D_RECT_F) -> Result<bool, String> {
+        let Self {
+            width,
+            height,
+            widths,
+            radius,
+            ..
+        } = *self;
+        let ring = std::cell::OnceCell::new();
+        for (side, color) in self.colors.iter().enumerate() {
+            if color.alpha == 0 || widths[side] == 0.0 {
+                continue;
+            }
+            let key = format!(
+                "native-border-coverage:{width}:{height}:{}:{widths:?}:{side}",
+                radius.to_bits()
+            );
+            let generate = || {
+                let ring = ring
+                    .get_or_init(|| self.ring())
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                self.side(side, ring)
+            };
+            if !compositor
+                .coverage
+                .paint(&compositor.device, &key, bounds, *color, generate)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn rect(&self) -> Rect {
+        Rect {
+            left: 0,
+            top: 0,
+            right: self.width as i32,
+            bottom: self.height as i32,
+        }
+    }
+
+    fn ring(&self) -> Result<coverage::Region, String> {
+        let region = coverage::Region(unsafe {
+            super::super::paint_primitives::border_ring(&self.rect(), self.widths, self.radius)
+        });
+        if region.0.is_null() {
+            return Err("native GPU border ring is unavailable".into());
+        }
+        Ok(region)
+    }
+
+    fn side(&self, side: usize, ring: &coverage::Region) -> Result<coverage::Region, String> {
+        let region = unsafe {
+            super::super::paint_primitives::border_side_region(
+                &self.rect(),
+                self.widths,
+                side,
+                ring.0,
+            )
+        };
+        if region.is_null() {
+            return Err("native GPU border side is unavailable".into());
+        }
+        Ok(coverage::Region(region))
+    }
 }
 
 pub(super) fn raster(
