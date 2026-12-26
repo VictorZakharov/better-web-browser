@@ -29,48 +29,12 @@ impl Cache {
         // JSON on this caller-side fast path: the native owner still validates
         // every command. This filter only excludes cache candidates; it never
         // admits a reply without the structured validation below.
-        if source.len() > 256
-            || ![
-                "\"getQueryParameter\"",
-                "\"finish\"",
-                "\"getSyncParameter\"",
-                "\"clientWaitSync\"",
-            ]
-            .iter()
-            .any(|name| source.contains(name))
-        {
+        if !names_poll(source) {
             self.remove(context);
             return;
         }
-        // Retain only successful task-frozen status and zero-flag, zero-time
-        // waits. FLUSH_COMMANDS_BIT has a real submission side effect and must
-        // always reach ANGLE; invalid/deleted/foreign names never populate us.
         let command = serde_json::from_str::<Command>(source).ok();
-        let cacheable = command
-            .as_ref()
-            .is_some_and(|command| match command.op.as_str() {
-                "getQueryParameter" => {
-                    command.i.len() == 2 && command.i[1] == 0x8867 && value.is_boolean()
-                }
-                "finish" => {
-                    command.i.is_empty()
-                        && command.f.is_empty()
-                        && command.text.is_empty()
-                        && value.is_null()
-                }
-                "getSyncParameter" => {
-                    command.i.len() == 2
-                        && command.i[1] == 0x9114
-                        && matches!(value.as_u64(), Some(0x9118 | 0x9119))
-                }
-                "clientWaitSync" => {
-                    command.i.len() == 3
-                        && command.i[1..] == [0, 0]
-                        && matches!(value.as_u64(), Some(0x911a | 0x911b))
-                }
-                _ => false,
-            });
-        if !cacheable {
+        if !command.as_ref().is_some_and(|c| cacheable(c, value)) {
             self.remove(context);
             return;
         }
@@ -98,6 +62,31 @@ impl Cache {
     pub(super) fn clear(&mut self) {
         self.replies.clear();
         self.finished.clear();
+    }
+}
+
+fn names_poll(source: &str) -> bool {
+    source.len() <= 256
+        && [
+            "\"getQueryParameter\"",
+            "\"finish\"",
+            "\"getSyncParameter\"",
+            "\"clientWaitSync\"",
+        ]
+        .iter()
+        .any(|name| source.contains(name))
+}
+
+/// Retain only successful task-frozen status and zero-flag, zero-time
+/// waits. FLUSH_COMMANDS_BIT has a real submission side effect and must
+/// always reach ANGLE; invalid/deleted/foreign names never populate us.
+fn cacheable(command: &Command, value: &Value) -> bool {
+    match (command.op.as_str(), &command.i[..]) {
+        ("getQueryParameter", [_, 0x8867]) => value.is_boolean(),
+        ("finish", []) => command.f.is_empty() && command.text.is_empty() && value.is_null(),
+        ("getSyncParameter", [_, 0x9114]) => matches!(value.as_u64(), Some(0x9118 | 0x9119)),
+        ("clientWaitSync", [_, 0, 0]) => matches!(value.as_u64(), Some(0x911a | 0x911b)),
+        _ => false,
     }
 }
 

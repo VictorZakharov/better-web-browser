@@ -31,6 +31,13 @@ pub(super) fn classification(target: u32) -> u32 {
     }
 }
 
+/// Two buffers by name, each with the bytes to read or write.
+struct BufferCopy {
+    targets: [u32; 2],
+    source: (u32, Range<usize>),
+    destination: (u32, Range<usize>),
+}
+
 impl WebGl {
     pub(super) fn core_buffer_parameter(&self, pname: u32) -> Result<Option<Value>> {
         let target = match pname {
@@ -60,33 +67,42 @@ impl WebGl {
     }
 
     fn copy_buffer(&mut self, command: &Command) -> Result<Value> {
-        let [read, write] = command.unsigned(0)?;
-        let source = self.bound_buffer(read)?;
-        let destination = self.bound_buffer(write)?;
-        self.validate_transform_buffer_use(read, source)?;
-        self.validate_transform_buffer_use(write, destination)?;
-        let size = nonnegative(command, 4)?;
-        let from = self.buffer_range(source, nonnegative(command, 2)?, size)?;
-        let to = self.buffer_range(destination, nonnegative(command, 3)?, size)?;
+        let copy = self.buffer_copy(command)?;
+        let (source, from) = &copy.source;
+        let (destination, to) = &copy.destination;
         if source == destination && from.start < to.end && to.start < from.end {
             return Err(gl::INVALID_VALUE);
         }
-        self.require_same_buffer_class(source, destination)?;
+        self.require_same_buffer_class(*source, *destination)?;
         let entries = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?;
         // SAFETY: both native bindings are browser-owned, ranges are within
         // initialized storage, and all values fit the native pointer-size ABI.
         unsafe {
             (entries.copy_buffer)(
-                read,
-                write,
+                copy.targets[0],
+                copy.targets[1],
                 from.start as isize,
                 to.start as isize,
-                size as isize,
+                from.len() as isize,
             );
         }
         self.driver_result()?;
-        self.copy_buffer_mirror((source, from), (destination, to))?;
+        self.copy_buffer_mirror(copy.source, copy.destination)?;
         Ok(Value::Null)
+    }
+
+    fn buffer_copy(&self, command: &Command) -> Result<BufferCopy> {
+        let targets @ [read, write] = command.unsigned(0)?;
+        let source = self.bound_buffer(read)?;
+        let destination = self.bound_buffer(write)?;
+        self.validate_transform_buffer_use(read, source)?;
+        self.validate_transform_buffer_use(write, destination)?;
+        let [from, to, size] = nonnegative(command, 2)?;
+        Ok(BufferCopy {
+            targets,
+            source: (source, self.buffer_range(source, from, size)?),
+            destination: (destination, self.buffer_range(destination, to, size)?),
+        })
     }
 
     /// WebGL2 disallows copying across element/non-element classes,
@@ -133,12 +149,9 @@ impl WebGl {
             return Err(gl::INVALID_OPERATION);
         }
         let target = command.u(0)?;
-        let id = self.bound_buffer(target)?;
-        if target == TRANSFORM_FEEDBACK && self.transform_feedback.any_active() {
-            return Err(gl::INVALID_OPERATION);
-        }
-        self.validate_transform_buffer_use(target, id)?;
-        let range = self.buffer_range(id, nonnegative(command, 1)?, nonnegative(command, 2)?)?;
+        let id = self.readable_buffer(target)?;
+        let [offset, size] = nonnegative(command, 1)?;
+        let range = self.buffer_range(id, offset, size)?;
         if range.len() > MAX_UPLOAD_BYTES {
             return Err(gl::OUT_OF_MEMORY);
         }
@@ -157,6 +170,15 @@ impl WebGl {
             object.buffer_mirror_valid = true;
         }
         Ok(bytes)
+    }
+
+    fn readable_buffer(&self, target: u32) -> Result<u32> {
+        let id = self.bound_buffer(target)?;
+        if target == TRANSFORM_FEEDBACK && self.transform_feedback.any_active() {
+            return Err(gl::INVALID_OPERATION);
+        }
+        self.validate_transform_buffer_use(target, id)?;
+        Ok(id)
     }
 
     /// Copy what the driver holds, which waits for the GPU.
@@ -194,12 +216,16 @@ impl WebGl {
     }
 }
 
-fn nonnegative(command: &Command, index: usize) -> Result<usize> {
-    command
-        .i
-        .get(index)
-        .copied()
-        .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value <= isize::MAX as usize)
-        .ok_or(gl::INVALID_VALUE)
+/// Consecutive byte offsets and sizes from `first` on.
+fn nonnegative<const N: usize>(command: &Command, first: usize) -> Result<[usize; N]> {
+    let mut values = [0; N];
+    for (value, argument) in values.iter_mut().zip(first..) {
+        *value = command
+            .i
+            .get(argument)
+            .and_then(|value| usize::try_from(*value).ok())
+            .filter(|value| *value <= isize::MAX as usize)
+            .ok_or(gl::INVALID_VALUE)?;
+    }
+    Ok(values)
 }

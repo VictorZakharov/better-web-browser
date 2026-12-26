@@ -2,7 +2,7 @@
 //! Format/type admission follows EXT_color_buffer_half_float's WebGL table.
 use super::framebuffer_attachments::Attachment;
 use super::readback_cache::Region;
-use super::{ApiVersion, Command, Kind, MAX_UPLOAD_BYTES, Result, WebGl, gl};
+use super::{ApiVersion, Command, Kind, Result, WebGl, gl};
 
 /// A checked read into client memory.
 struct Read {
@@ -118,14 +118,7 @@ impl WebGl {
         } else {
             self.legacy_read_pair(format, kind)?
         };
-        let layout = super::pixel_layout::Store::native(
-            self.options.api,
-            super::pixel_layout::Direction::Pack,
-        )?
-        .layout(width as usize, height as usize, 1, pixel_bytes, false)?;
-        if layout.size > MAX_UPLOAD_BYTES {
-            return Err(gl::OUT_OF_MEMORY);
-        }
+        let layout = self.pack_layout(width, height, pixel_bytes)?;
         if (c.u(6)? as usize) < layout.size {
             return Err(gl::INVALID_OPERATION);
         }

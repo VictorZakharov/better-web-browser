@@ -10,65 +10,69 @@ impl WebGl {
         if uniform.owner != id || uniform.generation != program.generation {
             return Err(gl::INVALID_OPERATION);
         }
+        let (program, location) = (program.native, uniform.native as i32);
         let kind = uniform.uniform_type;
-        let count = if self.options.api == super::ApiVersion::Two {
-            super::core_uniforms::components(kind)
-                .map(Ok)
-                .unwrap_or_else(|| components(kind))?
-        } else {
-            components(kind)?
+        let core = self.options.api == super::ApiVersion::Two;
+        let count = match super::core_uniforms::components(kind).filter(|_| core) {
+            Some(count) => count,
+            None => components(kind)?,
         };
-        if self.options.api == super::ApiVersion::Two && super::core_uniforms::is_unsigned(kind) {
-            let mut values = [0u32; 4];
-            let entry = self
-                .core
-                .as_ref()
-                .ok_or(gl::INVALID_OPERATION)?
-                .get_unsigned_uniform;
-            // SAFETY: one reflected uint uniform element, at most four components;
-            // typed ownership and generation were checked before accessing its native location.
-            unsafe {
-                entry(program.native, uniform.native as i32, values.as_mut_ptr());
-            }
-            self.driver_result()?;
-            return Ok(json!({"kind":kind,"values":&values[..count]}));
-        }
-        // GLES writes one element, not the entire declared uniform array.
-        // A fixed 16-component allocation covers every WebGL 1 uniform type.
-        let mut floats = [0.0f32; 16];
-        let mut integers = [0i32; 16];
-        let float = super::core_uniforms::MATRIX_TYPES.contains(&kind)
-            || [
-                gl::FLOAT,
-                gl::FLOAT_VEC2,
-                gl::FLOAT_VEC3,
-                gl::FLOAT_VEC4,
-                gl::FLOAT_MAT2,
-                gl::FLOAT_MAT3,
-                gl::FLOAT_MAT4,
-            ]
-            .contains(&kind);
-        unsafe {
-            if float {
-                gl::GetUniformfv(program.native, uniform.native as i32, floats.as_mut_ptr());
-            } else {
-                gl::GetUniformiv(program.native, uniform.native as i32, integers.as_mut_ptr());
-            }
-        }
+        let values = if core && super::core_uniforms::is_unsigned(kind) {
+            self.unsigned_uniform(program, location, count)?
+        } else {
+            uniform_values(program, location, count, is_float(kind))
+        };
         self.driver_result()?;
-        let values = if float {
-            json!(
-                floats[..count]
-                    .iter()
-                    .copied()
-                    .map(super::float_values::encode)
-                    .collect::<Vec<_>>()
-            )
-        } else {
-            json!(&integers[..count])
-        };
         Ok(json!({"kind":kind,"values":values}))
     }
+
+    fn unsigned_uniform(&self, program: u32, location: i32, count: usize) -> Result<Value> {
+        let mut values = [0u32; 4];
+        let entry = self
+            .core
+            .as_ref()
+            .ok_or(gl::INVALID_OPERATION)?
+            .get_unsigned_uniform;
+        // SAFETY: one reflected uint uniform element, at most four components;
+        // typed ownership and generation were checked before accessing its native location.
+        unsafe {
+            entry(program, location, values.as_mut_ptr());
+        }
+        Ok(json!(&values[..count]))
+    }
+}
+
+/// GLES writes one element, not the entire declared uniform array.
+/// A fixed 16-component allocation covers every WebGL 1 uniform type.
+fn uniform_values(program: u32, location: i32, count: usize, float: bool) -> Value {
+    if !float {
+        let mut integers = [0i32; 16];
+        unsafe { gl::GetUniformiv(program, location, integers.as_mut_ptr()) };
+        return json!(&integers[..count]);
+    }
+    let mut floats = [0.0f32; 16];
+    unsafe { gl::GetUniformfv(program, location, floats.as_mut_ptr()) };
+    json!(
+        floats[..count]
+            .iter()
+            .copied()
+            .map(super::float_values::encode)
+            .collect::<Vec<_>>()
+    )
+}
+
+fn is_float(kind: u32) -> bool {
+    super::core_uniforms::MATRIX_TYPES.contains(&kind)
+        || [
+            gl::FLOAT,
+            gl::FLOAT_VEC2,
+            gl::FLOAT_VEC3,
+            gl::FLOAT_VEC4,
+            gl::FLOAT_MAT2,
+            gl::FLOAT_MAT3,
+            gl::FLOAT_MAT4,
+        ]
+        .contains(&kind)
 }
 
 fn components(kind: u32) -> Result<usize> {

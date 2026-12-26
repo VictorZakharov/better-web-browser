@@ -67,25 +67,32 @@ impl WebGl {
         for attribute in self.attributes.iter().filter(|attribute| attribute.enabled) {
             self.validate_transform_buffer_use(gl::ARRAY_BUFFER, attribute.buffer)?;
         }
-        // An active capture writes its indexed storage. Any other binding of the
-        // same buffer (including a generic target) makes that use undefined.
         if record.active && !record.paused {
-            for binding in record.bindings.iter().filter(|binding| binding.id != 0) {
-                if self.array_buffer == binding.id
-                    || self
-                        .core_buffer_bindings
-                        .iter()
-                        .any(|(&target, &id)| target != TARGET && id == binding.id)
-                    || self
-                        .indexed_uniforms
-                        .0
-                        .iter()
-                        .any(|uniform| uniform.id == binding.id)
-                {
-                    return Err(gl::INVALID_OPERATION);
-                }
+            self.validate_capture_targets(record)?;
+        }
+        self.validate_active_blocks()
+    }
+    /// An active capture writes its indexed storage. Any other binding of the
+    /// same buffer (including a generic target) makes that use undefined.
+    fn validate_capture_targets(&self, record: &super::transform_feedback::Record) -> Result<()> {
+        for binding in record.bindings.iter().filter(|binding| binding.id != 0) {
+            if self.array_buffer == binding.id
+                || self
+                    .core_buffer_bindings
+                    .iter()
+                    .any(|(&target, &id)| target != TARGET && id == binding.id)
+                || self
+                    .indexed_uniforms
+                    .0
+                    .iter()
+                    .any(|uniform| uniform.id == binding.id)
+            {
+                return Err(gl::INVALID_OPERATION);
             }
         }
+        Ok(())
+    }
+    fn validate_active_blocks(&self) -> Result<()> {
         // Only program-active uniform blocks are actually used by the draw.
         let native = self.objects.get(self.program, Kind::Program)?.native;
         let mut count = 0;

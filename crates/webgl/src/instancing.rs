@@ -2,6 +2,29 @@
 use super::{Command, MAX_DRAW_VERTICES, Result, WebGl, buffers::checked_mode, gl};
 use serde_json::Value;
 
+struct InstancedDraw {
+    mode: u32,
+    indexed: bool,
+    count: u32,
+    instances: u32,
+}
+
+impl InstancedDraw {
+    #[inline]
+    fn parse(c: &Command) -> Result<Self> {
+        let mode = checked_mode(c.u(0)?)?;
+        let indexed =
+            ["drawElementsInstancedANGLE", "drawElementsInstanced"].contains(&c.op.as_str());
+        let (count, instances) = if indexed { (1, 4) } else { (2, 3) };
+        Ok(Self {
+            mode,
+            indexed,
+            count: c.u(count)?,
+            instances: c.u(instances)?,
+        })
+    }
+}
+
 impl WebGl {
     pub(super) fn instanced_command(&mut self, c: &Command) -> Result<Value> {
         if !self.extensions.instancing {
@@ -10,22 +33,21 @@ impl WebGl {
         if ["vertexAttribDivisorANGLE", "vertexAttribDivisor"].contains(&c.op.as_str()) {
             return self.set_attribute_divisor(c);
         }
-        let mode = checked_mode(c.u(0)?)?;
-        let indexed =
-            ["drawElementsInstancedANGLE", "drawElementsInstanced"].contains(&c.op.as_str());
-        let count = c.u(if indexed { 1 } else { 2 })?;
-        let instances = c.u(if indexed { 4 } else { 3 })?;
-        self.check_instanced_work(mode, count, instances)?;
+        let draw = InstancedDraw::parse(c)?;
+        self.check_instanced_work(&draw)?;
         self.validate_program()?;
         self.validate_framebuffer()?;
-        let captured =
-            self.prepare_transform_capture(mode, indexed, std::iter::once((count, instances)))?;
-        let drawn = if indexed {
-            self.draw_instanced_elements(c, mode, count, instances)?
+        let captured = self.prepare_transform_capture(
+            draw.mode,
+            draw.indexed,
+            std::iter::once((draw.count, draw.instances)),
+        )?;
+        let drawn = if draw.indexed {
+            self.draw_instanced_elements(c, &draw)
         } else {
-            self.draw_instanced_arrays(c, mode, count, instances)?
+            self.draw_instanced_arrays(c, &draw)
         };
-        if drawn {
+        if drawn? {
             self.driver_result()?;
             self.record_transform_capture(captured);
         }
@@ -49,7 +71,13 @@ impl WebGl {
     /// Protect the software rasterizer from multiplicative work even when each
     /// individual buffer access fits. This is the same admitted draw budget as
     /// non-instanced draws, counted across all instances rather than per copy.
-    fn check_instanced_work(&self, mode: u32, count: u32, instances: u32) -> Result<()> {
+    fn check_instanced_work(&self, draw: &InstancedDraw) -> Result<()> {
+        let &InstancedDraw {
+            mode,
+            count,
+            instances,
+            ..
+        } = draw;
         if count > MAX_DRAW_VERTICES
             || instances > MAX_DRAW_VERTICES
             || count
@@ -65,13 +93,13 @@ impl WebGl {
     }
 
     /// Whether anything was drawn; an empty draw never reaches the driver.
-    fn draw_instanced_elements(
-        &mut self,
-        c: &Command,
-        mode: u32,
-        count: u32,
-        instances: u32,
-    ) -> Result<bool> {
+    fn draw_instanced_elements(&mut self, c: &Command, draw: &InstancedDraw) -> Result<bool> {
+        let &InstancedDraw {
+            mode,
+            count,
+            instances,
+            ..
+        } = draw;
         let kind = c.u(2)?;
         let offset = c.u(3)? as usize;
         let size = self.index_size(kind)?;
@@ -91,13 +119,13 @@ impl WebGl {
         Ok(true)
     }
 
-    fn draw_instanced_arrays(
-        &mut self,
-        c: &Command,
-        mode: u32,
-        count: u32,
-        instances: u32,
-    ) -> Result<bool> {
+    fn draw_instanced_arrays(&mut self, c: &Command, draw: &InstancedDraw) -> Result<bool> {
+        let &InstancedDraw {
+            mode,
+            count,
+            instances,
+            ..
+        } = draw;
         let first = c.u(1)?;
         let end = first
             .checked_add(count)

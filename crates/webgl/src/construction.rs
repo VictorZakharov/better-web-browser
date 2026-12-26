@@ -37,16 +37,7 @@ impl WebGl {
         unsafe {
             gl::ClearColor(0.0, 0.0, 0.0, 0.0);
         }
-        let mut count = 0;
-        let mut units = 0;
-        // SAFETY: a current GLES2 context and writable scalar out-parameters.
-        unsafe {
-            gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut count);
-            gl::GetIntegerv(gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS, &mut units);
-        }
-        if !(8..=32).contains(&count) || !(8..=256).contains(&units) {
-            return Err("ANGLE resource limits are outside the admitted WebGL baseline".into());
-        }
+        let (attributes, units) = native_limits()?;
         // Keep the query, owned slots and shader built-ins on the same native
         // limit. Admission above bounds the arrays to 256 slots; clamping only
         // the JavaScript query would disagree with the native ESSL compiler.
@@ -77,8 +68,8 @@ impl WebGl {
             array_buffer: 0,
             element_buffer: 0,
             program: 0,
-            attributes: vec![buffers::Attribute::default(); count as usize],
-            attribute_values: vec![vertex_attributes::ValueKind::Float; count as usize],
+            attributes: vec![buffers::Attribute::default(); attributes],
+            attribute_values: vec![vertex_attributes::ValueKind::Float; attributes],
             extensions: extensions::Extensions::new(),
             vertex_arrays: vertex_arrays::VertexArrays::default(),
             framebuffer: 0,
@@ -86,28 +77,32 @@ impl WebGl {
             default_read_buffer: gl::BACK,
             renderbuffer: 0,
             texture_unit: 0,
-            textures: vec![[0; 4]; units as usize],
-            samplers: vec![0; units as usize],
+            textures: vec![[0; 4]; units],
+            samplers: vec![0; units],
             indexed_uniforms: indexed_uniform_buffers::Bindings::new(options.api)?,
             query_objects: query_objects::State::default(),
             sync_objects: sync_objects::State::default(),
             transform_feedback: transform_feedback::State::new(options.api)?,
         };
-        if let Some(core) = &context.core {
-            context.extensions.admit_core(core);
-            context
-                .enable_vertex_arrays()
-                .map_err(|error| format!("Initialize GLES3 vertex state: GL {error:#x}"))?;
-            // WebGL2 always enables fixed-index primitive restart, not an author capability.
-            unsafe {
-                gl::Enable(0x8d69);
-            }
-            context
-                .driver_result()
-                .map_err(|error| format!("Initialize WebGL2 core state: GL {error:#x}"))?;
-        }
+        context.start_core()?;
         context.extensions.initialize_compiler()?;
         Ok(context)
+    }
+
+    /// WebGL2's features are not extensions: enable them once, here.
+    fn start_core(&mut self) -> std::result::Result<(), String> {
+        let Some(core) = &self.core else {
+            return Ok(());
+        };
+        self.extensions.admit_core(core);
+        self.enable_vertex_arrays()
+            .map_err(|error| format!("Initialize GLES3 vertex state: GL {error:#x}"))?;
+        // WebGL2 always enables fixed-index primitive restart, not an author capability.
+        unsafe {
+            gl::Enable(0x8d69);
+        }
+        self.driver_result()
+            .map_err(|error| format!("Initialize WebGL2 core state: GL {error:#x}"))
     }
 }
 impl Drop for WebGl {
@@ -136,4 +131,19 @@ impl Drop for WebGl {
         }
         self.native.destroy();
     }
+}
+
+/// The driver's vertex attributes and texture units.
+fn native_limits() -> std::result::Result<(usize, usize), String> {
+    let mut count = 0;
+    let mut units = 0;
+    // SAFETY: a current GLES2 context and writable scalar out-parameters.
+    unsafe {
+        gl::GetIntegerv(gl::MAX_VERTEX_ATTRIBS, &mut count);
+        gl::GetIntegerv(gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS, &mut units);
+    }
+    if !(8..=32).contains(&count) || !(8..=256).contains(&units) {
+        return Err("ANGLE resource limits are outside the admitted WebGL baseline".into());
+    }
+    Ok((count as usize, units as usize))
 }

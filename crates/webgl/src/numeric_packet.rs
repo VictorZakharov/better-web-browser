@@ -34,6 +34,27 @@ fn counts(header: &[f64]) -> (usize, usize) {
     (header[2] as usize, header[3] as usize)
 }
 
+/// The context of the command at `cursor`, and where the next one starts.
+fn admit_command(values: &[f64], cursor: usize) -> Option<(u32, usize)> {
+    let header = values.get(cursor..cursor + HEADER_VALUES)?;
+    if unsigned(header[0], u32::MAX)? as usize >= operations().len() {
+        return None;
+    }
+    let id = unsigned(header[1], u32::MAX).filter(|id| *id != 0)?;
+    unsigned(header[2], MAX_NUMERIC_VALUES as u32)?;
+    unsigned(header[3], MAX_NUMERIC_VALUES as u32)?;
+    let (integers, floats) = counts(header);
+    if integers + floats > MAX_NUMERIC_VALUES {
+        return None;
+    }
+    let start = cursor + HEADER_VALUES;
+    let end = start + integers + floats;
+    let exact = values.get(start..end)?[..integers].iter().all(|value| {
+        value.is_finite() && value.abs() <= 9_007_199_254_740_991. && value.fract() == 0.
+    });
+    exact.then_some((id, end))
+}
+
 impl Packet {
     pub fn admit(values: Vec<f64>) -> Option<Self> {
         if values.is_empty() || values.len() > MAX_PACKET_VALUES {
@@ -45,32 +66,12 @@ impl Packet {
             if commands >= MAX_PACKET_COMMANDS {
                 return None;
             }
-            let header = values.get(cursor..cursor + HEADER_VALUES)?;
-            if unsigned(header[0], u32::MAX)? as usize >= operations().len() {
-                return None;
-            }
-            let id = unsigned(header[1], u32::MAX)?;
-            if id == 0 {
-                return None;
-            }
-            unsigned(header[2], MAX_NUMERIC_VALUES as u32)?;
-            unsigned(header[3], MAX_NUMERIC_VALUES as u32)?;
-            let (integers, floats) = counts(header);
-            if integers + floats > MAX_NUMERIC_VALUES {
-                return None;
-            }
-            cursor += HEADER_VALUES;
-            let arguments = values.get(cursor..cursor + integers + floats)?;
-            if arguments[..integers].iter().any(|value| {
-                !value.is_finite() || value.abs() > 9_007_199_254_740_991. || value.fract() != 0.
-            }) {
-                return None;
-            }
+            let (id, end) = admit_command(&values, cursor)?;
             if !contexts.contains(&id) {
                 contexts.push(id);
             }
             commands += 1;
-            cursor += arguments.len();
+            cursor = end;
         }
         Some(Self {
             values,

@@ -63,6 +63,37 @@ impl Ledger {
     }
 }
 
+/// The captured bytes of one varying for each vertex.
+fn varying_bytes(
+    query: super::transform_entries::Varying,
+    native: u32,
+    index: u32,
+    name: &mut [i8],
+) -> Result<u64> {
+    let name_size = name.len() as i32;
+    let (mut length, mut size, mut kind) = (0, 0, 0);
+    // SAFETY: bounded native reflection, trusted entry ABI and exactly
+    // sized writable storage. No author pointers/names are passed here.
+    unsafe {
+        query(
+            native,
+            index,
+            name_size,
+            &mut length,
+            &mut size,
+            &mut kind,
+            name.as_mut_ptr(),
+        );
+    }
+    if length < 0 || length >= name_size || size < 1 {
+        return Err(gl::INVALID_OPERATION);
+    }
+    components(kind)
+        .and_then(|n| n.checked_mul(size as u64))
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(gl::INVALID_OPERATION)
+}
+
 impl WebGl {
     pub(super) fn new_transform_ledger(&mut self, mode: u32) -> Result<Ledger> {
         let native = self.objects.get(self.program, Kind::Program)?.native;
@@ -80,33 +111,16 @@ impl WebGl {
         if !separate && storage_mode != 0x8c8c {
             return Err(gl::INVALID_OPERATION);
         }
-        let entries = &self.core.as_ref().ok_or(gl::INVALID_OPERATION)?.transform;
-        let mut strides = Vec::with_capacity(count as usize);
+        let varying = self
+            .core
+            .as_ref()
+            .ok_or(gl::INVALID_OPERATION)?
+            .transform
+            .varying;
         let mut name = vec![0i8; name_size as usize];
-        for index in 0..count as u32 {
-            let (mut length, mut size, mut kind) = (0, 0, 0);
-            // SAFETY: bounded native reflection, trusted entry ABI and exactly
-            // sized writable storage. No author pointers/names are passed here.
-            unsafe {
-                (entries.varying)(
-                    native,
-                    index,
-                    name_size,
-                    &mut length,
-                    &mut size,
-                    &mut kind,
-                    name.as_mut_ptr(),
-                );
-            }
-            if length < 0 || length >= name_size || size < 1 {
-                return Err(gl::INVALID_OPERATION);
-            }
-            let bytes = components(kind)
-                .and_then(|n| n.checked_mul(size as u64))
-                .and_then(|n| n.checked_mul(4))
-                .ok_or(gl::INVALID_OPERATION)?;
-            strides.push(bytes);
-        }
+        let mut strides = (0..count as u32)
+            .map(|index| varying_bytes(varying, native, index, &mut name))
+            .collect::<Result<Vec<_>>>()?;
         self.driver_result()?;
         if !separate {
             strides = vec![
@@ -116,20 +130,25 @@ impl WebGl {
                     .ok_or(gl::INVALID_OPERATION)?,
             ];
         }
+        Ok(Ledger {
+            mode,
+            capacity: self.capture_capacity(&strides)?,
+            written: 0,
+        })
+    }
+
+    /// How many vertices fit in the smallest capture binding.
+    fn capture_capacity(&self, strides: &[u64]) -> Result<u64> {
         let record = self.transform_feedback.current();
         let mut capacity = u64::MAX;
-        for (index, stride) in strides.into_iter().enumerate() {
+        for (index, stride) in strides.iter().enumerate() {
             let binding = record.bindings.get(index).ok_or(gl::INVALID_OPERATION)?;
             let buffer = self.objects.get(binding.id, Kind::Buffer)?;
             let available = buffer.bytes.len().saturating_sub(binding.offset);
             let available = binding.size.map_or(available, |n| n.min(available));
             capacity = capacity.min(available as u64 / stride);
         }
-        Ok(Ledger {
-            mode,
-            capacity,
-            written: 0,
-        })
+        Ok(capacity)
     }
 
     pub(super) fn prepare_transform_capture(

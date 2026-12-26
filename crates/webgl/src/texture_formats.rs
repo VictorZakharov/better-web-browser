@@ -58,6 +58,21 @@ pub(super) fn texture_format(
     {
         return Err(gl::INVALID_OPERATION);
     }
+    let (upload_bytes, storage_bytes) = color_bytes(format, kind, capabilities)?;
+    // Legacy luminance/alpha and RGB formats can require RGBA storage in ANGLE.
+    // Charge for the expanded native format, not only the author upload bytes.
+    Ok(PixelFormat {
+        upload_bytes,
+        storage_bytes,
+    })
+}
+
+/// Upload and storage bytes of one color texel.
+fn color_bytes(
+    format: u32,
+    kind: u32,
+    capabilities: &TextureCapabilities,
+) -> Result<(usize, usize)> {
     let components = match format {
         gl::RGBA => 4,
         gl::RGB => 3,
@@ -65,33 +80,28 @@ pub(super) fn texture_format(
         gl::ALPHA | gl::LUMINANCE => 1,
         _ => return Err(gl::INVALID_ENUM),
     };
-    let (upload_bytes, storage_bytes) = match kind {
-        gl::UNSIGNED_BYTE => (components, 4),
-        gl::UNSIGNED_SHORT_5_6_5 if format == gl::RGB => (2, 4),
-        gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 if format == gl::RGBA => (2, 4),
-        gl::FLOAT => {
-            if !capabilities.enabled(Capability::Float) {
-                return Err(gl::INVALID_ENUM);
-            }
-            (components * 4, 16)
-        }
-        HALF_FLOAT => {
-            if !capabilities.enabled(Capability::HalfFloat) {
-                return Err(gl::INVALID_ENUM);
-            }
-            (components * 2, 8)
-        }
-        gl::UNSIGNED_SHORT_5_6_5 | gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => {
-            return Err(gl::INVALID_OPERATION);
-        }
-        _ => return Err(gl::INVALID_ENUM),
-    };
-    // Legacy luminance/alpha and RGB formats can require RGBA storage in ANGLE.
-    // Charge for the expanded native format, not only the author upload bytes.
-    Ok(PixelFormat {
-        upload_bytes,
-        storage_bytes,
-    })
+    if let Some(packed) = packed_format(kind) {
+        return if format == packed {
+            Ok((2, 4))
+        } else {
+            Err(gl::INVALID_OPERATION)
+        };
+    }
+    match kind {
+        gl::UNSIGNED_BYTE => Ok((components, 4)),
+        gl::FLOAT if capabilities.enabled(Capability::Float) => Ok((components * 4, 16)),
+        HALF_FLOAT if capabilities.enabled(Capability::HalfFloat) => Ok((components * 2, 8)),
+        _ => Err(gl::INVALID_ENUM),
+    }
+}
+
+/// The only format that a packed type describes.
+fn packed_format(kind: u32) -> Option<u32> {
+    match kind {
+        gl::UNSIGNED_SHORT_5_6_5 => Some(gl::RGB),
+        gl::UNSIGNED_SHORT_4_4_4_4 | gl::UNSIGNED_SHORT_5_5_5_1 => Some(gl::RGBA),
+        _ => None,
+    }
 }
 
 pub(super) fn renderbuffer_bytes(format: u32, capabilities: &TextureCapabilities) -> Result<usize> {

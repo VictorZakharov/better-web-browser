@@ -71,6 +71,22 @@ impl Fences {
     }
 }
 
+/// Whether the serialized command names one that could be answered here.
+fn may_answer(source: &str) -> bool {
+    source.strip_prefix("{\"op\":\"").is_some_and(|name| {
+        [
+            "create",
+            "fenceSync\"",
+            "getSyncParameter\"",
+            "clientWaitSync\"",
+            "deleteSync\"",
+            "deleteWebGl2Object\"",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    })
+}
+
 /// Whether making this object can fail only for want of memory. The page then holds a name
 /// without an object, whose use reports `INVALID_OPERATION` after the `OUT_OF_MEMORY` error.
 fn creates(command: &Command, webgl2: bool) -> bool {
@@ -95,70 +111,64 @@ fn creates(command: &Command, webgl2: bool) -> bool {
 impl Contexts {
     /// The reply to a command that need not wait, already queued if it has an effect.
     pub(super) fn answer_locally(&mut self, id: u32, source: &str) -> Option<Value> {
-        let name = source.strip_prefix("{\"op\":\"")?;
-        if ![
-            "create",
-            "fenceSync\"",
-            "getSyncParameter\"",
-            "clientWaitSync\"",
-            "deleteSync\"",
-            "deleteWebGl2Object\"",
-        ]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-        {
+        if !may_answer(source) {
             return None;
         }
         let command = serde_json::from_str::<Command>(source).ok()?;
-        match (command.op.as_str(), &command.i[..]) {
+        let value = match (command.op.as_str(), &command.i[..]) {
             ("getSyncParameter", &[fence, STATUS]) => {
                 let signaled = self.fences.signaled(id, fence)?;
-                Some(json!(if signaled { SIGNALED } else { UNSIGNALED }))
+                json!(if signaled { SIGNALED } else { UNSIGNALED })
             }
             ("clientWaitSync", &[fence, flags @ (0 | 1), 0]) => {
-                let signaled = self.fences.signaled(id, fence)?;
-                if flags == 1 && !signaled {
-                    self.queue(id, r#"{"op":"flush"}"#);
-                }
-                Some(json!(if signaled {
-                    ALREADY_SIGNALED
-                } else {
-                    TIMEOUT_EXPIRED
-                }))
+                self.wait_locally(id, fence, flags == 1)?
             }
-            (op @ ("deleteSync" | "deleteWebGl2Object"), &[fence])
-                if op == "deleteSync" || command.text == "Sync" =>
-            {
-                self.fences.signaled(id, fence)?;
-                self.fences.known.remove(&u32::try_from(fence).ok()?);
-                self.queue(id, source);
-                Some(if op == "deleteSync" {
-                    Value::Null
-                } else {
-                    json!(true)
-                })
+            ("deleteSync", &[fence]) => {
+                self.delete_fence(id, fence, source)?;
+                Value::Null
             }
-            _ if creates(&command, self.asynchronous.contains(&id)) => {
-                let name = crate::objects::next_browser_name().ok()?;
-                if command.op == "fenceSync" {
-                    self.fences.known.insert(name, (id, false));
-                }
-                self.sync_replies.remove(id);
-                self.pending.push_named(id, name, source);
-                if self.pending.full() {
-                    self.submit_pending();
-                }
-                Some(json!(name))
+            ("deleteWebGl2Object", &[fence]) if command.text == "Sync" => {
+                self.delete_fence(id, fence, source)?;
+                json!(true)
             }
-            _ => None,
+            _ => self.create_locally(id, &command, source)?,
+        };
+        Some(self.reply_if_live(id, value))
+    }
+
+    fn wait_locally(&mut self, id: u32, fence: i64, flush: bool) -> Option<Value> {
+        let signaled = self.fences.signaled(id, fence)?;
+        if flush && !signaled {
+            self.queue(id, r#"{"op":"flush"}"#);
         }
-        .map(|value| {
-            if self.live.contains(&id) {
-                value
-            } else {
-                json!({"lost":true})
-            }
-        })
+        Some(json!(if signaled {
+            ALREADY_SIGNALED
+        } else {
+            TIMEOUT_EXPIRED
+        }))
+    }
+
+    fn delete_fence(&mut self, id: u32, fence: i64, source: &str) -> Option<()> {
+        self.fences.signaled(id, fence)?;
+        self.fences.known.remove(&u32::try_from(fence).ok()?);
+        self.queue(id, source);
+        Some(())
+    }
+
+    fn create_locally(&mut self, id: u32, command: &Command, source: &str) -> Option<Value> {
+        if !creates(command, self.asynchronous.contains(&id)) {
+            return None;
+        }
+        let name = crate::objects::next_browser_name().ok()?;
+        if command.op == "fenceSync" {
+            self.fences.known.insert(name, (id, false));
+        }
+        self.sync_replies.remove(id);
+        self.pending.push_named(id, name, source);
+        if self.pending.full() {
+            self.submit_pending();
+        }
+        Some(json!(name))
     }
 }
 

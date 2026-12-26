@@ -5,7 +5,7 @@ use super::core_texture_formats as formats;
 use super::pixel_buffer_guard::{Direction as BufferDirection, PixelBufferGuard};
 use super::pixel_layout::Direction as StoreDirection;
 use super::pixel_store_guard::PixelStoreGuard;
-use super::{Kind, MAX_UPLOAD_BYTES, Result, WebGl, gl};
+use super::{Result, WebGl, gl};
 
 impl WebGl {
     pub(super) fn copy_volume_through_native_conversion(
@@ -15,12 +15,7 @@ impl WebGl {
         offsets: [i32; 3],
         source: [i32; 4],
     ) -> Result<()> {
-        let image = *self
-            .objects
-            .get(id, Kind::Texture)?
-            .core_images
-            .get(&(super::texture_targets::VOLUME, level))
-            .ok_or(gl::INVALID_OPERATION)?;
+        let image = self.defined_image(id, (super::texture_targets::VOLUME, level))?;
         let plan = Transfer::for_format(image.internal)?;
         let Some((source, offsets)) =
             super::volume_copy_region::clip(source, offsets, self.volume_copy_read_extent()?)
@@ -28,28 +23,13 @@ impl WebGl {
             return Ok(());
         };
         let [x, y, width, height] = source;
-        let pixels = (width as usize)
-            .checked_mul(height as usize)
+        let (read_size, upload_size) = plan
+            .buffer_sizes(width as usize, height as usize)
             .ok_or(gl::OUT_OF_MEMORY)?;
         // Charge both simultaneous owned buffers, not just the smaller RGB
         // upload. No context-global mirror is consulted or replaced.
-        let read_size = pixels
-            .checked_mul(plan.read_bytes())
-            .ok_or(gl::OUT_OF_MEMORY)?;
-        let upload_size = pixels
-            .checked_mul(3 * plan.bytes())
-            .ok_or(gl::OUT_OF_MEMORY)?;
-        let capacity = read_size
-            .checked_add(upload_size)
-            .ok_or(gl::OUT_OF_MEMORY)?;
-        if capacity > MAX_UPLOAD_BYTES
-            || self
-                .resource_bytes
-                .checked_add(capacity)
-                .is_none_or(|total| total > self.resource_limit)
-        {
-            return Err(gl::OUT_OF_MEMORY);
-        }
+        let capacity = read_size.checked_add(upload_size);
+        self.admit_temporary(capacity.ok_or(gl::OUT_OF_MEMORY)?)?;
         let _pack = PixelStoreGuard::tight(self.options.api, StoreDirection::Pack);
         let _unpack = PixelStoreGuard::tight(self.options.api, StoreDirection::Unpack);
         let _pack_buffer = PixelBufferGuard::unbind(self.options.api, BufferDirection::Pack);
@@ -123,6 +103,14 @@ impl Transfer {
             _ => return Err(gl::INVALID_OPERATION),
         })
     }
+    /// Bytes to read from the framebuffer, and to upload from that.
+    fn buffer_sizes(self, width: usize, height: usize) -> Option<(usize, usize)> {
+        let pixels = width.checked_mul(height)?;
+        Some((
+            pixels.checked_mul(self.read_bytes())?,
+            pixels.checked_mul(3 * self.bytes())?,
+        ))
+    }
     pub(super) fn bytes(self) -> usize {
         match self {
             Self::Normalized => 1,
@@ -183,33 +171,31 @@ impl Transfer {
                 continue;
             }
             for component in pixel[..12].chunks_exact(4) {
-                let bits: [u8; 4] = component.try_into().unwrap();
-                match self {
-                    Self::Float | Self::Signed(4) | Self::Unsigned(4) => {
-                        output.extend_from_slice(&bits)
-                    }
-                    Self::Signed(1) => output.push(
-                        i8::try_from(i32::from_ne_bytes(bits)).map_err(|_| gl::INVALID_OPERATION)?
-                            as u8,
-                    ),
-                    Self::Signed(2) => output.extend_from_slice(
-                        &i16::try_from(i32::from_ne_bytes(bits))
-                            .map_err(|_| gl::INVALID_OPERATION)?
-                            .to_ne_bytes(),
-                    ),
-                    Self::Unsigned(1) => output.push(
-                        u8::try_from(u32::from_ne_bytes(bits))
-                            .map_err(|_| gl::INVALID_OPERATION)?,
-                    ),
-                    Self::Unsigned(2) => output.extend_from_slice(
-                        &u16::try_from(u32::from_ne_bytes(bits))
-                            .map_err(|_| gl::INVALID_OPERATION)?
-                            .to_ne_bytes(),
-                    ),
-                    _ => return Err(gl::INVALID_OPERATION),
-                }
+                self.narrow(component.try_into().unwrap(), &mut output)?;
             }
         }
         Ok(output)
+    }
+
+    /// Append one 32-bit component in the size of the upload.
+    fn narrow(self, bits: [u8; 4], output: &mut Vec<u8>) -> Result<()> {
+        let signed = i32::from_ne_bytes(bits);
+        let unsigned = u32::from_ne_bytes(bits);
+        let out_of_range = |_| gl::INVALID_OPERATION;
+        match self {
+            Self::Float | Self::Signed(4) | Self::Unsigned(4) => output.extend_from_slice(&bits),
+            Self::Signed(1) => output.push(i8::try_from(signed).map_err(out_of_range)? as u8),
+            Self::Signed(2) => {
+                let value = i16::try_from(signed).map_err(out_of_range)?;
+                output.extend_from_slice(&value.to_ne_bytes());
+            }
+            Self::Unsigned(1) => output.push(u8::try_from(unsigned).map_err(out_of_range)?),
+            Self::Unsigned(2) => {
+                let value = u16::try_from(unsigned).map_err(out_of_range)?;
+                output.extend_from_slice(&value.to_ne_bytes());
+            }
+            _ => return Err(gl::INVALID_OPERATION),
+        }
+        Ok(())
     }
 }

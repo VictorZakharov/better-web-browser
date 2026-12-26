@@ -27,22 +27,7 @@ impl WebGl {
         if buffers.len() > self.extensions.max_draw_buffers as usize {
             return Err(gl::INVALID_VALUE);
         }
-        let mut native = buffers.clone();
-        if self.framebuffer == 0 {
-            if buffers.len() != 1 {
-                return Err(gl::INVALID_OPERATION);
-            }
-            if ![gl::BACK, gl::NONE].contains(&buffers[0]) {
-                return Err(gl::INVALID_OPERATION);
-            }
-            if buffers[0] == gl::BACK {
-                native[0] = gl::COLOR_ATTACHMENT0;
-            }
-        } else if buffers.iter().enumerate().any(|(index, &value)| {
-            value != gl::NONE && value != gl::COLOR_ATTACHMENT0 + index as u32
-        }) {
-            return Err(gl::INVALID_OPERATION);
-        }
+        let native = self.native_draw_routes(&buffers)?;
         let entry = self
             .extensions
             .draw_buffers_entry
@@ -62,6 +47,22 @@ impl WebGl {
         Ok(Value::Null)
     }
 
+    fn native_draw_routes(&self, buffers: &[u32]) -> Result<Vec<u32>> {
+        if self.framebuffer == 0 {
+            return match buffers {
+                [gl::BACK] => Ok(vec![gl::COLOR_ATTACHMENT0]),
+                [gl::NONE] => Ok(vec![gl::NONE]),
+                _ => Err(gl::INVALID_OPERATION),
+            };
+        }
+        if buffers.iter().enumerate().any(|(index, &value)| {
+            value != gl::NONE && value != gl::COLOR_ATTACHMENT0 + index as u32
+        }) {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok(buffers.to_vec())
+    }
+
     pub(super) fn draw_buffer_parameter(&self, pname: u32) -> Result<Option<Value>> {
         if ![MAX_DRAW_BUFFERS, MAX_COLOR_ATTACHMENTS].contains(&pname)
             && !(DRAW_BUFFER0..DRAW_BUFFER0 + 16).contains(&pname)
@@ -74,28 +75,28 @@ impl WebGl {
         let value = match pname {
             MAX_DRAW_BUFFERS => self.extensions.max_draw_buffers,
             MAX_COLOR_ATTACHMENTS => self.extensions.max_color_attachments,
-            _ => {
-                let index = pname - DRAW_BUFFER0;
-                if index >= self.extensions.max_draw_buffers {
-                    return Err(gl::INVALID_ENUM);
-                }
-                if self.framebuffer == 0 {
-                    if index == 0 {
-                        self.default_draw_buffer
-                    } else {
-                        gl::NONE
-                    }
-                } else {
-                    self.objects
-                        .get(self.framebuffer, Kind::Framebuffer)?
-                        .draw_buffers
-                        .get(index as usize)
-                        .copied()
-                        .unwrap_or(gl::NONE)
-                }
-            }
+            _ => self.draw_buffer_route(pname - DRAW_BUFFER0)?,
         };
         Ok(Some(json!(value)))
+    }
+
+    fn draw_buffer_route(&self, index: u32) -> Result<u32> {
+        if index >= self.extensions.max_draw_buffers {
+            return Err(gl::INVALID_ENUM);
+        }
+        if self.framebuffer == 0 {
+            return Ok(if index == 0 {
+                self.default_draw_buffer
+            } else {
+                gl::NONE
+            });
+        }
+        let framebuffer = self.objects.get(self.framebuffer, Kind::Framebuffer)?;
+        Ok(framebuffer
+            .draw_buffers
+            .get(index as usize)
+            .copied()
+            .unwrap_or(gl::NONE))
     }
 }
 
