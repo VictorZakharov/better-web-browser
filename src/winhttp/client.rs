@@ -198,75 +198,9 @@ impl HttpClient {
             )
         })?;
         let connection = self.connection(parsed).map_err(FetchError::network)?;
-        let verb = wide(method);
-        let object = wide(&parsed.path_and_query);
-        let accept = wide(ACCEPT_TYPES);
-        let accept_types = [accept.as_ptr(), null()];
-        let mut flags = if parsed.scheme == "https" {
-            WINHTTP_FLAG_SECURE
-        } else {
-            0
-        };
-        if matches!(cache, RequestCache::NoStore | RequestCache::Reload) {
-            flags |= WINHTTP_FLAG_REFRESH;
-        }
-        let request = InternetHandle::new(unsafe {
-            WinHttpOpenRequest(
-                connection.0,
-                verb.as_ptr(),
-                object.as_ptr(),
-                null(),
-                null(),
-                accept_types.as_ptr(),
-                flags,
-            )
-        })
-        .map_err(FetchError::network)?;
-
-        configure_request(request.0)?;
-        let wire_headers = headers.to_wire_string();
-        let wire_headers = wide(&wire_headers);
+        let request = open_request(&connection, parsed, method, cache)?;
         let body = request_body.map(Body::as_bytes).unwrap_or_default();
-        let header_length = u32::try_from(wire_headers.len().saturating_sub(1)).map_err(|_| {
-            FetchError::new(
-                crate::fetch::FetchErrorKind::InvalidRequest,
-                "request headers exceed the WinHTTP size limit",
-            )
-        })?;
-        let body_length = u32::try_from(body.len()).map_err(|_| {
-            FetchError::new(
-                crate::fetch::FetchErrorKind::InvalidRequest,
-                "request body exceeds the WinHTTP size limit",
-            )
-        })?;
-        let body_pointer = if body.is_empty() {
-            null_mut()
-        } else {
-            body.as_ptr().cast_mut().cast()
-        };
-        signal.check()?;
-        check(
-            unsafe {
-                WinHttpSendRequest(
-                    request.0,
-                    wire_headers.as_ptr(),
-                    header_length,
-                    body_pointer,
-                    body_length,
-                    body_length,
-                    0,
-                )
-            },
-            "send request",
-        )
-        .map_err(FetchError::network)?;
-        signal.check()?;
-        check(
-            unsafe { WinHttpReceiveResponse(request.0, null_mut()) },
-            "receive response",
-        )
-        .map_err(FetchError::network)?;
-        signal.check()?;
+        exchange(&request, headers, body, signal)?;
 
         let status = query_status(request.0).map_err(FetchError::network)? as u16;
         let headers =
@@ -346,4 +280,91 @@ fn parse_response_headers(raw: &str) -> Result<HeaderList, FetchError> {
 
 pub fn get(url: &str) -> Result<HttpResponse, String> {
     HttpClient::new()?.get(url)
+}
+
+fn open_request(
+    connection: &InternetHandle,
+    parsed: &ParsedUrl,
+    method: &str,
+    cache: RequestCache,
+) -> Result<InternetHandle, FetchError> {
+    let verb = wide(method);
+    let object = wide(&parsed.path_and_query);
+    let accept = wide(ACCEPT_TYPES);
+    let accept_types = [accept.as_ptr(), null()];
+    let mut flags = if parsed.scheme == "https" {
+        WINHTTP_FLAG_SECURE
+    } else {
+        0
+    };
+    if matches!(cache, RequestCache::NoStore | RequestCache::Reload) {
+        flags |= WINHTTP_FLAG_REFRESH;
+    }
+    let request = InternetHandle::new(unsafe {
+        WinHttpOpenRequest(
+            connection.0,
+            verb.as_ptr(),
+            object.as_ptr(),
+            null(),
+            null(),
+            accept_types.as_ptr(),
+            flags,
+        )
+    })
+    .map_err(FetchError::network)?;
+
+    configure_request(request.0)?;
+    Ok(request)
+}
+
+/// Sends a request and waits for its response headers. The body must stay alive until both
+/// calls return.
+fn exchange(
+    request: &InternetHandle,
+    headers: &HeaderList,
+    body: &[u8],
+    signal: &FetchSignal,
+) -> Result<(), FetchError> {
+    let wire_headers = headers.to_wire_string();
+    let wire_headers = wide(&wire_headers);
+    let header_length = u32::try_from(wire_headers.len().saturating_sub(1)).map_err(|_| {
+        FetchError::new(
+            crate::fetch::FetchErrorKind::InvalidRequest,
+            "request headers exceed the WinHTTP size limit",
+        )
+    })?;
+    let body_length = u32::try_from(body.len()).map_err(|_| {
+        FetchError::new(
+            crate::fetch::FetchErrorKind::InvalidRequest,
+            "request body exceeds the WinHTTP size limit",
+        )
+    })?;
+    let body_pointer = if body.is_empty() {
+        null_mut()
+    } else {
+        body.as_ptr().cast_mut().cast()
+    };
+    signal.check()?;
+    check(
+        unsafe {
+            WinHttpSendRequest(
+                request.0,
+                wire_headers.as_ptr(),
+                header_length,
+                body_pointer,
+                body_length,
+                body_length,
+                0,
+            )
+        },
+        "send request",
+    )
+    .map_err(FetchError::network)?;
+    signal.check()?;
+    check(
+        unsafe { WinHttpReceiveResponse(request.0, null_mut()) },
+        "receive response",
+    )
+    .map_err(FetchError::network)?;
+    signal.check()
 }
