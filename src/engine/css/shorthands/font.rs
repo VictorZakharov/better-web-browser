@@ -41,45 +41,56 @@ pub(in crate::engine::css) fn parse(value: &str) -> Option<FontShorthand> {
         "normal".into()
     };
     let family = font_family::specified(&parts[family_start..].join(" "))?;
-    let mut weight = None;
-    let mut style = None;
-    let mut small_caps = false;
-    let mut normals = 0;
-    for part in &parts[..index] {
-        match part.to_ascii_lowercase().as_str() {
-            "bold" if weight.is_none() => weight = Some(700),
-            "italic" | "oblique" if style.is_none() => style = Some(part.to_ascii_lowercase()),
-            "normal" => normals += 1,
-            // The shorthand's variant slot accepts only `normal` or `small-caps`.
-            "small-caps" if !small_caps => small_caps = true,
-            value if weight.is_none() => {
-                let number = value.parse::<u16>().ok()?;
-                if !(1..=1000).contains(&number) {
-                    return None;
-                }
-                weight = Some(number);
-            }
-            _ => return None,
-        }
-    }
-    // Supported style/weight plus normal variant/width slots are unordered.
-    // Non-normal width and system fonts are declined until selection works.
-    if normals
-        + usize::from(weight.is_some())
-        + usize::from(style.is_some())
-        + usize::from(small_caps)
-        > 4
-    {
-        return None;
-    }
+    let face = Face::parse(&parts[..index])?;
     Some(FontShorthand {
         size: parts[index].clone(),
         line_height,
         family,
-        weight: weight.unwrap_or(400),
-        style: style.unwrap_or_else(|| "normal".into()),
-        small_caps,
+        weight: face.weight.unwrap_or(400),
+        style: face.style.unwrap_or_else(|| "normal".into()),
+        small_caps: face.small_caps,
     })
+}
+
+/// The components before the size.
+#[derive(Default)]
+struct Face {
+    weight: Option<u16>,
+    style: Option<String>,
+    small_caps: bool,
+}
+
+impl Face {
+    fn parse(parts: &[String]) -> Option<Self> {
+        let mut face = Self::default();
+        for part in parts {
+            let part = part.to_ascii_lowercase();
+            if part == "normal" {
+                continue;
+            }
+            // The shorthand's variant slot accepts only `normal` or `small-caps`.
+            if !face.small_caps && part == "small-caps" {
+                face.small_caps = true;
+            } else if face.style.is_none() && matches!(part.as_str(), "italic" | "oblique") {
+                face.style = Some(part);
+            } else if face.weight.is_none() {
+                face.weight = Some(weight(&part)?);
+            } else {
+                return None;
+            }
+        }
+        // Supported style/weight plus normal variant/width slots are unordered.
+        // Non-normal width and system fonts are declined until selection works.
+        (parts.len() <= 4).then_some(face)
+    }
+}
+
+fn weight(value: &str) -> Option<u16> {
+    if value == "bold" {
+        return Some(700);
+    }
+    let number = value.parse::<u16>().ok()?;
+    (1..=1000).contains(&number).then_some(number)
 }
 
 pub(in crate::engine::css) fn apply_font_shorthand(

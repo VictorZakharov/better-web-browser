@@ -10,10 +10,7 @@ pub(super) fn parse(name: &str, body: &str) -> Option<ResolvedColor> {
     let light_scale = if oklab { 1.0 } else { 100.0 };
     let light = number_or_percent(&tokens[0], light_scale)?.clamp(0.0, light_scale);
     let [a, b] = if polar {
-        let chroma_scale = if oklab { 0.4 } else { 150.0 };
-        let chroma = number_or_percent(&tokens[1], chroma_scale)?.max(0.0);
-        let radians = hue(&tokens[2])?.to_radians();
-        [chroma * radians.cos(), chroma * radians.sin()]
+        polar_axes(&tokens, oklab)?
     } else {
         let axis_scale = if oklab { 0.4 } else { 125.0 };
         [
@@ -30,6 +27,13 @@ pub(super) fn parse(name: &str, body: &str) -> Option<ResolvedColor> {
         rgb: xyz_d65_to_srgb(xyz),
         alpha: alpha(opacity.as_deref())?,
     })
+}
+
+fn polar_axes(tokens: &[String; 3], oklab: bool) -> Option<[f64; 2]> {
+    let chroma_scale = if oklab { 0.4 } else { 150.0 };
+    let chroma = number_or_percent(&tokens[1], chroma_scale)?.max(0.0);
+    let radians = hue(&tokens[2])?.to_radians();
+    Some([chroma * radians.cos(), chroma * radians.sin()])
 }
 
 pub(super) fn lab_to_xyz_d50(light: f64, a: f64, b: f64) -> [f64; 3] {

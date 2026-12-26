@@ -16,13 +16,19 @@ pub(super) use background::position as parse_background_position;
 
 pub(super) fn parse_background_axis(value: &str, horizontal: bool) -> Option<Length> {
     let token = split_css_top_level(value, ',').next()?.trim();
-    match token {
-        "center" => Some(Length::Percent(50.0)),
-        "left" if horizontal => Some(Length::Percent(0.0)),
-        "right" if horizontal => Some(Length::Percent(100.0)),
-        "top" if !horizontal => Some(Length::Percent(0.0)),
-        "bottom" if !horizontal => Some(Length::Percent(100.0)),
-        _ => parse_length(token).filter(|value| *value != Length::Auto),
+    let (start, end) = if horizontal {
+        ("left", "right")
+    } else {
+        ("top", "bottom")
+    };
+    if token == "center" {
+        Some(Length::Percent(50.0))
+    } else if token == start {
+        Some(Length::Percent(0.0))
+    } else if token == end {
+        Some(Length::Percent(100.0))
+    } else {
+        parse_length(token).filter(|value| *value != Length::Auto)
     }
 }
 
@@ -122,14 +128,20 @@ pub(super) fn parse_font_size_for_viewport(
     viewport_height: f32,
     root_font_size: f32,
 ) -> Option<f32> {
-    match value.trim() {
-        "xx-small" => Some(9.0),
-        "x-small" => Some(10.0),
-        "small" => Some(13.0),
-        "medium" => Some(16.0),
-        "large" => Some(18.0),
-        "x-large" => Some(24.0),
-        "xx-large" => Some(32.0),
+    const KEYWORDS: [(&str, f32); 7] = [
+        ("xx-small", 9.0),
+        ("x-small", 10.0),
+        ("small", 13.0),
+        ("medium", 16.0),
+        ("large", 18.0),
+        ("x-large", 24.0),
+        ("xx-large", 32.0),
+    ];
+    let value = value.trim();
+    if let Some((_, size)) = KEYWORDS.iter().find(|(keyword, _)| *keyword == value) {
+        return Some(*size);
+    }
+    match value {
         "smaller" => Some(inherited_size * 0.833),
         "larger" => Some(inherited_size * 1.2),
         value => parse_length(value).and_then(|length| {

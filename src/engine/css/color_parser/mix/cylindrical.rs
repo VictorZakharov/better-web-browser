@@ -1,7 +1,7 @@
 //! CSS Color 4 §13.5 hue interpolation and CSS Color 5 §3.3 ordered mixing.
 //! Hue is angular and is not alpha-premultiplied; the other two axes are.
 
-use super::{HueMethod, Item, Space};
+use super::{HueMethod, Item, Space, normalized_weight};
 use crate::engine::css::color_parser::mix::coordinates;
 use crate::engine::css::color_parser::{ResolvedColor, hsl_to_rgb};
 
@@ -11,7 +11,6 @@ pub(super) fn mix(
     items: &[Item],
     total: f64,
     divisor: f64,
-    alpha_multiplier: f64,
 ) -> ResolvedColor {
     let mut iter = items.iter();
     let first = iter.next().expect("mix has an item");
@@ -43,15 +42,7 @@ pub(super) fn mix(
     }
     ResolvedColor {
         rgb: to_srgb(space, coordinates),
-        alpha: alpha * alpha_multiplier,
-    }
-}
-
-fn normalized_weight(item: &Item, total: f64, divisor: f64) -> f64 {
-    if total == 0.0 {
-        1.0 / divisor
-    } else {
-        item.weight.unwrap_or(0.0) / divisor
+        alpha,
     }
 }
 
@@ -148,32 +139,24 @@ fn interpolate_hue(start: f64, end: f64, progress: f64, method: HueMethod) -> f6
     }
     let mut start = start.rem_euclid(360.0);
     let mut end = end.rem_euclid(360.0);
-    let difference = end - start;
-    match method {
-        HueMethod::Shorter => {
-            if difference > 180.0 {
-                start += 360.0;
-            } else if difference < -180.0 {
-                end += 360.0;
-            }
-        }
-        HueMethod::Longer => {
-            if difference > 0.0 && difference < 180.0 {
-                start += 360.0;
-            } else if difference <= 0.0 && difference > -180.0 {
-                end += 360.0;
-            }
-        }
-        HueMethod::Increasing => {
-            if end < start {
-                end += 360.0;
-            }
-        }
-        HueMethod::Decreasing => {
-            if start < end {
-                start += 360.0;
-            }
-        }
+    let (turn_start, turn_end) = extra_turns(method, end - start);
+    if turn_start {
+        start += 360.0;
+    } else if turn_end {
+        end += 360.0;
     }
     (start * (1.0 - progress) + end * progress).rem_euclid(360.0)
+}
+
+/// Whether the start or the end moves a turn ahead to follow the method's direction.
+fn extra_turns(method: HueMethod, difference: f64) -> (bool, bool) {
+    match method {
+        HueMethod::Shorter => (difference > 180.0, difference < -180.0),
+        HueMethod::Longer => (
+            difference > 0.0 && difference < 180.0,
+            difference <= 0.0 && difference > -180.0,
+        ),
+        HueMethod::Increasing => (false, difference < 0.0),
+        HueMethod::Decreasing => (difference > 0.0, false),
+    }
 }

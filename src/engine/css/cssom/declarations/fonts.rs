@@ -50,6 +50,17 @@ pub(super) fn expand(value: &str) -> Option<Vec<(String, String)>> {
     )
 }
 
+/// Whether the longhands that the shorthand cannot set have the values it resets them to.
+fn fits_shorthand(values: &[String]) -> bool {
+    let has_wide_keyword = values
+        .iter()
+        .any(|value| css_wide::supports_css_wide_keyword("font", value));
+    !has_wide_keyword
+        && [&values[5], &values[6], &values[7], &values[8]]
+            == ["normal", "auto", "normal", "normal"]
+        && matches!(values[9].as_str(), "normal" | "small-caps")
+}
+
 pub(crate) fn serialize(values: &[String]) -> String {
     if values.len() != LONGHANDS.len() || values.iter().any(String::is_empty) {
         return String::new();
@@ -59,15 +70,7 @@ pub(crate) fn serialize(values: &[String]) -> String {
     {
         return values[0].clone();
     }
-    if values
-        .iter()
-        .any(|value| css_wide::supports_css_wide_keyword("font", value))
-        || values[5] != "normal"
-        || values[6] != "auto"
-        || values[7] != "normal"
-        || values[8] != "normal"
-        || !matches!(values[9].as_str(), "normal" | "small-caps")
-    {
+    if !fits_shorthand(values) {
         return String::new();
     }
     let mut parts = Vec::new();

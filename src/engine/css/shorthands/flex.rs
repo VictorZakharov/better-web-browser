@@ -29,58 +29,44 @@ pub(in crate::engine::css) fn parse(value: &str) -> Option<Flex> {
         });
     }
     let parts = super::super::syntax::borrowed_components(value)?;
-    if !(1..=3).contains(&parts.len()) {
-        return None;
+    let (first, rest) = parts.split_first()?;
+    match nonnegative(first) {
+        Some(grow) => parse_after_grow(grow, rest),
+        None => parse_after_basis(basis(first)?, rest),
     }
-    if let Some(grow) = nonnegative(parts[0]) {
-        return match parts.as_slice() {
-            [_] => Some(Flex {
-                grow,
-                shrink: NumberValue::Fixed(1.0),
-                basis: Length::Percent(0.0),
-            }),
-            [_, second] => {
-                if let Some(shrink) = nonnegative(second) {
-                    Some(Flex {
-                        grow,
-                        shrink,
-                        basis: Length::Percent(0.0),
-                    })
-                } else {
-                    Some(Flex {
-                        grow,
-                        shrink: NumberValue::Fixed(1.0),
-                        basis: basis(second)?,
-                    })
-                }
-            }
-            [_, second, third] => Some(Flex {
-                grow,
-                shrink: nonnegative(second)?,
-                basis: basis(third)?,
-            }),
-            _ => None,
-        };
-    }
-    let basis = basis(parts[0])?;
-    match parts.as_slice() {
-        [_] => Some(Flex {
-            grow: NumberValue::Fixed(1.0),
-            shrink: NumberValue::Fixed(1.0),
-            basis,
-        }),
-        [_, grow] => Some(Flex {
-            grow: nonnegative(grow)?,
-            shrink: NumberValue::Fixed(1.0),
-            basis,
-        }),
-        [_, grow, shrink] => Some(Flex {
-            grow: nonnegative(grow)?,
-            shrink: nonnegative(shrink)?,
-            basis,
-        }),
-        _ => None,
-    }
+}
+
+fn parse_after_grow(grow: NumberValue, rest: &[&str]) -> Option<Flex> {
+    let one = NumberValue::Fixed(1.0);
+    let (shrink, basis) = match rest {
+        [] => (one, Length::Percent(0.0)),
+        [second] => match nonnegative(second) {
+            Some(shrink) => (shrink, Length::Percent(0.0)),
+            None => (one, basis(second)?),
+        },
+        [shrink, last] => (nonnegative(shrink)?, basis(last)?),
+        _ => return None,
+    };
+    Some(Flex {
+        grow,
+        shrink,
+        basis,
+    })
+}
+
+fn parse_after_basis(basis: Length, rest: &[&str]) -> Option<Flex> {
+    let one = NumberValue::Fixed(1.0);
+    let (grow, shrink) = match rest {
+        [] => (one.clone(), one),
+        [grow] => (nonnegative(grow)?, one),
+        [grow, shrink] => (nonnegative(grow)?, nonnegative(shrink)?),
+        _ => return None,
+    };
+    Some(Flex {
+        grow,
+        shrink,
+        basis,
+    })
 }
 
 pub(in crate::engine::css) fn basis(value: &str) -> Option<Length> {

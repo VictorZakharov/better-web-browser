@@ -45,58 +45,71 @@ pub(crate) fn interpolate(from: &str, to: &str, progress: f64) -> Option<String>
     if progress == 1.0 {
         return Some(serialize_transform(&last));
     }
+    serialize_admitted(TransformList(blend_lists(&first.0, &last.0, progress)?))
+}
+
+fn blend_lists(first: &[Operation], last: &[Operation], progress: f64) -> Option<Vec<Operation>> {
     let mut result = Vec::new();
-    for index in 0..first.0.len().max(last.0.len()) {
-        let a = first
-            .0
-            .get(index)
-            .cloned()
-            .unwrap_or_else(|| identity(&last.0[index]));
-        let b = last
-            .0
-            .get(index)
-            .cloned()
-            .unwrap_or_else(|| identity(&first.0[index]));
+    for index in 0..first.len().max(last.len()) {
+        let operation = |list: &[Operation], other: &[Operation]| {
+            let known = list.get(index).cloned();
+            known.unwrap_or_else(|| identity(&other[index]))
+        };
+        let a = operation(first, last);
+        let b = operation(last, first);
         if let Some(value) = primitive(&a, &b, progress) {
             result.push(value);
-        } else {
-            let a = &first.0[index.min(first.0.len())..];
-            let b = &last.0[index.min(last.0.len())..];
-            if a.iter()
-                .chain(b)
-                .all(|v| matches!(v, Operation::Translate(_)))
-            {
-                let axis = |list: &[Operation], x| {
-                    let values = list
-                        .iter()
-                        .map(|v| {
-                            let Operation::Translate(v) = v else {
-                                unreachable!()
-                            };
-                            Arc::new(Expression::Value(if x { v.x.clone() } else { v.y.clone() }))
-                        })
-                        .collect::<Vec<_>>();
-                    sum(&values)
-                };
-                let blend = |x| {
-                    Length::Math(Arc::new(Expression::Sum(
-                        Arc::new(Expression::Scale(axis(a, x), (1.0 - progress) as f32)),
-                        Arc::new(Expression::Scale(axis(b, x), progress as f32)),
-                    )))
-                };
-                result.push(Operation::Translate(TranslateOperation {
-                    x: blend(true),
-                    y: blend(false),
-                }));
-            } else {
-                result.extend(matrix::interpolate(a, b, progress)?);
-            }
-            break;
+            continue;
         }
+        let a = &first[index.min(first.len())..];
+        let b = &last[index.min(last.len())..];
+        if let Some(translation) = blend_translations(a, b, progress) {
+            result.push(translation);
+        } else {
+            result.extend(matrix::interpolate(a, b, progress)?);
+        }
+        break;
     }
+    Some(result)
+}
+
+/// Blends the sums of two lists that hold only translations.
+fn blend_translations(a: &[Operation], b: &[Operation], progress: f64) -> Option<Operation> {
+    if !a
+        .iter()
+        .chain(b)
+        .all(|v| matches!(v, Operation::Translate(_)))
+    {
+        return None;
+    }
+    let axis = |list: &[Operation], x| {
+        let values = list
+            .iter()
+            .map(|v| {
+                let Operation::Translate(v) = v else {
+                    unreachable!()
+                };
+                Arc::new(Expression::Value(if x { v.x.clone() } else { v.y.clone() }))
+            })
+            .collect::<Vec<_>>();
+        sum(&values)
+    };
+    let blend = |x| {
+        Length::Math(Arc::new(Expression::Sum(
+            Arc::new(Expression::Scale(axis(a, x), (1.0 - progress) as f32)),
+            Arc::new(Expression::Scale(axis(b, x), progress as f32)),
+        )))
+    };
+    Some(Operation::Translate(TranslateOperation {
+        x: blend(true),
+        y: blend(false),
+    }))
+}
+
+fn serialize_admitted(result: TransformList) -> Option<String> {
     // Plain numbers and lengths always pass admission.
-    let plain = result.len() <= 16 && result.iter().all(is_plain);
-    let result = serialize_transform(&TransformList(result));
+    let plain = result.0.len() <= 16 && result.0.iter().all(is_plain);
+    let result = serialize_transform(&result);
     if plain {
         return Some(result);
     }
@@ -124,6 +137,7 @@ fn primitive(a: &Operation, b: &Operation, p: f64) -> Option<Operation> {
         let v = f64::from(a) * (1.0 - p) + f64::from(b) * p;
         (v.is_finite() && v.abs() <= f64::from(f32::MAX)).then_some(v as f32)
     };
+    let pair = |a: &[f32; 2], b: &[f32; 2]| Some([number(a[0], b[0])?, number(a[1], b[1])?]);
     match (a, b) {
         (Operation::Translate(a), Operation::Translate(b)) => {
             Some(Operation::Translate(TranslateOperation {
@@ -131,13 +145,9 @@ fn primitive(a: &Operation, b: &Operation, p: f64) -> Option<Operation> {
                 y: blend_length(&a.y, &b.y, p),
             }))
         }
-        (Operation::Scale(a), Operation::Scale(b)) => {
-            Some(Operation::Scale([number(a[0], b[0])?, number(a[1], b[1])?]))
-        }
-        (Operation::Rotate(a), Operation::Rotate(b)) => Some(Operation::Rotate(number(*a, *b)?)),
-        (Operation::Skew(a), Operation::Skew(b)) => {
-            Some(Operation::Skew([number(a[0], b[0])?, number(a[1], b[1])?]))
-        }
+        (Operation::Scale(a), Operation::Scale(b)) => pair(a, b).map(Operation::Scale),
+        (Operation::Rotate(a), Operation::Rotate(b)) => number(*a, *b).map(Operation::Rotate),
+        (Operation::Skew(a), Operation::Skew(b)) => pair(a, b).map(Operation::Skew),
         _ => None,
     }
 }

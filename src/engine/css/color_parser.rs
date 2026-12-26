@@ -68,6 +68,10 @@ fn parse_color_depth(value: &str, depth: usize) -> Option<ResolvedColor> {
     if let Ok((red, green, blue)) = parse_named_color(value) {
         return Some(ResolvedColor::from_color(Color::rgb(red, green, blue)));
     }
+    parse_color_function(value, depth)
+}
+
+fn parse_color_function(value: &str, depth: usize) -> Option<ResolvedColor> {
     let (name, body) = function(value)?;
     match name.as_str() {
         "rgb" | "rgba" => parse_rgb(body),

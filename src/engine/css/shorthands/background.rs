@@ -36,31 +36,42 @@ fn ordinary_repeat(value: &str) -> Option<bool> {
 }
 
 pub(in crate::engine::css) fn position(value: &str) -> Option<(Length, Length)> {
-    let parts = borrowed_components(value)?;
-    let axis = |value: &str| parse_length(value).filter(|v| *v != Length::Auto);
-    let keyword = |value| match value {
+    let center = Length::Percent(50.0);
+    match borrowed_components(value)?.as_slice() {
+        [a] if is_vertical(a) => Some((center, position_keyword(a)?)),
+        [a] => Some((position_offset(a)?, center)),
+        [a, b] if is_vertical(a) || is_horizontal(b) => vertical_first(a, b),
+        [a, b] => Some((position_offset(a)?, position_offset(b)?)),
+        _ => None,
+    }
+}
+
+/// Only keywords can be in the vertical, horizontal order.
+fn vertical_first(vertical: &str, horizontal: &str) -> Option<(Length, Length)> {
+    let ordered = (is_vertical(vertical) || vertical == "center")
+        && (is_horizontal(horizontal) || horizontal == "center");
+    ordered.then_some((position_keyword(horizontal)?, position_keyword(vertical)?))
+}
+
+fn is_horizontal(value: &str) -> bool {
+    matches!(value, "left" | "right")
+}
+
+fn is_vertical(value: &str) -> bool {
+    matches!(value, "top" | "bottom")
+}
+
+fn position_keyword(value: &str) -> Option<Length> {
+    match value {
         "left" | "top" => Some(Length::Percent(0.0)),
         "center" => Some(Length::Percent(50.0)),
         "right" | "bottom" => Some(Length::Percent(100.0)),
         _ => None,
-    };
-    let horizontal = |value| matches!(value, "left" | "right");
-    let vertical = |value| matches!(value, "top" | "bottom");
-    match parts.as_slice() {
-        [a] if vertical(a) => Some((Length::Percent(50.0), keyword(a)?)),
-        [a] => Some((keyword(a).or_else(|| axis(a))?, Length::Percent(50.0))),
-        [a, b] if vertical(a) || horizontal(b) => {
-            if !(vertical(a) || *a == "center") || !(horizontal(b) || *b == "center") {
-                return None;
-            }
-            Some((keyword(b)?, keyword(a)?))
-        }
-        [a, b] if !vertical(a) && !horizontal(b) => Some((
-            keyword(a).or_else(|| axis(a))?,
-            keyword(b).or_else(|| axis(b))?,
-        )),
-        _ => None,
     }
+}
+
+fn position_offset(value: &str) -> Option<Length> {
+    position_keyword(value).or_else(|| parse_length(value).filter(|v| *v != Length::Auto))
 }
 
 pub(in crate::engine::css) fn apply_longhand(
@@ -83,27 +94,32 @@ pub(in crate::engine::css) fn apply_longhand(
                 style.background_layers.y = values.into_iter().map(|v| v.1).collect();
             }
         }
-        "background-position-x" | "background-position-y" => {
-            let horizontal = name.ends_with('x');
-            if let Some(values) = list(value, |part| parse_background_axis(part, horizontal)) {
-                if horizontal {
-                    style.background_position_x = values[0].clone();
-                    style.background_layers.x = values.into();
-                } else {
-                    style.background_position_y = values[0].clone();
-                    style.background_layers.y = values.into();
-                }
-            }
-        }
-        "background-size" => {
-            if let Some(values) = list(value, background_size::parse) {
-                style.background_size = values[0].clone();
-                style.background_layers.sizes = values.into();
-            }
-        }
+        "background-position-x" => replace_layers(
+            &mut style.background_position_x,
+            &mut style.background_layers.x,
+            list(value, |part| parse_background_axis(part, true)),
+        ),
+        "background-position-y" => replace_layers(
+            &mut style.background_position_y,
+            &mut style.background_layers.y,
+            list(value, |part| parse_background_axis(part, false)),
+        ),
+        "background-size" => replace_layers(
+            &mut style.background_size,
+            &mut style.background_layers.sizes,
+            list(value, background_size::parse),
+        ),
         _ => return false,
     }
     true
+}
+
+/// Sets the values of all layers, and the separate copy of the first one.
+fn replace_layers<T: Clone>(first: &mut T, all: &mut Arc<[T]>, values: Option<Vec<T>>) {
+    if let Some(values) = values {
+        first.clone_from(&values[0]);
+        *all = values.into();
+    }
 }
 
 pub(in crate::engine::css) fn shorthand(style: &mut ComputedStyle, value: &str, base_url: &str) {
@@ -127,18 +143,26 @@ pub(in crate::engine::css) fn shorthand(style: &mut ComputedStyle, value: &str, 
         .last()
         .and_then(|v| v.color)
         .unwrap_or(Color::TRANSPARENT);
-    style.background_layers = BackgroundLayers {
+    style.background_layers = layer_geometry(&layers);
+    style.background_image = layer_images(layers);
+}
+
+fn layer_geometry(layers: &[Layer]) -> BackgroundLayers {
+    BackgroundLayers {
         sizes: layers.iter().map(|v| v.size.clone()).collect(),
         x: layers.iter().map(|v| v.position.0.clone()).collect(),
         y: layers.iter().map(|v| v.position.1.clone()).collect(),
         repeats: layers.iter().map(|v| v.repeat).collect(),
-    };
+    }
+}
+
+fn layer_images(layers: Vec<Layer>) -> BackgroundImages {
     let images = layers.into_iter().map(|v| v.image).collect::<Vec<_>>();
-    style.background_image = BackgroundImages(if images == [ImageSource::None] {
+    BackgroundImages(if images == [ImageSource::None] {
         Vec::new()
     } else {
         images
-    });
+    })
 }
 
 pub(in crate::engine::css) fn valid(value: &str) -> bool {
@@ -151,70 +175,56 @@ pub(in crate::engine::css) fn valid(value: &str) -> bool {
     })
 }
 
-/// The supported mask subset shares image/position/size/repeat grammar, never color.
 pub(in crate::engine::css) fn apply_mask(
     style: &mut ComputedStyle,
     name: &str,
     value: &str,
     base: &str,
 ) {
-    let (name, legacy) = match name.strip_prefix("-webkit-") {
-        Some(standard) => (standard, true),
-        None => (name, false),
-    };
-    match name {
+    let standard = name.strip_prefix("-webkit-");
+    let legacy = standard.is_some();
+    match standard.unwrap_or(name) {
         "mask-composite" => {
-            if let Some(values) = list(value, |v| MaskComposite::parse(v, legacy)) {
-                style.mask_composites = values;
-            }
+            let values = list(value, |v| MaskComposite::parse(v, legacy));
+            replace(&mut style.mask_composites, values);
         }
-        "mask-image" => {
-            if let Some(images) = images::parse(value, base, false) {
-                style.mask_image = images;
-            }
-        }
-        "mask" => {
-            let Some(layers) = list(value, |v| layer(v, base)) else {
-                return;
-            };
-            if layers.iter().any(|v| v.color.is_some()) {
-                return;
-            }
-            style.mask_layers = BackgroundLayers {
-                sizes: layers.iter().map(|v| v.size.clone()).collect(),
-                x: layers.iter().map(|v| v.position.0.clone()).collect(),
-                y: layers.iter().map(|v| v.position.1.clone()).collect(),
-                repeats: layers.iter().map(|v| v.repeat).collect(),
-            };
-            style.mask_composites = layers
-                .iter()
-                .map(|v| v.composite.unwrap_or_default())
-                .collect();
-            let images = layers.into_iter().map(|v| v.image).collect::<Vec<_>>();
-            style.mask_image = BackgroundImages(if images == [ImageSource::None] {
-                Vec::new()
-            } else {
-                images
-            });
-        }
+        "mask-image" => replace(&mut style.mask_image, images::parse(value, base, false)),
+        "mask" => apply_mask_shorthand(style, value, base),
         "mask-position" => {
             if let Some(values) = list(value, position) {
                 style.mask_layers.x = values.iter().map(|v| v.0.clone()).collect();
                 style.mask_layers.y = values.into_iter().map(|v| v.1).collect();
             }
         }
-        "mask-size" => {
-            if let Some(values) = list(value, background_size::parse) {
-                style.mask_layers.sizes = values.into();
-            }
-        }
-        "mask-repeat" => {
-            if let Some(values) = list(value, repeat) {
-                style.mask_layers.repeats = values.into();
-            }
-        }
+        "mask-size" => replace(
+            &mut style.mask_layers.sizes,
+            list(value, background_size::parse),
+        ),
+        "mask-repeat" => replace(&mut style.mask_layers.repeats, list(value, repeat)),
         _ => {}
     }
+}
+
+/// Keeps the earlier value when the new one is invalid.
+fn replace<T, V: Into<T>>(target: &mut T, value: Option<V>) {
+    if let Some(value) = value {
+        *target = value.into();
+    }
+}
+
+fn apply_mask_shorthand(style: &mut ComputedStyle, value: &str, base: &str) {
+    let Some(layers) = list(value, |v| layer(v, base)) else {
+        return;
+    };
+    if layers.iter().any(|v| v.color.is_some()) {
+        return;
+    }
+    style.mask_layers = layer_geometry(&layers);
+    style.mask_composites = layers
+        .iter()
+        .map(|v| v.composite.unwrap_or_default())
+        .collect();
+    style.mask_image = layer_images(layers);
 }
 
 pub(in crate::engine::css) fn valid_mask(name: &str, value: &str) -> bool {
@@ -249,55 +259,72 @@ fn layer(value: &str, base_url: &str) -> Option<Layer> {
     if parts.is_empty() {
         return None;
     }
-    let (mut image, mut color, mut slash) = (None, None, false);
-    let mut composite = None;
-    let (mut positions, mut sizes, mut repeats) = (Vec::new(), Vec::new(), Vec::new());
+    let mut layer = LayerParts::default();
     for part in parts {
-        if part == "/" {
-            if slash || positions.is_empty() {
-                return None;
-            }
-            slash = true;
-        } else if let Some(parsed) = images::parse(part, base_url, false) {
-            if image.is_some() {
-                return None;
-            }
-            image = Some(parsed.0.into_iter().next().unwrap_or(ImageSource::None));
-        } else if let Some(parsed) = parse_color(part) {
-            if color.is_some() {
-                return None;
-            }
-            color = Some(parsed);
-        } else if let Some(parsed) = MaskComposite::parse(part, false) {
-            if composite.replace(parsed).is_some() {
-                return None;
-            }
-        } else if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y") {
-            repeats.push(part);
-        } else if slash {
-            sizes.push(part);
-        } else {
-            positions.push(part);
-        }
+        layer.add(part, base_url)?;
     }
-    Some(Layer {
-        image: image.unwrap_or(ImageSource::None),
-        color,
-        composite,
-        position: if positions.is_empty() {
-            (Length::Percent(0.0), Length::Percent(0.0))
+    layer.finish()
+}
+
+/// The components of a layer, in groups that do not depend on the order between them.
+#[derive(Default)]
+struct LayerParts<'a> {
+    image: Option<ImageSource>,
+    color: Option<Color>,
+    composite: Option<MaskComposite>,
+    slash: bool,
+    positions: Vec<&'a str>,
+    sizes: Vec<&'a str>,
+    repeats: Vec<&'a str>,
+}
+
+impl<'a> LayerParts<'a> {
+    fn add(&mut self, part: &'a str, base_url: &str) -> Option<()> {
+        if part == "/" {
+            let allowed = !self.slash && !self.positions.is_empty();
+            self.slash = true;
+            return allowed.then_some(());
+        }
+        if let Some(parsed) = images::parse(part, base_url, false) {
+            let image = parsed.0.into_iter().next();
+            return fill_once(&mut self.image, image.unwrap_or(ImageSource::None));
+        }
+        if let Some(parsed) = parse_color(part) {
+            return fill_once(&mut self.color, parsed);
+        }
+        if let Some(parsed) = MaskComposite::parse(part, false) {
+            return fill_once(&mut self.composite, parsed);
+        }
+        if matches!(part, "repeat" | "no-repeat" | "repeat-x" | "repeat-y") {
+            self.repeats.push(part);
+        } else if self.slash {
+            self.sizes.push(part);
         } else {
-            position(&positions.join(" "))?
-        },
-        size: if slash {
-            background_size::parse(&sizes.join(" "))?
-        } else {
-            BackgroundSize::Auto
-        },
-        repeat: if repeats.is_empty() {
-            (true, true)
-        } else {
-            repeat(&repeats.join(" "))?
-        },
-    })
+            self.positions.push(part);
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Option<Layer> {
+        Some(Layer {
+            image: self.image.unwrap_or(ImageSource::None),
+            color: self.color,
+            composite: self.composite,
+            position: if self.positions.is_empty() {
+                (Length::Percent(0.0), Length::Percent(0.0))
+            } else {
+                position(&self.positions.join(" "))?
+            },
+            size: if self.slash {
+                background_size::parse(&self.sizes.join(" "))?
+            } else {
+                BackgroundSize::Auto
+            },
+            repeat: if self.repeats.is_empty() {
+                (true, true)
+            } else {
+                repeat(&self.repeats.join(" "))?
+            },
+        })
+    }
 }

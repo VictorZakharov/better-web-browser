@@ -18,33 +18,40 @@ pub(in crate::engine::css) fn css_value(value: &str) -> Option<String> {
     if tokens.is_empty() {
         return Some("none".into());
     }
-    // A three-value rotate is the spec's exceptional matrix-interpolation
-    // case. Number syntax has already been validated by the shared lexer.
-    let pivot = value.split(')').any(|group| {
-        let group = group.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
-        group.split_once('(').is_some_and(|(name, _)| {
-            name.trim_matches(|c: char| c.is_ascii_whitespace() || c == ',') == "rotate"
-                && TransformListParser::from(format!("{group})").as_str()).count() == 3
-        })
-    });
-    let normalized = if pivot {
+    let normalized = if has_pivot(value) {
         let m: svgtypes::Transform = value.parse().ok()?;
         format!("matrix({},{},{},{},{},{})", m.a, m.b, m.c, m.d, m.e, m.f)
     } else {
         tokens
             .into_iter()
-            .map(|token| match token {
-                Token::Matrix { a, b, c, d, e, f } => format!("matrix({a},{b},{c},{d},{e},{f})"),
-                Token::Translate { tx, ty } => format!("translate({tx}px,{ty}px)"),
-                Token::Scale { sx, sy } => format!("scale({sx},{sy})"),
-                Token::Rotate { angle } => format!("rotate({angle}deg)"),
-                Token::SkewX { angle } => format!("skewX({angle}deg)"),
-                Token::SkewY { angle } => format!("skewY({angle}deg)"),
-            })
+            .map(function_text)
             .collect::<Vec<_>>()
             .join(" ")
     };
     parse_transform(&normalized).map(|_| normalized)
+}
+
+/// A three-value rotate is the spec's exceptional matrix-interpolation
+/// case. Number syntax has already been validated by the shared lexer.
+fn has_pivot(value: &str) -> bool {
+    value.split(')').any(|group| {
+        let group = group.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        group.split_once('(').is_some_and(|(name, _)| {
+            name.trim_matches(|c: char| c.is_ascii_whitespace() || c == ',') == "rotate"
+                && TransformListParser::from(format!("{group})").as_str()).count() == 3
+        })
+    })
+}
+
+fn function_text(token: Token) -> String {
+    match token {
+        Token::Matrix { a, b, c, d, e, f } => format!("matrix({a},{b},{c},{d},{e},{f})"),
+        Token::Translate { tx, ty } => format!("translate({tx}px,{ty}px)"),
+        Token::Scale { sx, sy } => format!("scale({sx},{sy})"),
+        Token::Rotate { angle } => format!("rotate({angle}deg)"),
+        Token::SkewX { angle } => format!("skewX({angle}deg)"),
+        Token::SkewY { angle } => format!("skewY({angle}deg)"),
+    }
 }
 
 #[cfg(test)]

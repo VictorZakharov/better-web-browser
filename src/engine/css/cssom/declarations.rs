@@ -40,45 +40,35 @@ pub(crate) fn value(property: &str, input: &str) -> Option<String> {
         return None;
     }
     let input = input.trim();
-    if !variables::contains_valid_variable_reference(input) {
-        match property {
-            "font-feature-settings" => {
-                if let Some(value) = FontFeatures::specified_css_text(input) {
-                    return Some(value);
-                }
-            }
-            "font-kerning" => {
-                if let Some(value) = FontKerning::parse(input) {
-                    return Some(value.css_text().into());
-                }
-            }
-            "font-variant-ligatures" => {
-                if let Some(value) = FontLigatures::parse(input) {
-                    return Some(value.css_text());
-                }
-            }
-            "font-variant-numeric" => {
-                if let Some(value) = FontNumeric::parse(input) {
-                    return Some(value.css_text());
-                }
-            }
-            _ => {}
-        }
+    let native = if variables::contains_valid_variable_reference(input) {
+        None
+    } else {
+        font_value(property, input).or_else(|| animation_value(property, input))
+    };
+    Some(native.unwrap_or_else(|| input.to_owned()))
+}
+
+fn font_value(property: &str, input: &str) -> Option<String> {
+    match property {
+        "font-feature-settings" => FontFeatures::specified_css_text(input),
+        "font-kerning" => FontKerning::parse(input).map(|value| value.css_text().into()),
+        "font-variant-ligatures" => FontLigatures::parse(input).map(|value| value.css_text()),
+        "font-variant-numeric" => FontNumeric::parse(input).map(|value| value.css_text()),
+        _ => None,
     }
-    if values::animations::supported_property(property)
-        && !variables::contains_valid_variable_reference(input)
+}
+
+fn animation_value(property: &str, input: &str) -> Option<String> {
+    if !values::animations::supported_property(property) {
+        return None;
+    }
+    let mut settings = values::animations::AnimationSettings::default();
+    if values::animations::apply(&mut settings, property, input)
+        && let Some(value) = settings.property_value(property)
     {
-        let mut settings = values::animations::AnimationSettings::default();
-        if values::animations::apply(&mut settings, property, input)
-            && let Some(value) = settings.property_value(property)
-        {
-            return Some(value);
-        }
-        if css_wide::supports_css_wide_keyword(property, input) {
-            return Some(input.to_ascii_lowercase());
-        }
+        return Some(value);
     }
-    Some(input.to_owned())
+    css_wide::supports_css_wide_keyword(property, input).then(|| input.to_ascii_lowercase())
 }
 
 pub(crate) fn list(source: &str, keyframe: bool) -> Vec<(String, String, bool)> {

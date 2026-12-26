@@ -21,20 +21,7 @@ pub(super) fn interpolate(a: &[Operation], b: &[Operation], p: f64) -> Option<Ve
             -std::f64::consts::PI
         };
     }
-    let mut angles = [a.angle, b.angle];
-    let turn = std::f64::consts::TAU;
-    for v in &mut angles {
-        if *v == 0.0 {
-            *v = turn;
-        }
-    }
-    if (angles[0] - angles[1]).abs() > std::f64::consts::PI {
-        if angles[0] > angles[1] {
-            angles[0] -= turn;
-        } else {
-            angles[1] -= turn;
-        }
-    }
+    let angles = nearest_turns(a.angle, b.angle);
     let mix = |a, b| a * (1.0 - p) + b * p;
     let [x, y] = [0, 1].map(|i| mix(a.translation[i], b.translation[i]));
     let scale = [0, 1].map(|i| mix(a.scale[i], b.scale[i]));
@@ -56,30 +43,52 @@ pub(super) fn interpolate(a: &[Operation], b: &[Operation], p: f64) -> Option<Ve
         .then_some(vec![Operation::Matrix(matrix)])
 }
 
+/// The angles to blend, at most half a turn apart.
+fn nearest_turns(first: f64, last: f64) -> [f64; 2] {
+    let turn = std::f64::consts::TAU;
+    let mut angles = [first, last];
+    for v in &mut angles {
+        if *v == 0.0 {
+            *v = turn;
+        }
+    }
+    if (angles[0] - angles[1]).abs() > std::f64::consts::PI {
+        if angles[0] > angles[1] {
+            angles[0] -= turn;
+        } else {
+            angles[1] -= turn;
+        }
+    }
+    angles
+}
+
 fn absolute(operations: &[Operation]) -> Option<Affine2D> {
     for operation in operations {
-        if let Operation::Translate(v) = operation {
-            let absolute = |length: &Length| match length {
-                Length::Px(_) => true,
-                Length::Math(expression) => {
-                    expression.resolve(None, 0.0).is_some()
-                        && expression
-                            .map_lengths(&|v| match v {
-                                Length::Px(_) => v.clone(),
-                                _ => Length::Auto,
-                            })
-                            .resolve(None, 0.0)
-                            .is_some()
-                }
-                _ => false,
-            };
-            if !absolute(&v.x) || !absolute(&v.y) {
-                return None;
-            }
+        if let Operation::Translate(v) = operation
+            && (!is_absolute(&v.x) || !is_absolute(&v.y))
+        {
+            return None;
         }
     }
     let matrix = TransformList(operations.to_vec()).matrix(0.0, 0.0, 0.0);
     matrix.is_finite().then_some(matrix)
+}
+
+fn is_absolute(length: &Length) -> bool {
+    match length {
+        Length::Px(_) => true,
+        Length::Math(expression) => {
+            expression.resolve(None, 0.0).is_some()
+                && expression
+                    .map_lengths(&|v| match v {
+                        Length::Px(_) => v.clone(),
+                        _ => Length::Auto,
+                    })
+                    .resolve(None, 0.0)
+                    .is_some()
+        }
+        _ => false,
+    }
 }
 
 fn decompose(matrix: Affine2D) -> Option<Decomposed> {

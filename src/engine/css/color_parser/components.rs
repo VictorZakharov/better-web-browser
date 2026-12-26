@@ -10,18 +10,7 @@ pub(super) fn legacy(body: &str) -> Option<bool> {
 pub(super) fn components(body: &str, allow_legacy: bool) -> Option<([String; 3], Option<String>)> {
     let tokens = borrowed_components(body)?;
     let (channels, alpha) = if tokens.contains(&",") {
-        if !allow_legacy
-            || tokens
-                .iter()
-                .any(|token| token.eq_ignore_ascii_case("none"))
-        {
-            return None;
-        }
-        match tokens.as_slice() {
-            [a, ",", b, ",", c] => ([*a, *b, *c], None),
-            [a, ",", b, ",", c, ",", alpha] => ([*a, *b, *c], Some(*alpha)),
-            _ => return None,
-        }
+        legacy_components(&tokens).filter(|_| allow_legacy)?
     } else {
         match tokens.as_slice() {
             [a, b, c] => ([*a, *b, *c], None),
@@ -30,6 +19,20 @@ pub(super) fn components(body: &str, allow_legacy: bool) -> Option<([String; 3],
         }
     };
     Some((channels.map(str::to_owned), alpha.map(str::to_owned)))
+}
+
+fn legacy_components<'a>(tokens: &[&'a str]) -> Option<([&'a str; 3], Option<&'a str>)> {
+    if tokens
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("none"))
+    {
+        return None;
+    }
+    match tokens {
+        [a, ",", b, ",", c] => Some(([*a, *b, *c], None)),
+        [a, ",", b, ",", c, ",", alpha] => Some(([*a, *b, *c], Some(*alpha))),
+        _ => None,
+    }
 }
 
 pub(super) fn percentage_kind(value: &str) -> bool {
@@ -73,17 +76,20 @@ pub(super) fn hue_literal(value: &str) -> Option<f64> {
     let degrees = match parser.next().ok()? {
         Token::Number { value, .. } if value.is_finite() => f64::from(*value),
         Token::Dimension { value, unit, .. } if value.is_finite() => {
-            let number = f64::from(*value);
-            match unit.to_ascii_lowercase().as_str() {
-                "deg" => number,
-                "grad" => number * 0.9,
-                "rad" => number.to_degrees(),
-                "turn" => number * 360.0,
-                _ => return None,
-            }
+            in_degrees(f64::from(*value), unit)?
         }
         _ => return None,
     };
     parser.expect_exhausted().ok()?;
     Some(degrees.rem_euclid(360.0))
+}
+
+fn in_degrees(number: f64, unit: &str) -> Option<f64> {
+    match unit.to_ascii_lowercase().as_str() {
+        "deg" => Some(number),
+        "grad" => Some(number * 0.9),
+        "rad" => Some(number.to_degrees()),
+        "turn" => Some(number * 360.0),
+        _ => None,
+    }
 }
