@@ -69,16 +69,15 @@ impl SpeechRequest {
                 pitch,
                 volume,
             } => {
+                // NaN is in no range, so these also reject values that are not finite.
+                let valid_prosody = (0.1..=10.0).contains(rate)
+                    && (0.0..=2.0).contains(pitch)
+                    && (0.0..=1.0).contains(volume);
                 if self.utterance_id == 0
                     || text.len() > MAX_SPEECH_TEXT_BYTES
                     || voice_uri.len() > MAX_VOICE_FIELD_BYTES
                     || lang.len() > MAX_VOICE_FIELD_BYTES
-                    || !rate.is_finite()
-                    || !(0.1..=10.0).contains(rate)
-                    || !pitch.is_finite()
-                    || !(0.0..=2.0).contains(pitch)
-                    || !volume.is_finite()
-                    || !(0.0..=1.0).contains(volume)
+                    || !valid_prosody
                 {
                     return Err(ProtocolError::InvalidPayload("speech utterance"));
                 }
@@ -92,17 +91,21 @@ impl SpeechRequest {
     }
 }
 
+impl SpeechVoiceInfo {
+    fn is_bounded(&self) -> bool {
+        [&self.voice_uri, &self.name, &self.lang]
+            .iter()
+            .all(|field| field.len() <= MAX_VOICE_FIELD_BYTES)
+    }
+}
+
 impl SpeechUpdate {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match &self.event {
             SpeechEvent::Voices(voices)
                 if self.utterance_id == 0
                     || voices.len() > MAX_SPEECH_VOICES
-                    || voices.iter().any(|voice| {
-                        voice.voice_uri.len() > MAX_VOICE_FIELD_BYTES
-                            || voice.name.len() > MAX_VOICE_FIELD_BYTES
-                            || voice.lang.len() > MAX_VOICE_FIELD_BYTES
-                    }) =>
+                    || !voices.iter().all(SpeechVoiceInfo::is_bounded) =>
             {
                 return Err(ProtocolError::InvalidPayload("speech voices"));
             }

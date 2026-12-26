@@ -62,12 +62,7 @@ impl WebSocketCommand {
             return Err(ProtocolError::InvalidPayload("WebSocket identifier"));
         }
         match &self.operation {
-            WebSocketOperation::Open { url, protocols }
-                if url.is_empty()
-                    || url.len() > MAX_URL_BYTES
-                    || protocols.len() > 32
-                    || protocols.iter().any(|protocol| !valid_protocol(protocol)) =>
-            {
+            WebSocketOperation::Open { url, protocols } if !valid_opening(url, protocols) => {
                 return Err(ProtocolError::InvalidPayload(
                     "WebSocket opening parameters",
                 ));
@@ -84,6 +79,13 @@ impl WebSocketCommand {
         }
         Ok(())
     }
+}
+
+fn valid_opening(url: &str, protocols: &[String]) -> bool {
+    !url.is_empty()
+        && url.len() <= MAX_URL_BYTES
+        && protocols.len() <= 32
+        && protocols.iter().all(|protocol| valid_protocol(protocol))
 }
 
 impl WebSocketEvent {

@@ -246,48 +246,9 @@ impl DocumentInput {
             return Err(ProtocolError::InvalidPayload("input sequence"));
         }
         match self {
-            Self::Wheel(input) => {
-                validate_coordinates(input.x, input.y)?;
-                validate_coordinates(0.0, input.viewport_y)?;
-                if [input.delta_x, input.delta_y]
-                    .iter()
-                    .any(|value| !value.is_finite() || value.abs() > MAX_INPUT_COORDINATE)
-                {
-                    Err(ProtocolError::InvalidPayload("wheel delta"))
-                } else {
-                    Ok(())
-                }
-            }
-            Self::Pointer(input) => {
-                if input.buttons & !7 != 0 {
-                    return Err(ProtocolError::InvalidPayload("pointer buttons"));
-                }
-                if input.phase == PointerPhase::LockedMove {
-                    if input.target.is_none()
-                        || input.button != PointerButton::None
-                        || [input.x, input.y]
-                            .iter()
-                            .any(|value| !value.is_finite() || value.abs() > MAX_INPUT_COORDINATE)
-                    {
-                        Err(ProtocolError::InvalidPayload("locked pointer movement"))
-                    } else {
-                        Ok(())
-                    }
-                } else {
-                    validate_coordinates(input.x, input.y)
-                }
-            }
-            Self::Keyboard(input) => {
-                if input.key.is_empty()
-                    || input.key.len() > MAX_KEY_NAME_BYTES
-                    || input.code.is_empty()
-                    || input.code.len() > MAX_KEY_NAME_BYTES
-                {
-                    Err(ProtocolError::InvalidPayload("keyboard input"))
-                } else {
-                    Ok(())
-                }
-            }
+            Self::Wheel(input) => validate_wheel(input),
+            Self::Pointer(input) => validate_pointer(input),
+            Self::Keyboard(input) => validate_keyboard(input),
             Self::Text(input) => input.validate(),
             Self::NativeText(input) => input.validate(),
             Self::Selection(input) => {
@@ -295,27 +256,71 @@ impl DocumentInput {
             }
             Self::Focus(_) | Self::Lifecycle(_) => Ok(()),
             Self::Scroll(input) => validate_coordinates(input.x, input.y),
-            Self::History(input) => {
-                if input.url.is_empty()
-                    || input.url.len() > MAX_URL_BYTES
-                    || input
-                        .state
-                        .as_ref()
-                        .is_some_and(|value| value.len() > MAX_HISTORY_STATE_BYTES)
-                    || input.history_length == 0
-                    || input.history_length as usize > MAX_SESSION_HISTORY_ENTRIES
-                    || input.history_index >= input.history_length
-                    || input.scroll_y.is_some_and(|y| {
-                        !y.is_finite() || !(0.0..=MAX_INPUT_COORDINATE).contains(&y)
-                    })
-                {
-                    Err(ProtocolError::InvalidPayload("history traversal input"))
-                } else {
-                    Ok(())
-                }
-            }
+            Self::History(input) => validate_history(input),
         }
     }
+}
+
+fn validate_wheel(input: &WheelInput) -> Result<(), ProtocolError> {
+    validate_coordinates(input.x, input.y)?;
+    validate_coordinates(0.0, input.viewport_y)?;
+    if !signed_coordinates([input.delta_x, input.delta_y]) {
+        return Err(ProtocolError::InvalidPayload("wheel delta"));
+    }
+    Ok(())
+}
+
+fn validate_pointer(input: &PointerInput) -> Result<(), ProtocolError> {
+    if input.buttons & !7 != 0 {
+        return Err(ProtocolError::InvalidPayload("pointer buttons"));
+    }
+    if input.phase != PointerPhase::LockedMove {
+        return validate_coordinates(input.x, input.y);
+    }
+    if input.target.is_none()
+        || input.button != PointerButton::None
+        || !signed_coordinates([input.x, input.y])
+    {
+        return Err(ProtocolError::InvalidPayload("locked pointer movement"));
+    }
+    Ok(())
+}
+
+/// Movements may point either way, unlike positions in the viewport.
+fn signed_coordinates(values: [f32; 2]) -> bool {
+    values
+        .iter()
+        .all(|value| value.is_finite() && value.abs() <= MAX_INPUT_COORDINATE)
+}
+
+fn validate_keyboard(input: &KeyboardInput) -> Result<(), ProtocolError> {
+    if input.key.is_empty()
+        || input.key.len() > MAX_KEY_NAME_BYTES
+        || input.code.is_empty()
+        || input.code.len() > MAX_KEY_NAME_BYTES
+    {
+        return Err(ProtocolError::InvalidPayload("keyboard input"));
+    }
+    Ok(())
+}
+
+fn validate_history(input: &HistoryTraversalInput) -> Result<(), ProtocolError> {
+    if input.url.is_empty()
+        || input.url.len() > MAX_URL_BYTES
+        || input
+            .state
+            .as_ref()
+            .is_some_and(|value| value.len() > MAX_HISTORY_STATE_BYTES)
+        || input.history_length == 0
+        || input.history_length as usize > MAX_SESSION_HISTORY_ENTRIES
+        || input.history_index >= input.history_length
+        || input
+            .scroll_y
+            .is_some_and(|y| validate_coordinates(0.0, y).is_err())
+    {
+        return Err(ProtocolError::InvalidPayload("history traversal input"));
+    }
+    Ok(())
 }
 
 fn validate_coordinates(x: f32, y: f32) -> Result<(), ProtocolError> {

@@ -119,6 +119,16 @@ impl DocumentStart {
         {
             return Err(ProtocolError::InvalidPayload("document metadata"));
         }
+        self.validate_lists()?;
+        if self.body_length as usize > MAX_RESPONSE_BODY_BYTES {
+            return Err(ProtocolError::PayloadTooLarge(self.body_length));
+        }
+        self.validate_history()?;
+        self.viewport.validate()?;
+        Ok(())
+    }
+
+    fn validate_lists(&self) -> Result<(), ProtocolError> {
         if self.csp_policies.len() > 32
             || self
                 .csp_policies
@@ -136,9 +146,10 @@ impl DocumentStart {
                 "document diagnostic selectors",
             ));
         }
-        if self.body_length as usize > MAX_RESPONSE_BODY_BYTES {
-            return Err(ProtocolError::PayloadTooLarge(self.body_length));
-        }
+        Ok(())
+    }
+
+    fn validate_history(&self) -> Result<(), ProtocolError> {
         if self.history_length == 0
             || self.history_length as usize > MAX_SESSION_HISTORY_ENTRIES
             || self.history_index >= self.history_length
@@ -149,7 +160,6 @@ impl DocumentStart {
         {
             return Err(ProtocolError::InvalidPayload("document history context"));
         }
-        self.viewport.validate()?;
         Ok(())
     }
 }

@@ -65,23 +65,18 @@ pub struct GeolocationPosition {
 
 impl GeolocationPosition {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        if !self.latitude.is_finite()
-            || !(-90.0..=90.0).contains(&self.latitude)
-            || !self.longitude.is_finite()
-            || !(-180.0..=180.0).contains(&self.longitude)
-            || !self.accuracy.is_finite()
-            || self.accuracy < 0.0
-            || self.altitude.is_some_and(|value| !value.is_finite())
-            || self
-                .altitude_accuracy
-                .is_some_and(|value| !value.is_finite() || value < 0.0)
-            || self
-                .heading
-                .is_some_and(|value| !value.is_finite() || !(0.0..360.0).contains(&value))
-            || self
-                .speed
-                .is_some_and(|value| !value.is_finite() || value < 0.0)
-        {
+        let nonnegative = |value: f64| value.is_finite() && value >= 0.0;
+        // NaN is in no range, so the ranges also reject values that are not finite.
+        let valid_fix = (-90.0..=90.0).contains(&self.latitude)
+            && (-180.0..=180.0).contains(&self.longitude)
+            && nonnegative(self.accuracy)
+            && self.altitude.is_none_or(f64::is_finite)
+            && self.altitude_accuracy.is_none_or(nonnegative);
+        let valid_motion = self
+            .heading
+            .is_none_or(|value| (0.0..360.0).contains(&value))
+            && self.speed.is_none_or(nonnegative);
+        if !valid_fix || !valid_motion {
             return Err(ProtocolError::InvalidPayload("geolocation position"));
         }
         Ok(())

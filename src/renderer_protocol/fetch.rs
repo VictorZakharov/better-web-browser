@@ -127,25 +127,7 @@ impl FetchRequestHead {
             return Err(ProtocolError::InvalidPayload("renderer Fetch method"));
         }
         if let Some(source) = &self.script_source
-            && (self.destination != ResourceDestination::Script
-                || !matches!(
-                    self.initiator,
-                    FetchInitiator::ClassicScript
-                        | FetchInitiator::ModuleScript
-                        // A link rel=preload as=script remains a subresource fetch,
-                        // but carries the link's nonce for script CSP admission.
-                        | FetchInitiator::Subresource
-                        | FetchInitiator::ChildResource
-                        | FetchInitiator::ClassicWorker
-                        | FetchInitiator::ModuleWorker
-                )
-                || source.nonce.as_ref().is_some_and(|nonce| {
-                    nonce.len() > 256
-                        || !nonce.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
-                        })
-                }))
+            && !(self.can_carry_script_source() && valid_script_nonce(source))
         {
             return Err(ProtocolError::InvalidPayload(
                 "renderer script CSP metadata",
@@ -162,12 +144,7 @@ impl FetchRequestHead {
         if self.body_length as usize > MAX_RESPONSE_BODY_BYTES {
             return Err(ProtocolError::PayloadTooLarge(self.body_length));
         }
-        if self.keepalive
-            && (!matches!(
-                self.initiator,
-                FetchInitiator::ScriptApi | FetchInitiator::Beacon
-            ) || self.body_length as usize > crate::limits::MAX_KEEPALIVE_BODY_BYTES)
-        {
+        if self.keepalive && !self.can_keep_alive() {
             return Err(ProtocolError::InvalidPayload("renderer keepalive request"));
         }
         if let FetchReferrer::Url(url) = &self.referrer
@@ -176,6 +153,28 @@ impl FetchRequestHead {
             return Err(ProtocolError::InvalidPayload("renderer Fetch referrer"));
         }
         Ok(())
+    }
+
+    fn can_carry_script_source(&self) -> bool {
+        self.destination == ResourceDestination::Script
+            && matches!(
+                self.initiator,
+                FetchInitiator::ClassicScript
+                    | FetchInitiator::ModuleScript
+                    // A link rel=preload as=script remains a subresource fetch,
+                    // but carries the link's nonce for script CSP admission.
+                    | FetchInitiator::Subresource
+                    | FetchInitiator::ChildResource
+                    | FetchInitiator::ClassicWorker
+                    | FetchInitiator::ModuleWorker
+            )
+    }
+
+    fn can_keep_alive(&self) -> bool {
+        matches!(
+            self.initiator,
+            FetchInitiator::ScriptApi | FetchInitiator::Beacon
+        ) && self.body_length as usize <= crate::limits::MAX_KEEPALIVE_BODY_BYTES
     }
 
     pub fn metadata_bytes(&self) -> Option<usize> {
@@ -195,6 +194,15 @@ impl FetchRequestHead {
         }
         Some(total)
     }
+}
+
+fn valid_script_nonce(source: &crate::fetch::csp::ScriptSource) -> bool {
+    source.nonce.as_ref().is_none_or(|nonce| {
+        nonce.len() <= 256
+            && nonce.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
+            })
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
