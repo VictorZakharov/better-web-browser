@@ -18,7 +18,10 @@ fn run(markup: &str) -> (dom::Dom, ScriptOutcome) {
     runtime.set_layout_flush_callback(Box::new(move |invalidation, metrics| {
         let mut page = page.borrow_mut();
         page.refresh_layout_styles_after_invalidation_for_viewport(800.0, 600.0, invalidation);
-        page.lays_out_unseen.set(metrics.lays_out_unseen);
+        page.wanted_contents
+            .borrow_mut()
+            .boxes
+            .extend(metrics.wanted_contents);
         let layout = layout_geometry_with_style_viewport(&page, 800.0, 600.0, 800.0, &mut Measurer);
         metrics.omitted_contents = layout.omitted_contents;
         metrics.resize_boxes = Some(layout.resize_boxes);

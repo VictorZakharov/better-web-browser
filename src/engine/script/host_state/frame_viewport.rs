@@ -128,7 +128,7 @@ impl HostState {
                 .map(|(url, image)| (url.clone(), image.clone())),
         );
         page.set_layout_viewport(width, height);
-        page.lays_out_unseen.set(true);
+        page.wanted_contents.borrow_mut().all = true;
         let Some(layout) = service(&page, width, height, hit_test_requested) else {
             return;
         };

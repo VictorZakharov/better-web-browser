@@ -67,7 +67,7 @@ impl Page {
                 crate::engine::layout::engine::reuse::LayoutReuse::replaying(&self.layout_reuse),
             )),
             layout_box_tree: std::rc::Rc::clone(&self.layout_box_tree),
-            lays_out_unseen: Default::default(),
+            wanted_contents: std::rc::Rc::clone(&self.wanted_contents),
             layout_stats: Default::default(),
             layout_index: std::rc::Rc::clone(&self.layout_index),
             layout_image_reads: Default::default(),

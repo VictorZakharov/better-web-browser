@@ -3,6 +3,15 @@ use super::*;
 use crate::engine::css::{ComputedStyle, Display, Length, Position};
 use crate::engine::invalidation::RenderInvalidation;
 
+/// Which boxes that confine unseen contents are laid out with them. Most never are: nothing
+/// shows the contents, and script rarely asks where they are. A box asked about once, such as
+/// one with an observed element inside, tends to be asked about again, so it stays wanted.
+#[derive(Debug, Default)]
+pub(crate) struct WantedContents {
+    pub(crate) all: bool,
+    pub(crate) boxes: Vec<NodeId>,
+}
+
 /// A box of definite size, out of flow and containing its layout, whose clip leaves no area. Its
 /// contents cannot move, resize or paint anything: the common way to keep text for assistive
 /// technology only. https://drafts.csswg.org/css-contain-2/#containment-layout

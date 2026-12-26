@@ -161,7 +161,10 @@ impl DocumentRuntime {
             let started = std::time::Instant::now();
             let viewport = viewport.get();
             let mut page = page.borrow_mut();
-            page.lays_out_unseen.set(metrics.lays_out_unseen);
+            page.wanted_contents
+                .borrow_mut()
+                .boxes
+                .extend(metrics.wanted_contents);
             let detached = (geometry_ready && metrics.retained.is_some())
                 .then(|| {
                     crate::engine::layout::engine::detached_box::DetachedBox::changed_by(
@@ -188,7 +191,7 @@ impl DocumentRuntime {
             // ARIA/data updates from forcing full synchronous page layouts.
             if geometry_ready
                 && !metrics.hit_test_requested
-                && !metrics.unseen_requested
+                && metrics.wanted_contents.is_none()
                 && !metrics.scroll_changed
                 && !style_refresh.layout_changed
                 && !invalidation.impact.affects_intrinsic_size()

@@ -186,7 +186,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         styles,
         &page.layout_box_tree,
         !partial,
-        page.lays_out_unseen.get(),
+        &page.wanted_contents.borrow(),
     );
     pass.box_tree_micros = clock.lap();
     page.layout_reuse.borrow_mut().begin_pass(
@@ -195,7 +195,7 @@ fn layout_page_for_output<M: TextMeasurer>(
             .map(|measurer_epoch| reuse::ReuseEnvironment {
                 scrollbar: page.scrollbar_thickness(),
                 canvas_replaced: page.canvas_is_replaced(),
-                lays_out_unseen: page.lays_out_unseen.get(),
+                wanted_contents: page.wanted_contents.borrow().boxes.len(),
                 measurer_epoch,
             }),
         (viewport_width, viewport_height),

@@ -31,10 +31,11 @@ pub(crate) struct RetainedBoxes {
     pub(super) parents: crate::engine::dom::node::NodeMap<NodeId, NodeRef>,
     /// The box whose children list holds each node, which alone may remove it.
     owners: crate::engine::dom::node::NodeMap<NodeId, NodeId>,
-    /// Boxes that confine contents nothing shows.
-    pub(super) unseen: crate::engine::dom::node::NodeSet<NodeId>,
-    /// Whether those boxes were built without their contents.
-    pub(super) omitting: bool,
+    /// Boxes built without the contents they confine, which nothing shows.
+    pub(super) omitted: crate::engine::dom::node::NodeSet<NodeId>,
+    /// The boxes to build with such contents regardless.
+    wanted: crate::engine::dom::node::NodeSet<NodeId>,
+    wants_all: bool,
     /// What each node's children were built from; see the module comment.
     inputs: crate::engine::dom::node::NodeMap<NodeId, (u64, u64)>,
 }
@@ -62,16 +63,15 @@ impl RetainedBoxes {
         self.owners.insert(node.id(), parent.id());
     }
 
-    /// Leaves the contents of `unseen` boxes out of the next update, or puts them back.
-    pub(super) fn set_omitting(&mut self, omitting: bool) {
-        if self.omitting == omitting {
-            return;
-        }
-        self.omitting = omitting;
-        for id in std::mem::take(&mut self.unseen) {
-            let confining = self.nodes.get(&id).cloned();
-            for node in std::iter::successors(confining, Node::composed_parent) {
-                self.inputs.remove(&node.id());
+    /// Builds the contents of `wanted` boxes in the next update.
+    pub(super) fn include(&mut self, wanted: &crate::engine::page::WantedContents) {
+        self.wants_all = wanted.all;
+        for &id in &wanted.boxes {
+            if self.wanted.insert(id) && self.omitted.remove(&id) {
+                let confining = self.nodes.get(&id).cloned();
+                for node in std::iter::successors(confining, Node::composed_parent) {
+                    self.inputs.remove(&node.id());
+                }
             }
         }
     }
@@ -81,7 +81,7 @@ impl RetainedBoxes {
         let mut pending = vec![node];
         while let Some(node) = pending.pop() {
             self.nodes.remove(&node);
-            self.unseen.remove(&node);
+            self.omitted.remove(&node);
             self.parents.remove(&node);
             self.owners.remove(&node);
             self.inputs.remove(&node);
@@ -186,13 +186,13 @@ impl BoxTree<'_> {
                 .insert((owner, wrapper.first), (wrapper.style.display, child));
         }
         self.placed.clear();
-        let unseen = self.confines_unseen(node);
-        if unseen {
-            self.boxes.unseen.insert(id);
+        let omitted =
+            !self.boxes.wants_all && !self.boxes.wanted.contains(&id) && self.confines_unseen(node);
+        if omitted {
+            self.boxes.omitted.insert(id);
         } else {
-            self.boxes.unseen.remove(&id);
+            self.boxes.omitted.remove(&id);
         }
-        let omitted = unseen && self.boxes.omitting;
         let children = if omitted {
             Vec::new()
         } else {

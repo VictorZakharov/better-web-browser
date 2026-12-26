@@ -87,7 +87,6 @@ impl ScriptRuntime {
         host.layout_geometry.clone_from(geometry);
         host.layout_fragments = Default::default();
         host.omitted_contents.clear();
-        host.unseen_laid_out = false;
         host.layout_geometry_version = host.document.subtree_mutation_version();
         host.pending_layout_invalidation
             .acknowledge_published_geometry();

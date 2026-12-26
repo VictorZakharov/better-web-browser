@@ -185,8 +185,6 @@ pub(super) struct HostState {
     pub(super) resize_observers_deferred: bool,
     pub(super) layout_geometry_version: u64,
     pub(super) layout_geometry_initialized: bool,
-    /// A script asked for the contents left out since the last published layout.
-    pub(super) unseen_laid_out: bool,
     pub(super) layout_flush: Option<LayoutFlushCallback>,
     pub(super) media_environment: MediaEnvironment,
     pub(super) layout_viewport_width: f32,
@@ -344,7 +342,6 @@ impl HostState {
             offset_parent_styles: None,
             layout_geometry: Default::default(),
             omitted_contents: Vec::new(),
-            unseen_laid_out: false,
             hit_test_snapshot: Default::default(),
             hit_test_geometry_version: None,
             layout_fragments: Default::default(),

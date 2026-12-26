@@ -105,21 +105,22 @@ fn confined_contents_are_laid_out_only_when_asked_for() {
     );
     let laid = Laid::new(&markup);
     let find = |tag: &str| laid.page.dom.elements_named(tag).next().unwrap().id();
-    let lay_out = |unseen: bool| {
-        laid.page.lays_out_unseen.set(unseen);
-        layout_page(&laid.page, 800.0, 600.0, &mut FixedMeasurer)
-    };
-    assert_eq!(laid.output.omitted_contents, [find("div")]);
+    let lay_out = || layout_page(&laid.page, 800.0, 600.0, &mut FixedMeasurer);
+    let partial = lay_out();
+    assert_eq!(partial.omitted_contents, [find("div")]);
+    assert!(!partial.node_bounds.contains_key(&find("b")));
+
+    laid.page
+        .wanted_contents
+        .borrow_mut()
+        .boxes
+        .push(find("div"));
     for _ in 0..2 {
-        let whole = lay_out(true);
+        let whole = lay_out();
         assert!(whole.omitted_contents.is_empty());
         let panel = whole.node_bounds[&find("b")];
         assert_eq!((panel.width, panel.height), (50.0, 30.0));
         assert!(whole.node_bounds.contains_key(&find("td")));
-
-        let partial = lay_out(false);
-        assert_eq!(partial.omitted_contents, [find("div")]);
-        assert!(!partial.node_bounds.contains_key(&find("b")));
         for tag in ["main", "div", "p"] {
             assert_eq!(
                 partial.node_bounds[&find(tag)],
