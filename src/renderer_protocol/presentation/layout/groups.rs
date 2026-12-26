@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GroupKind {
+pub(in crate::renderer_protocol::presentation) enum GroupKind {
     Clip,
     Opacity,
     Mask,
@@ -13,28 +13,8 @@ enum GroupKind {
 pub(super) fn validate_display_groups(items: &[DisplayItem]) -> Result<(), ProtocolError> {
     let mut stack = Vec::new();
     for item in items {
-        let action = match item {
-            DisplayItem::BeginClip { .. } => Some((true, GroupKind::Clip)),
-            DisplayItem::EndClip { .. } => Some((false, GroupKind::Clip)),
-            DisplayItem::BeginOpacity { opacity, .. } => {
-                if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
-                    return Err(ProtocolError::InvalidPayload("opacity"));
-                }
-                Some((true, GroupKind::Opacity))
-            }
-            DisplayItem::EndOpacity { .. } => Some((false, GroupKind::Opacity)),
-            DisplayItem::BeginMask { .. } => Some((true, GroupKind::Mask)),
-            DisplayItem::EndMask { .. } => Some((false, GroupKind::Mask)),
-            DisplayItem::BeginTransform { matrix, .. } => {
-                if !super::affine::valid(*matrix) {
-                    return Err(ProtocolError::InvalidPayload("affine matrix"));
-                }
-                Some((true, GroupKind::Transform))
-            }
-            DisplayItem::EndTransform { .. } => Some((false, GroupKind::Transform)),
-            _ => None,
-        };
-        let Some((begin, kind)) = action else {
+        validate_group_value(item)?;
+        let Some((begin, kind)) = group_edge(item) else {
             continue;
         };
         if begin {
@@ -50,6 +30,37 @@ pub(super) fn validate_display_groups(items: &[DisplayItem]) -> Result<(), Proto
         Ok(())
     } else {
         Err(ProtocolError::InvalidPayload("display group balance"))
+    }
+}
+
+/// Whether the item begins or ends a paint group, and of which kind.
+pub(in crate::renderer_protocol::presentation) fn group_edge(
+    item: &DisplayItem,
+) -> Option<(bool, GroupKind)> {
+    match item {
+        DisplayItem::BeginClip { .. } => Some((true, GroupKind::Clip)),
+        DisplayItem::EndClip { .. } => Some((false, GroupKind::Clip)),
+        DisplayItem::BeginOpacity { .. } => Some((true, GroupKind::Opacity)),
+        DisplayItem::EndOpacity { .. } => Some((false, GroupKind::Opacity)),
+        DisplayItem::BeginMask { .. } => Some((true, GroupKind::Mask)),
+        DisplayItem::EndMask { .. } => Some((false, GroupKind::Mask)),
+        DisplayItem::BeginTransform { .. } => Some((true, GroupKind::Transform)),
+        DisplayItem::EndTransform { .. } => Some((false, GroupKind::Transform)),
+        _ => None,
+    }
+}
+
+fn validate_group_value(item: &DisplayItem) -> Result<(), ProtocolError> {
+    match item {
+        DisplayItem::BeginOpacity { opacity, .. }
+            if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) =>
+        {
+            Err(ProtocolError::InvalidPayload("opacity"))
+        }
+        DisplayItem::BeginTransform { matrix, .. } if !super::affine::valid(*matrix) => {
+            Err(ProtocolError::InvalidPayload("affine matrix"))
+        }
+        _ => Ok(()),
     }
 }
 

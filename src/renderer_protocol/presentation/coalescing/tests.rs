@@ -1,7 +1,9 @@
 use super::*;
 use crate::engine::DecodedImage;
+use crate::limits::MAX_RUNTIME_REPORT_ENTRIES;
 use crate::renderer_protocol::HistoryAction;
 use crate::renderer_protocol::PresentedImage;
+use crate::renderer_protocol::presentation::RuntimeReport;
 use crate::renderer_protocol::presentation::tests::sample;
 
 fn merged(first: RendererPresentation, next: RendererPresentation) -> RendererPresentation {

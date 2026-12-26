@@ -1,6 +1,6 @@
 //! Checked wire representation for renderer-extracted Reader content.
 
-use super::super::wire::{WireReader, WireWriter};
+use super::super::wire::{WireReader, WireWriter, charge};
 use crate::document::{Block, BlockKind, Document, Span};
 use crate::limits::{MAX_DOM_NODES, MAX_RENDERED_TEXT_BYTES, MAX_URL_BYTES};
 use crate::renderer_protocol::ProtocolError;
@@ -19,35 +19,60 @@ pub(super) fn encode_reader(
     writer.string(&document.source_url)?;
     writer.bool(document.truncated);
     writer.u32(document.blocks.len() as u32);
-    let mut span_count = 0_usize;
-    let mut text_bytes = 0_usize;
+    let mut totals = Totals::default();
     for block in &document.blocks {
-        encode_kind(writer, block.kind)?;
-        span_count = span_count
-            .checked_add(block.spans.len())
-            .ok_or(ProtocolError::InvalidPayload("reader span count"))?;
-        if span_count > MAX_DOM_NODES {
-            return Err(ProtocolError::InvalidPayload("reader span count"));
-        }
-        writer.u32(block.spans.len() as u32);
-        for span in &block.spans {
-            text_bytes = text_bytes
-                .checked_add(span.text.len())
-                .ok_or(ProtocolError::InvalidPayload("reader text budget"))?;
-            if text_bytes > MAX_RENDERED_TEXT_BYTES
-                || span
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| link.len() > MAX_URL_BYTES)
-            {
-                return Err(ProtocolError::InvalidPayload("reader span"));
-            }
-            writer.string(&span.text)?;
-            writer.bool(span.link.is_some());
-            if let Some(link) = &span.link {
-                writer.string(link)?;
-            }
-        }
+        encode_block(writer, block, &mut totals)?;
+    }
+    Ok(())
+}
+
+/// Spans and text bytes seen so far in one document.
+#[derive(Default)]
+struct Totals {
+    spans: usize,
+    text_bytes: usize,
+}
+
+fn encode_block(
+    writer: &mut WireWriter,
+    block: &Block,
+    totals: &mut Totals,
+) -> Result<(), ProtocolError> {
+    encode_kind(writer, block.kind)?;
+    charge(
+        &mut totals.spans,
+        block.spans.len(),
+        MAX_DOM_NODES,
+        "reader span count",
+    )?;
+    writer.u32(block.spans.len() as u32);
+    for span in &block.spans {
+        encode_span(writer, span, totals)?;
+    }
+    Ok(())
+}
+
+fn encode_span(
+    writer: &mut WireWriter,
+    span: &Span,
+    totals: &mut Totals,
+) -> Result<(), ProtocolError> {
+    totals.text_bytes = totals
+        .text_bytes
+        .checked_add(span.text.len())
+        .ok_or(ProtocolError::InvalidPayload("reader text budget"))?;
+    if totals.text_bytes > MAX_RENDERED_TEXT_BYTES
+        || span
+            .link
+            .as_ref()
+            .is_some_and(|link| link.len() > MAX_URL_BYTES)
+    {
+        return Err(ProtocolError::InvalidPayload("reader span"));
+    }
+    writer.string(&span.text)?;
+    writer.bool(span.link.is_some());
+    if let Some(link) = &span.link {
+        writer.string(link)?;
     }
     Ok(())
 }
@@ -56,35 +81,11 @@ pub(super) fn decode_reader(reader: &mut WireReader<'_>) -> Result<Document, Pro
     let title = reader.string(MAX_RENDERED_TEXT_BYTES)?;
     let source_url = reader.string(MAX_URL_BYTES)?;
     let truncated = reader.bool()?;
-    let block_count = bounded_count(reader.u32()?, MAX_DOM_NODES, "reader block count")?;
-    let mut blocks = Vec::with_capacity(block_count);
-    let mut span_count = 0_usize;
-    let mut text_bytes = 0_usize;
-    for _ in 0..block_count {
-        let kind = decode_kind(reader)?;
-        let count = bounded_count(reader.u32()?, MAX_DOM_NODES, "reader span count")?;
-        span_count = span_count
-            .checked_add(count)
-            .ok_or(ProtocolError::InvalidPayload("reader span count"))?;
-        if span_count > MAX_DOM_NODES {
-            return Err(ProtocolError::InvalidPayload("reader span count"));
-        }
-        let mut spans = Vec::with_capacity(count);
-        for _ in 0..count {
-            let text = reader.string(MAX_RENDERED_TEXT_BYTES)?;
-            text_bytes = text_bytes
-                .checked_add(text.len())
-                .ok_or(ProtocolError::InvalidPayload("reader text budget"))?;
-            if text_bytes > MAX_RENDERED_TEXT_BYTES {
-                return Err(ProtocolError::InvalidPayload("reader text budget"));
-            }
-            let link = reader
-                .bool()?
-                .then(|| reader.string(MAX_URL_BYTES))
-                .transpose()?;
-            spans.push(Span { text, link });
-        }
-        blocks.push(Block { kind, spans });
+    let count = reader.count(MAX_DOM_NODES, "reader block count")?;
+    let mut blocks = Vec::with_capacity(count);
+    let mut totals = Totals::default();
+    for _ in 0..count {
+        blocks.push(decode_block(reader, &mut totals)?);
     }
     Ok(Document {
         title,
@@ -92,6 +93,25 @@ pub(super) fn decode_reader(reader: &mut WireReader<'_>) -> Result<Document, Pro
         blocks,
         truncated,
     })
+}
+
+fn decode_block(reader: &mut WireReader<'_>, totals: &mut Totals) -> Result<Block, ProtocolError> {
+    let kind = decode_kind(reader)?;
+    let count = reader.count(MAX_DOM_NODES, "reader span count")?;
+    charge(&mut totals.spans, count, MAX_DOM_NODES, "reader span count")?;
+    let mut spans = Vec::with_capacity(count);
+    for _ in 0..count {
+        let text = reader.string(MAX_RENDERED_TEXT_BYTES)?;
+        charge(
+            &mut totals.text_bytes,
+            text.len(),
+            MAX_RENDERED_TEXT_BYTES,
+            "reader text budget",
+        )?;
+        let link = reader.optional(|reader| reader.string(MAX_URL_BYTES))?;
+        spans.push(Span { text, link });
+    }
+    Ok(Block { kind, spans })
 }
 
 fn encode_kind(writer: &mut WireWriter, kind: BlockKind) -> Result<(), ProtocolError> {
@@ -121,11 +141,4 @@ fn decode_kind(reader: &mut WireReader<'_>) -> Result<BlockKind, ProtocolError> 
         5 => Ok(BlockKind::Preformatted),
         _ => Err(ProtocolError::InvalidPayload("reader block kind")),
     }
-}
-
-fn bounded_count(value: u32, maximum: usize, field: &'static str) -> Result<usize, ProtocolError> {
-    let value = value as usize;
-    (value <= maximum)
-        .then_some(value)
-        .ok_or(ProtocolError::InvalidPayload(field))
 }

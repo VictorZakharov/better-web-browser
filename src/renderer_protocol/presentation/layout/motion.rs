@@ -61,24 +61,8 @@ pub(super) fn decode(
     if count > MAX_PARTS {
         return Err(INVALID);
     }
-    let origin = [read_f64(reader)?, read_f64(reader)?];
-    let mut parts = Vec::with_capacity(count);
-    for _ in 0..count {
-        let rest: Affine2D = affine::decode(reader)?;
-        let track = reader
-            .bool()?
-            .then(|| {
-                decode_track(reader, |reader| {
-                    let count = usize::from(reader.u8()?);
-                    if count > MAX_FUNCTIONS {
-                        return Err(INVALID);
-                    }
-                    (0..count).map(|_| decode_function(reader)).collect()
-                })
-            })
-            .transpose()?;
-        parts.push(TransformPart { rest, track });
-    }
+    let origin = read_pair(reader)?;
+    let parts = reader.list(count, decode_part)?;
     let motion = TransformMotion {
         origin,
         parts: Arc::from(parts),
@@ -86,6 +70,20 @@ pub(super) fn decode(
     valid(&motion)
         .then(|| Some(Box::new(motion)))
         .ok_or(INVALID)
+}
+
+fn decode_part(reader: &mut WireReader<'_>) -> Result<TransformPart, ProtocolError> {
+    let rest: Affine2D = affine::decode(reader)?;
+    let track = reader.optional(|reader| decode_track(reader, decode_functions))?;
+    Ok(TransformPart { rest, track })
+}
+
+fn decode_functions(reader: &mut WireReader<'_>) -> Result<Vec<Function>, ProtocolError> {
+    let count = usize::from(reader.u8()?);
+    if count > MAX_FUNCTIONS {
+        return Err(INVALID);
+    }
+    (0..count).map(|_| decode_function(reader)).collect()
 }
 
 pub(super) fn encode_opacity(
@@ -159,24 +157,7 @@ fn decode_track<T>(
     reader: &mut WireReader<'_>,
     value: impl Fn(&mut WireReader<'_>) -> Result<T, ProtocolError>,
 ) -> Result<Track<T>, ProtocolError> {
-    let timing = Timing {
-        anchor: reader.u64()? as i64,
-        hold: read_f64(reader)?,
-        rate: read_f64(reader)?,
-        delay: read_f64(reader)?,
-        duration: read_f64(reader)?,
-        iterations: read_f64(reader)?,
-        iteration_start: read_f64(reader)?,
-        direction: match reader.u8()? {
-            0 => Direction::Normal,
-            1 => Direction::Reverse,
-            2 => Direction::Alternate,
-            3 => Direction::AlternateReverse,
-            _ => return Err(INVALID),
-        },
-        fills_backwards: reader.bool()?,
-        easing: decode_easing(reader)?,
-    };
+    let timing = decode_timing(reader)?;
     let count = usize::from(reader.u16()?);
     if count > MAX_FRAMES {
         return Err(INVALID);
@@ -191,6 +172,33 @@ fn decode_track<T>(
         })
         .collect::<Result<_, ProtocolError>>()?;
     Ok(Track { timing, frames })
+}
+
+fn decode_timing(reader: &mut WireReader<'_>) -> Result<Timing, ProtocolError> {
+    let anchor = reader.u64()? as i64;
+    let [hold, rate, delay, duration, iterations, iteration_start] = reader.array(read_f64)?;
+    Ok(Timing {
+        anchor,
+        hold,
+        rate,
+        delay,
+        duration,
+        iterations,
+        iteration_start,
+        direction: decode_direction(reader)?,
+        fills_backwards: reader.bool()?,
+        easing: decode_easing(reader)?,
+    })
+}
+
+fn decode_direction(reader: &mut WireReader<'_>) -> Result<Direction, ProtocolError> {
+    match reader.u8()? {
+        0 => Ok(Direction::Normal),
+        1 => Ok(Direction::Reverse),
+        2 => Ok(Direction::Alternate),
+        3 => Ok(Direction::AlternateReverse),
+        _ => Err(INVALID),
+    }
 }
 
 fn encode_easing(writer: &mut WireWriter, easing: Easing) {

@@ -17,10 +17,7 @@ pub(super) fn encode(
             encode_rect(writer, rect);
         }
         for value in layer.insets {
-            writer.bool(value.is_some());
-            if let Some(value) = value {
-                writer.f32(value);
-            }
+            writer.optional(value, WireWriter::f32);
         }
         for value in layer.margins {
             writer.f32(value);
@@ -39,46 +36,36 @@ pub(super) fn decode(
     reader: &mut WireReader<'_>,
     items: usize,
 ) -> Result<Vec<StickyLayer>, ProtocolError> {
-    let count = bounded_count(reader.u32()?, MAX_DOM_NODES, "sticky layers")?;
-    let mut layers = Vec::with_capacity(count);
-    for _ in 0..count {
-        let node_id = NodeId::from_wire(reader.u128()?)
-            .ok_or(ProtocolError::InvalidPayload("sticky node"))?;
-        let start = reader.u32()? as usize;
-        let end = reader.u32()? as usize;
-        let normal = decode_rect(reader)?;
-        let containing = decode_rect(reader)?;
-        let port = decode_rect(reader)?;
-        let mut insets = [None; 4];
-        for inset in &mut insets {
-            if reader.bool()? {
-                *inset = Some(reader.f32()?);
-            }
-        }
-        let mut margins = [0.0; 4];
-        for margin in &mut margins {
-            *margin = reader.f32()?;
-        }
-        let parent = (reader.u32()? as usize).checked_sub(1);
-        let port_parent = (reader.u32()? as usize).checked_sub(1);
-        let viewport_port = reader.bool()?;
-        let offset = (reader.f32()?, reader.f32()?);
-        layers.push(StickyLayer {
-            node_id,
-            items: start..end,
-            normal,
-            containing,
-            port,
-            insets,
-            margins,
-            parent,
-            port_parent,
-            viewport_port,
-            offset,
-        });
-    }
+    let count = reader.count(MAX_DOM_NODES, "sticky layers")?;
+    let layers = reader.list(count, decode_layer)?;
     validate(&layers, items)?;
     Ok(layers)
+}
+
+fn decode_layer(reader: &mut WireReader<'_>) -> Result<StickyLayer, ProtocolError> {
+    let node_id =
+        NodeId::from_wire(reader.u128()?).ok_or(ProtocolError::InvalidPayload("sticky node"))?;
+    let [start, end] = reader.array(WireReader::u32)?;
+    let [normal, containing, port] = reader.array(decode_rect)?;
+    let insets = reader.array(|reader| reader.optional(WireReader::f32))?;
+    let margins = reader.array(WireReader::f32)?;
+    // Parents travel as their index plus one; zero is none.
+    let [parent, port_parent] = reader.array(WireReader::u32)?;
+    let viewport_port = reader.bool()?;
+    let [offset_x, offset_y] = reader.array(WireReader::f32)?;
+    Ok(StickyLayer {
+        node_id,
+        items: start as usize..end as usize,
+        normal,
+        containing,
+        port,
+        insets,
+        margins,
+        parent: (parent as usize).checked_sub(1),
+        port_parent: (port_parent as usize).checked_sub(1),
+        viewport_port,
+        offset: (offset_x, offset_y),
+    })
 }
 
 pub(in crate::renderer_protocol::presentation) fn validate(
@@ -104,36 +91,45 @@ pub(in crate::renderer_protocol::presentation) fn validate(
             return Err(ProtocolError::InvalidPayload("sticky depth"));
         }
         depths.push(depth);
-        for value in layer
-            .insets
-            .into_iter()
-            .flatten()
-            .chain(layer.margins)
-            .chain([layer.offset.0, layer.offset.1])
-        {
+        validate_values(layer)?;
+    }
+    validate_nesting(layers)
+}
+
+fn validate_values(layer: &StickyLayer) -> Result<(), ProtocolError> {
+    for value in layer
+        .insets
+        .into_iter()
+        .flatten()
+        .chain(layer.margins)
+        .chain([layer.offset.0, layer.offset.1])
+    {
+        finite(
+            value,
+            -MAX_PRESENTATION_COORDINATE,
+            MAX_PRESENTATION_COORDINATE,
+            "sticky coordinate",
+        )?;
+    }
+    for rect in [layer.normal, layer.containing, layer.port] {
+        for value in [rect.x, rect.y] {
             finite(
                 value,
                 -MAX_PRESENTATION_COORDINATE,
                 MAX_PRESENTATION_COORDINATE,
-                "sticky coordinate",
+                "sticky rect",
             )?;
         }
-        for rect in [layer.normal, layer.containing, layer.port] {
-            for value in [rect.x, rect.y] {
-                finite(
-                    value,
-                    -MAX_PRESENTATION_COORDINATE,
-                    MAX_PRESENTATION_COORDINATE,
-                    "sticky rect",
-                )?;
-            }
-            for value in [rect.width, rect.height] {
-                finite(value, 0.0, MAX_PRESENTATION_COORDINATE, "sticky size")?;
-            }
+        for value in [rect.width, rect.height] {
+            finite(value, 0.0, MAX_PRESENTATION_COORDINATE, "sticky size")?;
         }
     }
-    // Prevent overlapping sibling ranges from multiplying per-frame work. Nested ranges
-    // are allowed, but their nesting is bounded independently of claimed parent indices.
+    Ok(())
+}
+
+/// Prevent overlapping sibling ranges from multiplying per-frame work. Nested ranges
+/// are allowed, but their nesting is bounded independently of claimed parent indices.
+fn validate_nesting(layers: &[StickyLayer]) -> Result<(), ProtocolError> {
     let mut ranges = layers
         .iter()
         .filter(|layer| !layer.items.is_empty())

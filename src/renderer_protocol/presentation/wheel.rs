@@ -64,25 +64,25 @@ pub(super) fn encode(
 pub(super) fn decode(
     reader: &mut WireReader<'_>,
 ) -> Result<Vec<WheelAcknowledgement>, ProtocolError> {
-    let count = reader.u32()? as usize;
-    if count > MAX_WHEEL_ACKNOWLEDGEMENTS {
-        return Err(ProtocolError::InvalidPayload("wheel acknowledgements"));
-    }
-    let mut values = Vec::with_capacity(count);
-    for _ in 0..count {
-        values.push(WheelAcknowledgement {
+    let count = reader.count(MAX_WHEEL_ACKNOWLEDGEMENTS, "wheel acknowledgements")?;
+    let values = reader.list(count, |reader| {
+        Ok(WheelAcknowledgement {
             sequence: reader.u64()?,
-            decision: match reader.u8()? {
-                1 => WheelDecision::Cancelled,
-                2 => WheelDecision::NestedScroll,
-                3 => WheelDecision::Viewport,
-                4 => WheelDecision::NoMotion,
-                _ => return Err(ProtocolError::InvalidPayload("wheel decision")),
-            },
+            decision: decode_decision(reader)?,
             viewport_delta_y: reader.f32()?,
             dispatch_micros: reader.u64()?,
-        });
-    }
+        })
+    })?;
     validate(&values)?;
     Ok(values)
+}
+
+fn decode_decision(reader: &mut WireReader<'_>) -> Result<WheelDecision, ProtocolError> {
+    match reader.u8()? {
+        1 => Ok(WheelDecision::Cancelled),
+        2 => Ok(WheelDecision::NestedScroll),
+        3 => Ok(WheelDecision::Viewport),
+        4 => Ok(WheelDecision::NoMotion),
+        _ => Err(ProtocolError::InvalidPayload("wheel decision")),
+    }
 }

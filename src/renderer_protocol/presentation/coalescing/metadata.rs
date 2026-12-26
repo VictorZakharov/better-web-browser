@@ -1,11 +1,12 @@
 //! Read-only sizing of the runtime wire format: compaction must not turn valid messages
 //! into an over-limit vector or payload. Sizing never clones strings or bitmap buffers.
 
-use super::{RendererPresentation, RendererRuntimeUpdate, RuntimeReport, resources};
+use super::{RendererPresentation, RendererRuntimeUpdate, resources};
 use crate::limits::{
     MAX_CONTROL_PAYLOAD, MAX_RENDERER_PRESENTATION_BYTES, MAX_RUNTIME_REPORT_ENTRIES,
 };
 use crate::renderer_protocol::HistoryAction;
+use crate::renderer_protocol::presentation::RuntimeReport;
 
 pub(super) fn presentation_merge_is_bounded(
     previous: &RendererPresentation,

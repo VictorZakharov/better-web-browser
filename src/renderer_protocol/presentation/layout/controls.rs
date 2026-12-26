@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::CheckableState;
 
 pub(super) fn encode_control(
     writer: &mut WireWriter,
@@ -19,10 +20,7 @@ pub(super) fn encode_control(
     }
     writer.i32(spec.selected_index as i32);
     writer.string(&spec.placeholder)?;
-    writer.bool(spec.form_id.is_some());
-    if let Some(form) = spec.form_id {
-        writer.u128(form.to_wire());
-    }
+    writer.optional(spec.form_id, |writer, form| writer.u128(form.to_wire()));
     encode_color(writer, spec.background_color);
     encode_color(writer, spec.text_color);
     encode_color(writer, spec.placeholder_color);
@@ -37,52 +35,92 @@ pub(super) fn encode_control(
     writer.f32(spec.icon_width);
     writer.f32(spec.icon_height);
     writer.bool(spec.authored_content);
-    if spec.kind.is_checkable() {
-        let state = spec
-            .checkable
-            .ok_or(ProtocolError::InvalidPayload("checkable state"))?;
-        if spec.kind == ControlKind::Radio && state.indeterminate {
-            return Err(ProtocolError::InvalidPayload("radio indeterminate state"));
-        }
-        writer.bool(state.checked);
-        writer.bool(state.indeterminate);
-        writer.bool(state.disabled);
-        writer.bool(state.appearance);
-        writer.bool(state.accent.is_some());
-        if let Some(accent) = state.accent {
-            encode_color(writer, accent);
-        }
-    } else if spec.checkable.is_some() {
-        return Err(ProtocolError::InvalidPayload("non-checkable state"));
+    encode_checkable(writer, spec)
+}
+
+fn encode_checkable(writer: &mut WireWriter, spec: &ControlSpec) -> Result<(), ProtocolError> {
+    if !spec.kind.is_checkable() {
+        return match spec.checkable {
+            Some(_) => Err(ProtocolError::InvalidPayload("non-checkable state")),
+            None => Ok(()),
+        };
+    }
+    let state = spec
+        .checkable
+        .ok_or(ProtocolError::InvalidPayload("checkable state"))?;
+    validate_checkable(spec.kind, &state)?;
+    writer.bool(state.checked);
+    writer.bool(state.indeterminate);
+    writer.bool(state.disabled);
+    writer.bool(state.appearance);
+    writer.optional(state.accent, encode_color);
+    Ok(())
+}
+
+fn validate_checkable(kind: ControlKind, state: &CheckableState) -> Result<(), ProtocolError> {
+    if kind == ControlKind::Radio && state.indeterminate {
+        return Err(ProtocolError::InvalidPayload("radio indeterminate state"));
     }
     Ok(())
 }
 
 pub(super) fn decode_control(reader: &mut WireReader<'_>) -> Result<ControlSpec, ProtocolError> {
+    let content = decode_content(reader)?;
+    let appearance = decode_appearance(reader)?;
+    Ok(ControlSpec {
+        node_id: content.node_id,
+        rect: content.rect,
+        kind: content.kind,
+        name: content.name,
+        value: content.value,
+        label: content.label,
+        invalid: content.invalid,
+        validation_message: content.validation_message,
+        options: content.options,
+        selected_index: content.selected_index,
+        placeholder: content.placeholder,
+        form_id: content.form_id,
+        background_color: appearance.background_color,
+        text_color: appearance.text_color,
+        placeholder_color: appearance.placeholder_color,
+        border_colors: appearance.border_colors,
+        border_width: appearance.border_width,
+        border_radius: appearance.border_radius,
+        padding: appearance.padding,
+        font: appearance.font,
+        icon_url: appearance.icon_url,
+        icon_width: appearance.icon_width,
+        icon_height: appearance.icon_height,
+        authored_content: reader.bool()?,
+        checkable: decode_checkable(reader, content.kind)?,
+    })
+}
+
+/// What a control is and holds: the first part of its wire form.
+struct ControlContent {
+    node_id: NodeId,
+    rect: RectF,
+    kind: ControlKind,
+    name: String,
+    value: String,
+    label: String,
+    invalid: bool,
+    validation_message: String,
+    options: Vec<SelectOption>,
+    selected_index: i64,
+    placeholder: String,
+    form_id: Option<NodeId>,
+}
+
+fn decode_content(reader: &mut WireReader<'_>) -> Result<ControlContent, ProtocolError> {
     let node_id = decode_node_id(reader)?;
     let rect = decode_rect(reader)?;
-    let kind = decode_control_kind(reader.u8()?)?;
-    let name = reader.string(MAX_CONTROL_TEXT_BYTES)?;
-    let value = reader.string(MAX_CONTROL_TEXT_BYTES)?;
-    let label = reader.string(MAX_CONTROL_TEXT_BYTES)?;
+    let kind = reader.u8().and_then(decode_control_kind)?;
+    let [name, value, label] = reader.array(|reader| reader.string(MAX_CONTROL_TEXT_BYTES))?;
     let invalid = reader.bool()?;
     let validation_message = reader.string(MAX_CONTROL_TEXT_BYTES)?;
-    let option_count = bounded_count(reader.u32()?, MAX_CONTROL_OPTIONS, "control options")?;
-    let mut options = Vec::with_capacity(option_count);
-    for _ in 0..option_count {
-        options.push(SelectOption {
-            value: reader.string(MAX_CONTROL_TEXT_BYTES)?,
-            label: reader.string(MAX_CONTROL_TEXT_BYTES)?,
-        });
-    }
-    // -1 travels as no selection; non-negative values must name an option.
-    let selected_index = reader.i32()? as i64;
-    if selected_index < -1 || (!options.is_empty() && selected_index >= options.len() as i64) {
-        return Err(ProtocolError::InvalidPayload("selected option"));
-    }
-    let placeholder = reader.string(MAX_CONTROL_TEXT_BYTES)?;
-    let form_id = reader.bool()?.then(|| decode_node_id(reader)).transpose()?;
-    let spec = ControlSpec {
+    let (options, selected_index) = decode_options(reader)?;
+    Ok(ControlContent {
         node_id,
         rect,
         kind,
@@ -93,56 +131,75 @@ pub(super) fn decode_control(reader: &mut WireReader<'_>) -> Result<ControlSpec,
         validation_message,
         options,
         selected_index,
-        placeholder,
-        form_id,
-        background_color: decode_color(reader)?,
-        text_color: decode_color(reader)?,
-        placeholder_color: decode_color(reader)?,
-        border_colors: [
-            decode_color(reader)?,
-            decode_color(reader)?,
-            decode_color(reader)?,
-            decode_color(reader)?,
-        ],
+        placeholder: reader.string(MAX_CONTROL_TEXT_BYTES)?,
+        form_id: reader.optional(decode_node_id)?,
+    })
+}
+
+fn decode_options(reader: &mut WireReader<'_>) -> Result<(Vec<SelectOption>, i64), ProtocolError> {
+    let count = reader.count(MAX_CONTROL_OPTIONS, "control options")?;
+    let options = reader.list(count, |reader| {
+        Ok(SelectOption {
+            value: reader.string(MAX_CONTROL_TEXT_BYTES)?,
+            label: reader.string(MAX_CONTROL_TEXT_BYTES)?,
+        })
+    })?;
+    // -1 travels as no selection; non-negative values must name an option.
+    let selected_index = reader.i32()? as i64;
+    if selected_index < -1 || (!options.is_empty() && selected_index >= options.len() as i64) {
+        return Err(ProtocolError::InvalidPayload("selected option"));
+    }
+    Ok((options, selected_index))
+}
+
+/// How a control is painted: the second part of its wire form.
+struct ControlAppearance {
+    background_color: Color,
+    text_color: Color,
+    placeholder_color: Color,
+    border_colors: [Color; 4],
+    border_width: [f32; 4],
+    border_radius: f32,
+    padding: [f32; 4],
+    font: FontSpec,
+    icon_url: Option<String>,
+    icon_width: f32,
+    icon_height: f32,
+}
+
+fn decode_appearance(reader: &mut WireReader<'_>) -> Result<ControlAppearance, ProtocolError> {
+    let [background_color, text_color, placeholder_color] = reader.array(decode_color)?;
+    Ok(ControlAppearance {
+        background_color,
+        text_color,
+        placeholder_color,
+        border_colors: reader.array(decode_color)?,
         border_width: decode_edges(reader)?,
-        border_radius: finite(
-            reader.f32()?,
-            0.0,
-            MAX_PRESENTATION_COORDINATE,
-            "control radius",
-        )?,
+        border_radius: extent(reader, "control radius")?,
         padding: decode_edges(reader)?,
         font: decode_font(reader)?,
         icon_url: decode_optional_string(reader, MAX_URL_BYTES)?,
-        icon_width: finite(
-            reader.f32()?,
-            0.0,
-            MAX_PRESENTATION_COORDINATE,
-            "control icon width",
-        )?,
-        icon_height: finite(
-            reader.f32()?,
-            0.0,
-            MAX_PRESENTATION_COORDINATE,
-            "control icon height",
-        )?,
-        authored_content: reader.bool()?,
-        checkable: if kind.is_checkable() {
-            Some(crate::engine::CheckableState {
-                checked: reader.bool()?,
-                indeterminate: reader.bool()?,
-                disabled: reader.bool()?,
-                appearance: reader.bool()?,
-                accent: reader.bool()?.then(|| decode_color(reader)).transpose()?,
-            })
-        } else {
-            None
-        },
-    };
-    if spec.kind == ControlKind::Radio && spec.checkable.is_some_and(|state| state.indeterminate) {
-        return Err(ProtocolError::InvalidPayload("radio indeterminate state"));
+        icon_width: extent(reader, "control icon width")?,
+        icon_height: extent(reader, "control icon height")?,
+    })
+}
+
+fn decode_checkable(
+    reader: &mut WireReader<'_>,
+    kind: ControlKind,
+) -> Result<Option<CheckableState>, ProtocolError> {
+    if !kind.is_checkable() {
+        return Ok(None);
     }
-    Ok(spec)
+    let state = CheckableState {
+        checked: reader.bool()?,
+        indeterminate: reader.bool()?,
+        disabled: reader.bool()?,
+        appearance: reader.bool()?,
+        accent: reader.optional(decode_color)?,
+    };
+    validate_checkable(kind, &state)?;
+    Ok(Some(state))
 }
 
 pub(super) fn encode_form(writer: &mut WireWriter, form: &FormSpec) -> Result<(), ProtocolError> {
@@ -161,14 +218,13 @@ pub(super) fn decode_form(reader: &mut WireReader<'_>) -> Result<FormSpec, Proto
     let node_id = decode_node_id(reader)?;
     let action = reader.string(MAX_URL_BYTES)?;
     let method = reader.string(32)?;
-    let count = bounded_count(reader.u32()?, MAX_FORM_FIELDS, "form fields")?;
-    let mut hidden_fields = Vec::with_capacity(count);
-    for _ in 0..count {
-        hidden_fields.push((
+    let count = reader.count(MAX_FORM_FIELDS, "form fields")?;
+    let hidden_fields = reader.list(count, |reader| {
+        Ok((
             reader.string(MAX_CONTROL_TEXT_BYTES)?,
             reader.string(MAX_CONTROL_TEXT_BYTES)?,
-        ));
-    }
+        ))
+    })?;
     Ok(FormSpec {
         node_id,
         action,

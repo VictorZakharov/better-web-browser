@@ -1,6 +1,8 @@
 //! Renderer-owned normalization for page-derived presentation geometry.
 
 use super::PresentedLayout;
+use super::layout::groups::{GroupKind, group_edge};
+use crate::engine::layout::StickyLayer;
 use crate::engine::{ControlSpec, DisplayItem, FontSpec, LayoutOutput, PositionedGlyph, RectF};
 use crate::limits::{MAX_PRESENTATION_COORDINATE, MAX_URL_BYTES};
 use std::sync::Arc;
@@ -10,240 +12,204 @@ mod affine_tests;
 mod tests;
 
 pub(super) fn sanitize(layout: &LayoutOutput) -> PresentedLayout {
-    let mut offsets = Vec::with_capacity(layout.items.len() + 1);
-    let mut items = Vec::with_capacity(layout.items.len());
-    let mut dropped_paint = false;
-    let mut invalid_transform_depth = 0usize;
+    let mut paint = PaintFilter::with_capacity(layout.items.len());
     for item in &layout.items {
-        offsets.push(items.len());
-        if invalid_transform_depth > 0 {
-            match item {
-                DisplayItem::BeginTransform { .. } => invalid_transform_depth += 1,
-                DisplayItem::EndTransform { .. } => invalid_transform_depth -= 1,
-                _ => {}
-            }
-            dropped_paint = true;
-            continue;
+        paint.push(item);
+    }
+    paint.offsets.push(paint.items.len());
+    let before_groups = paint.items.len();
+    retain_balanced_display_groups(&mut paint.items);
+    paint.dropped |= paint.items.len() != before_groups;
+    PresentedLayout {
+        sticky_layers: retained_sticky_layers(&layout.sticky_layers, &paint),
+        content_height: content_height(layout.content_height, &paint.items),
+        items: paint.items,
+        background: layout.background,
+        forms: layout.forms.values().cloned().collect(),
+    }
+}
+
+/// The items that may be presented, and where each layout item ended up among them.
+struct PaintFilter {
+    offsets: Vec<usize>,
+    items: Vec<DisplayItem>,
+    /// Paint that should have been presented was left out.
+    dropped: bool,
+    invalid_transform_depth: usize,
+}
+
+impl PaintFilter {
+    fn with_capacity(items: usize) -> Self {
+        Self {
+            offsets: Vec::with_capacity(items + 1),
+            items: Vec::with_capacity(items),
+            dropped: false,
+            invalid_transform_depth: 0,
         }
-        if let DisplayItem::BeginTransform { bounds, matrix, .. } = item
-            && (!super::layout::affine::valid(*matrix) || sanitize_rect(*bounds).is_none())
-        {
-            invalid_transform_depth = 1;
-            dropped_paint = true;
-            continue;
+    }
+
+    fn push(&mut self, item: &DisplayItem) {
+        self.offsets.push(self.items.len());
+        if self.inside_invalid_transform(item) {
+            self.dropped = true;
+            return;
         }
         let local = matches!(
             item,
             DisplayItem::NodeBoundary { .. } | DisplayItem::PaintBoundary { .. }
         );
         if let Some(item) = sanitize_item(item.clone()) {
-            items.push(item);
+            self.items.push(item);
         } else if !local {
-            dropped_paint = true;
+            self.dropped = true;
         }
     }
-    offsets.push(items.len());
-    let before_groups = items.len();
-    retain_balanced_display_groups(&mut items);
-    let mut sticky_layers = layout.sticky_layers.clone();
-    if dropped_paint
-        || items.len() != before_groups
-        || super::layout::sticky::validate(&sticky_layers, offsets.len() - 1).is_err()
-    {
-        // Malformed paint was contained; no retained range may refer to its old indices.
-        sticky_layers.clear();
-    } else {
-        for layer in &mut sticky_layers {
-            layer.items = offsets[layer.items.start]..offsets[layer.items.end];
-        }
-    }
-    let content_height = if layout.content_height.is_finite() {
-        nonnegative(layout.content_height)
-    } else {
-        items
-            .iter()
-            .filter_map(item_rect)
-            .map(RectF::bottom)
-            .filter(|bottom| bottom.is_finite())
-            .fold(0.0_f32, f32::max)
-            .clamp(0.0, MAX_PRESENTATION_COORDINATE)
-    };
 
-    PresentedLayout {
-        items,
-        sticky_layers,
-        content_height,
-        background: layout.background,
-        forms: layout.forms.values().cloned().collect(),
+    /// A transform that cannot be presented takes everything up to its end with it.
+    fn inside_invalid_transform(&mut self, item: &DisplayItem) -> bool {
+        if self.invalid_transform_depth > 0 {
+            match item {
+                DisplayItem::BeginTransform { .. } => self.invalid_transform_depth += 1,
+                DisplayItem::EndTransform { .. } => self.invalid_transform_depth -= 1,
+                _ => {}
+            }
+            return true;
+        }
+        if let DisplayItem::BeginTransform { bounds, matrix, .. } = item
+            && (!super::layout::affine::valid(*matrix) || sanitize_rect(*bounds).is_none())
+        {
+            self.invalid_transform_depth = 1;
+            return true;
+        }
+        false
     }
 }
 
-fn sanitize_item(item: DisplayItem) -> Option<DisplayItem> {
-    Some(match item {
+fn retained_sticky_layers(layers: &[StickyLayer], paint: &PaintFilter) -> Vec<StickyLayer> {
+    let offsets = &paint.offsets;
+    if paint.dropped || super::layout::sticky::validate(layers, offsets.len() - 1).is_err() {
+        // Malformed paint was contained; no retained range may refer to its old indices.
+        return Vec::new();
+    }
+    let mut layers = layers.to_vec();
+    for layer in &mut layers {
+        layer.items = offsets[layer.items.start]..offsets[layer.items.end];
+    }
+    layers
+}
+
+fn content_height(height: f32, items: &[DisplayItem]) -> f32 {
+    if height.is_finite() {
+        return nonnegative(height);
+    }
+    items
+        .iter()
+        .filter_map(item_rect)
+        .map(RectF::bottom)
+        .filter(|bottom| bottom.is_finite())
+        .fold(0.0_f32, f32::max)
+        .clamp(0.0, MAX_PRESENTATION_COORDINATE)
+}
+
+fn sanitize_item(mut item: DisplayItem) -> Option<DisplayItem> {
+    let rect = presented_rect_mut(&mut item)?;
+    *rect = sanitize_rect(*rect)?;
+    match &mut item {
+        DisplayItem::BeginOpacity { opacity, track, .. } => {
+            *opacity = finite_or(*opacity, 1.0).clamp(0.0, 1.0);
+            track.take_if(|track| !super::layout::motion::valid_opacity(track));
+        }
+        DisplayItem::BeginTransform { motion, .. } => {
+            motion.take_if(|motion| !super::layout::motion::valid(motion));
+        }
+        DisplayItem::SolidRect { radius, .. } => *radius = nonnegative(*radius),
+        DisplayItem::BorderRect { widths, radius, .. } => {
+            *widths = sanitize_edges(*widths);
+            *radius = nonnegative(*radius);
+        }
+        DisplayItem::Text { font, glyphs, .. } => {
+            sanitize_font(font);
+            sanitize_glyphs(glyphs);
+        }
+        DisplayItem::Control(spec) => sanitize_control(spec),
+        _ => sanitize_resource(&mut item)?,
+    }
+    Some(item)
+}
+
+/// The rectangle that places an item, or `None` for an item that never leaves the renderer.
+fn presented_rect_mut(item: &mut DisplayItem) -> Option<&mut RectF> {
+    match item {
         DisplayItem::NodeBoundary { .. }
         | DisplayItem::PaintBoundary { .. }
         | DisplayItem::CssGradient { .. }
         | DisplayItem::CssBoxShadow { .. }
         | DisplayItem::BeginCssMask { .. }
-        | DisplayItem::EmbeddedFrame { .. } => return None,
-        DisplayItem::BeginClip { bounds } => DisplayItem::BeginClip {
-            bounds: sanitize_rect(bounds)?,
-        },
-        DisplayItem::EndClip { bounds } => DisplayItem::EndClip {
-            bounds: sanitize_rect(bounds)?,
-        },
-        DisplayItem::BeginOpacity {
-            bounds,
-            opacity,
-            track,
-        } => DisplayItem::BeginOpacity {
-            bounds: sanitize_rect(bounds)?,
-            opacity: finite_or(opacity, 1.0).clamp(0.0, 1.0),
-            track: track.filter(|track| super::layout::motion::valid_opacity(track)),
-        },
-        DisplayItem::EndOpacity { bounds } => DisplayItem::EndOpacity {
-            bounds: sanitize_rect(bounds)?,
-        },
-        DisplayItem::BeginTransform {
-            bounds,
-            matrix,
-            motion,
-        } => DisplayItem::BeginTransform {
-            bounds: sanitize_rect(bounds)?,
-            matrix,
-            motion: motion.filter(|motion| super::layout::motion::valid(motion)),
-        },
-        DisplayItem::EndTransform { bounds } => DisplayItem::EndTransform {
-            bounds: sanitize_rect(bounds)?,
-        },
-        DisplayItem::BeginMask { bounds, url } => DisplayItem::BeginMask {
-            bounds: sanitize_rect(bounds)?,
-            url: if url.len() <= MAX_URL_BYTES {
-                url
-            } else {
-                return None;
-            },
-        },
-        DisplayItem::EndMask { bounds } => DisplayItem::EndMask {
-            bounds: sanitize_rect(bounds)?,
-        },
-        DisplayItem::SolidRect {
-            rect,
-            color,
-            radius,
-        } => DisplayItem::SolidRect {
-            rect: sanitize_rect(rect)?,
-            color,
-            radius: nonnegative(radius),
-        },
-        DisplayItem::BorderRect {
-            rect,
-            widths,
-            colors,
-            radius,
-        } => DisplayItem::BorderRect {
-            rect: sanitize_rect(rect)?,
-            widths: sanitize_edges(widths),
-            colors,
-            radius: nonnegative(radius),
-        },
-        DisplayItem::Text {
-            rect,
-            text,
-            font,
-            color,
-            link,
-            node_id,
-            color_owner,
-            raster_run_id,
-            glyphs,
-        } => DisplayItem::Text {
-            rect: sanitize_rect(rect)?,
-            text,
-            font: sanitize_font(font),
-            color,
-            link,
-            node_id,
-            color_owner,
-            raster_run_id,
-            glyphs: sanitize_glyphs(glyphs),
-        },
-        DisplayItem::Image {
-            rect,
-            clip,
-            url,
-            alt,
-            tint,
-            pixelated,
-        } => DisplayItem::Image {
-            rect: sanitize_rect(rect)?,
-            clip: match clip {
-                Some(clip) => Some(sanitize_rect(clip)?),
-                None => None,
-            },
-            // The browser process cannot accept a resource key beyond the wire
-            // URL budget. Omit that paint item instead of failing the document.
-            url: if url.len() <= MAX_URL_BYTES {
-                url
-            } else {
-                return None;
-            },
-            alt,
-            tint,
-            pixelated,
-        },
-        DisplayItem::BackgroundImage {
-            clip_rect,
-            tile_rect,
-            url,
-            repeat_x,
-            repeat_y,
-            pixelated,
-        } => DisplayItem::BackgroundImage {
-            clip_rect: sanitize_rect(clip_rect)?,
-            tile_rect: sanitize_rect(tile_rect)?,
-            url: if url.len() <= MAX_URL_BYTES {
-                url
-            } else {
-                return None;
-            },
-            repeat_x,
-            repeat_y,
-            pixelated,
-        },
-        DisplayItem::Control(spec) => DisplayItem::Control(Box::new(sanitize_control(*spec)?)),
-    })
+        | DisplayItem::EmbeddedFrame { .. } => None,
+        DisplayItem::BeginClip { bounds }
+        | DisplayItem::EndClip { bounds }
+        | DisplayItem::BeginOpacity { bounds, .. }
+        | DisplayItem::EndOpacity { bounds }
+        | DisplayItem::BeginTransform { bounds, .. }
+        | DisplayItem::EndTransform { bounds }
+        | DisplayItem::BeginMask { bounds, .. }
+        | DisplayItem::EndMask { bounds } => Some(bounds),
+        DisplayItem::SolidRect { rect, .. }
+        | DisplayItem::BorderRect { rect, .. }
+        | DisplayItem::Text { rect, .. }
+        | DisplayItem::Image { rect, .. } => Some(rect),
+        DisplayItem::BackgroundImage { clip_rect, .. } => Some(clip_rect),
+        DisplayItem::Control(spec) => Some(&mut spec.rect),
+    }
 }
 
-fn sanitize_control(mut spec: ControlSpec) -> Option<ControlSpec> {
-    spec.rect = sanitize_rect(spec.rect)?;
+/// Checks the parts of items that name a resource; `None` drops the item.
+fn sanitize_resource(item: &mut DisplayItem) -> Option<()> {
+    let url = match item {
+        DisplayItem::BeginMask { url, .. } => url,
+        DisplayItem::Image { clip, url, .. } => {
+            if let Some(clip) = clip {
+                *clip = sanitize_rect(*clip)?;
+            }
+            url
+        }
+        DisplayItem::BackgroundImage { tile_rect, url, .. } => {
+            *tile_rect = sanitize_rect(*tile_rect)?;
+            url
+        }
+        _ => return Some(()),
+    };
+    // The browser process cannot accept a resource key beyond the wire
+    // URL budget. Omit that paint item instead of failing the document.
+    (url.len() <= MAX_URL_BYTES).then_some(())
+}
+
+fn sanitize_control(spec: &mut ControlSpec) {
     spec.border_width = sanitize_edges(spec.border_width);
     spec.border_radius = nonnegative(spec.border_radius);
     spec.padding = sanitize_edges(spec.padding);
-    spec.font = sanitize_font(spec.font);
+    sanitize_font(&mut spec.font);
     spec.icon_width = nonnegative(spec.icon_width);
     spec.icon_height = nonnegative(spec.icon_height);
-    Some(spec)
 }
 
-fn sanitize_font(mut font: FontSpec) -> FontSpec {
+fn sanitize_font(font: &mut FontSpec) {
     font.size = finite_or(font.size, 16.0).clamp(0.0, 768.0);
     font.weight = font.weight.clamp(1, 1000);
     font.letter_spacing = finite_or(font.letter_spacing, 0.0).clamp(-768.0, 768.0);
     font.word_spacing = finite_or(font.word_spacing, 0.0).clamp(-768.0, 768.0);
-    font
 }
 
 /// Keeps a run's glyphs shared when sanitizing changes none of them, as for the runs layout
 /// produces, so presenting a layout copies no glyph lists.
-fn sanitize_glyphs(glyphs: Arc<[PositionedGlyph]>) -> Arc<[PositionedGlyph]> {
+fn sanitize_glyphs(glyphs: &mut Arc<[PositionedGlyph]>) {
     if glyphs
         .iter()
         .all(|glyph| sanitize_glyph(*glyph).as_ref() == Some(glyph))
     {
-        return glyphs;
+        return;
     }
-    glyphs.iter().copied().filter_map(sanitize_glyph).collect()
+    *glyphs = glyphs.iter().copied().filter_map(sanitize_glyph).collect();
 }
 
 fn sanitize_glyph(mut glyph: PositionedGlyph) -> Option<PositionedGlyph> {
@@ -301,21 +267,10 @@ fn item_rect(item: &DisplayItem) -> Option<RectF> {
 }
 
 fn retain_balanced_display_groups(items: &mut Vec<DisplayItem>) {
-    let mut starts = Vec::<(u8, usize)>::new();
+    let mut starts = Vec::<(GroupKind, usize)>::new();
     let mut index = 0;
     while index < items.len() {
-        let action = match items[index] {
-            DisplayItem::BeginClip { .. } => Some((true, 1)),
-            DisplayItem::EndClip { .. } => Some((false, 1)),
-            DisplayItem::BeginOpacity { .. } => Some((true, 2)),
-            DisplayItem::EndOpacity { .. } => Some((false, 2)),
-            DisplayItem::BeginMask { .. } => Some((true, 3)),
-            DisplayItem::EndMask { .. } => Some((false, 3)),
-            DisplayItem::BeginTransform { .. } => Some((true, 4)),
-            DisplayItem::EndTransform { .. } => Some((false, 4)),
-            _ => None,
-        };
-        if let Some((begin, kind)) = action {
+        if let Some((begin, kind)) = group_edge(&items[index]) {
             if begin {
                 starts.push((kind, index));
             } else if starts.last().is_some_and(|(start, _)| *start == kind) {
