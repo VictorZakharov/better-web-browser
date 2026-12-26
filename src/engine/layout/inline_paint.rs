@@ -167,10 +167,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                         }
                     }
                 }
+                let node = self.styles.node(*node_id);
+                if let Some(node) = &node {
+                    self.layout_foreign_objects(node, rect);
+                }
                 let used = transform
                     .clone()
                     .moved(f64::from(rect.x), f64::from(rect.y));
-                let node = self.styles.node(*node_id);
                 if let Some((x, y)) = used.fixed_translation() {
                     if let Some(node) = &node {
                         let end = self.output.items.len();

@@ -21,10 +21,17 @@ pub(super) fn apply(node: &NodeRef, style: &mut ComputedStyle, context: Declarat
         "opacity",
         "transform",
         "transform-origin",
+        "width",
+        "height",
     ] {
         // Inline SVG roots have CSS layout boxes. Descendant SVG transforms
         // remain owned by the existing SVG rasterizer, not the HTML painter.
         if matches!(name, "transform" | "transform-origin") && node.tag_name() != Some("svg") {
+            continue;
+        }
+        // SVG roots resolve their size attributes with their replaced box; the other shapes
+        // are sized by the rasterizer. https://svgwg.org/svg2-draft/geometry.html
+        if matches!(name, "width" | "height") && node.tag_name() != Some("foreignObject") {
             continue;
         }
         let Some(value) = node.attr(name) else {
@@ -77,10 +84,13 @@ fn value_for_property(name: &str, value: &str) -> Option<String> {
             _ => {}
         }
     }
-    if matches!(name, "font-size" | "letter-spacing" | "word-spacing")
-        && let Ok(number) = value.trim().parse::<f32>()
+    if matches!(
+        name,
+        "font-size" | "letter-spacing" | "word-spacing" | "width" | "height"
+    ) && let Ok(number) = value.trim().parse::<f32>()
     {
-        if !number.is_finite() || (name == "font-size" && number < 0.0) {
+        let sized = matches!(name, "font-size" | "width" | "height");
+        if !number.is_finite() || (sized && number < 0.0) {
             return None;
         }
         return Some(format!("{number}px"));

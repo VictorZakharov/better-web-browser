@@ -107,6 +107,13 @@ impl ComputedStyle {
         self.refresh_overflow_clip();
     }
 
+    /// `overflow: hidden`, for user-agent defaults.
+    pub(crate) fn hide_overflow(&mut self) {
+        self.overflow.x = Overflow::Hidden;
+        self.overflow.y = Overflow::Hidden;
+        self.refresh_overflow_clip();
+    }
+
     fn refresh_overflow_clip(&mut self) {
         let (x, y) = self.overflow_axes();
         self.overflow_hidden = x != Overflow::Visible || y != Overflow::Visible;

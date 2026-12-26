@@ -218,6 +218,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         reads: Default::default(),
         replayed_roots: Default::default(),
         absolute_scope: Default::default(),
+        foreign_transform: None,
         subgrid_rows: HashMap::new(),
         viewport: LayoutViewport::new(viewport_width, viewport_height),
         output: LayoutOutput {
@@ -349,6 +350,8 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) replayed_roots: crate::engine::dom::node::NodeMap<NodeId, u64>,
     /// The containing block of absolutely positioned descendants.
     pub(super) absolute_scope: block::AbsoluteScope,
+    /// A foreign object being laid out, and the transform of its SVG user space.
+    pub(super) foreign_transform: Option<(NodeId, crate::engine::affine::Affine2D)>,
     /// Rows a parent grid resolved for the row subgrids it is laying out.
     pub(super) subgrid_rows: HashMap<NodeId, super::grid::SubgridRows>,
 }
@@ -411,6 +414,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let children = engine.box_children(&child);
             let boxless_inline = child.element().is_some()
                 && style.display == Display::Inline
+                && child.tag_name() != Some("svg")
                 && style.margin.left == Length::Px(0.0)
                 && style.margin.right == Length::Px(0.0)
                 && style.padding == Edges::ZERO

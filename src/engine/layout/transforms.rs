@@ -16,6 +16,15 @@ pub(crate) struct UsedTransform {
 }
 
 impl UsedTransform {
+    /// A transform that no CSS property gives and nothing animates.
+    pub(super) fn fixed(matrix: Affine2D) -> Self {
+        Self {
+            matrix,
+            motion: None,
+            keeps_group: false,
+        }
+    }
+
     /// The offset when moving the painted items replaces a paint group.
     pub(super) fn fixed_translation(&self) -> Option<(f32, f32)> {
         (!self.is_group())

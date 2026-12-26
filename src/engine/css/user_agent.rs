@@ -61,6 +61,16 @@ pub(super) fn apply_user_agent_defaults(
         return;
     };
     style.display = user_agent_display(tag);
+    if tag == "foreignObject" && node.namespace_uri() == Some("http://www.w3.org/2000/svg") {
+        // A block that contains all its contents, sized by its geometry attributes.
+        // https://svgwg.org/svg2-draft/styling.html#UAStyleSheet
+        style.display = Display::FlowRoot;
+        style.position = Position::Relative;
+        style.isolated = true;
+        style.width = Length::Px(0.0);
+        style.height = Length::Px(0.0);
+        style.hide_overflow();
+    }
     if node.namespace_uri() == Some("http://www.w3.org/1999/xhtml")
         && node.attr("popover").is_some()
     {

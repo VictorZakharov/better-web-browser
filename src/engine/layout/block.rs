@@ -397,6 +397,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 },
             );
         }
+        self.layout_foreign_objects(
+            node,
+            RectF {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: content_height,
+            },
+        );
         self.project_control(
             node,
             block_control,

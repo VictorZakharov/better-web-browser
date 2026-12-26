@@ -26,6 +26,18 @@ pub(super) fn source_with_index(
     Ok((output, references.into_dependencies()))
 }
 
+/// Whether `child` is the fallback of a `switch` that shows a foreign object instead.
+fn is_unused_alternative(node: &NodeRef, child: &NodeRef) -> bool {
+    node.tag_name() == Some("switch")
+        && child.element().is_some()
+        && node
+            .children
+            .borrow()
+            .iter()
+            .find(|child| child.element().is_some())
+            .is_some_and(|first| first.tag_name() == Some("foreignObject"))
+}
+
 struct Writer<'a> {
     output: String,
     nodes: usize,
@@ -70,7 +82,9 @@ impl Writer<'_> {
         match &node.data {
             NodeData::Element(element) => {
                 let tag = element.name.local.as_ref();
+                // Page layout places foreign objects over the drawing (`layout::foreign_object`).
                 if tag.eq_ignore_ascii_case("script")
+                    || tag == "foreignObject"
                     || self.references.blocked_uses.contains(&node.id())
                 {
                     return Ok(());
@@ -207,6 +221,9 @@ impl Writer<'_> {
                     self.push("</defs>")?;
                 }
                 for child in node.children.borrow().iter() {
+                    if is_unused_alternative(node, child) {
+                        continue;
+                    }
                     self.node(child, false, styles, depth + 1)?;
                 }
                 self.push("</")?;
