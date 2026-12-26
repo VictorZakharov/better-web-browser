@@ -217,6 +217,57 @@ impl Owner {
         }
     }
 
+    fn release(&mut self, ids: Vec<Id>) -> Handled {
+        for id in ids {
+            if let Some(Object::Device(device)) = self.objects.remove(id) {
+                device.released();
+            }
+            if let Some(canvas) = self.canvases.remove(&id) {
+                self.frames.remove(id);
+                drop(canvas);
+            }
+        }
+        crate::ledger::sweep();
+        Ok(())
+    }
+
+    fn encode_commands(
+        &mut self,
+        (device, id): (Id, Id),
+        label: &str,
+        finish_label: &str,
+        strings: &[String],
+        bytes: &[u8],
+    ) -> Handled {
+        let device = self.objects.device(device)?;
+        let commands =
+            crate::commands::encode(&self.objects, &device, label, finish_label, strings, bytes)?;
+        self.objects.insert(id, Object::CommandBuffer(commands));
+        Ok(())
+    }
+
+    fn encode_bundle(
+        &mut self,
+        (device, id): (Id, Id),
+        layout: &crate::protocol::passes::BundleLayout,
+        finish_label: &str,
+        strings: &[String],
+        bytes: &[u8],
+    ) -> Handled {
+        let device = self.objects.device(device)?;
+        let (bundle, info) = crate::commands::encode_bundle(
+            &self.objects,
+            &device,
+            layout,
+            finish_label,
+            strings,
+            bytes,
+        )?;
+        self.objects.insert(id, Object::Bundle(bundle, info));
+        Ok(())
+    }
+
+    // Flat match: one arm per message.
     fn message(&mut self, message: Message, bytes: Vec<u8>) -> Handled {
         match message {
             Message::RequestAdapter {
@@ -266,19 +317,7 @@ impl Owner {
                 Ok(())
             }
             Message::Destroy { id } => self.destroy(id),
-            Message::Release { ids } => {
-                for id in ids {
-                    if let Some(Object::Device(device)) = self.objects.remove(id) {
-                        device.released();
-                    }
-                    if let Some(canvas) = self.canvases.remove(&id) {
-                        self.frames.remove(id);
-                        drop(canvas);
-                    }
-                }
-                crate::ledger::sweep();
-                Ok(())
-            }
+            Message::Release { ids } => self.release(ids),
 
             Message::CreateTexture(desc) => self.create_texture(&desc),
             Message::CreateView(desc) => self.create_view(&desc),
@@ -316,38 +355,14 @@ impl Owner {
                 label,
                 finish_label,
                 strings,
-            } => {
-                let device = self.objects.device(device)?;
-                let commands = crate::commands::encode(
-                    &self.objects,
-                    &device,
-                    &label,
-                    &finish_label,
-                    &strings,
-                    &bytes,
-                )?;
-                self.objects.insert(id, Object::CommandBuffer(commands));
-                Ok(())
-            }
+            } => self.encode_commands((device, id), &label, &finish_label, &strings, &bytes),
             Message::EncodeBundle {
                 device,
                 id,
                 layout,
                 finish_label,
                 strings,
-            } => {
-                let device = self.objects.device(device)?;
-                let (bundle, info) = crate::commands::encode_bundle(
-                    &self.objects,
-                    &device,
-                    &layout,
-                    &finish_label,
-                    &strings,
-                    &bytes,
-                )?;
-                self.objects.insert(id, Object::Bundle(bundle, info));
-                Ok(())
-            }
+            } => self.encode_bundle((device, id), &layout, &finish_label, &strings, &bytes),
 
             Message::Submit { device, buffers } => self.submit(device, &buffers),
             Message::WorkDone { device, request } => self.work_done(device, request),

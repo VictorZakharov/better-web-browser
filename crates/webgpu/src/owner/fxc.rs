@@ -363,6 +363,17 @@ impl Stores<'_> {
             .append(expression, Span::UNDEFINED)
     }
 
+    fn argument_place(&self, index: u32) -> Option<Place> {
+        let ty = self.function.arguments[index as usize].ty;
+        match self.types[ty].inner {
+            TypeInner::Pointer {
+                base,
+                space: AddressSpace::Function | AddressSpace::Private,
+            } => Some(Place::Type(base)),
+            _ => None,
+        }
+    }
+
     fn place(&self, pointer: Handle<Expression>) -> Option<Place> {
         let (base, member) = match self.function.expressions[pointer] {
             Expression::LocalVariable(variable) => {
@@ -373,16 +384,7 @@ impl Stores<'_> {
                 return (variable.space == AddressSpace::Private)
                     .then_some(Place::Type(variable.ty));
             }
-            Expression::FunctionArgument(index) => {
-                let ty = self.function.arguments[index as usize].ty;
-                return match self.types[ty].inner {
-                    TypeInner::Pointer {
-                        base,
-                        space: AddressSpace::Function | AddressSpace::Private,
-                    } => Some(Place::Type(base)),
-                    _ => None,
-                };
-            }
+            Expression::FunctionArgument(index) => return self.argument_place(index),
             Expression::Access { base, .. } => (base, None),
             Expression::AccessIndex { base, index } => (base, Some(index)),
             _ => return None,
@@ -390,6 +392,11 @@ impl Stores<'_> {
         let Place::Type(ty) = self.place(base)? else {
             return None;
         };
+        self.member_place(ty, member)
+    }
+
+    /// What indexing a value of type `ty` selects; only structures need the index.
+    fn member_place(&self, ty: Handle<Type>, member: Option<u32>) -> Option<Place> {
         match &self.types[ty].inner {
             TypeInner::Array { base, .. } => Some(Place::Type(*base)),
             TypeInner::Matrix { rows, .. } => Some(Place::Column(*rows)),

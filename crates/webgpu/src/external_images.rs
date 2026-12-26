@@ -138,6 +138,20 @@ fn to_display_p3(color: [f32; 3]) -> [f32; 3] {
     .map(encode)
 }
 
+fn convert_row(desc: &ExternalImage, source: &[u8], format: Format, out: &mut Vec<u8>) {
+    for pixel in source.chunks_exact(4) {
+        let [r, g, b, a] = [0, 1, 2, 3].map(|channel: usize| f32::from(pixel[channel]) / 255.0);
+        let mut color = [r, g, b];
+        if desc.display_p3 {
+            color = to_display_p3(color);
+        }
+        if desc.premultiplied_alpha {
+            color = color.map(|channel| channel * a);
+        }
+        format.write([color[0], color[1], color[2], a], out);
+    }
+}
+
 /// Returns tightly packed destination rows and their stride.
 pub(crate) fn convert(
     desc: &ExternalImage,
@@ -171,24 +185,14 @@ pub(crate) fn convert(
             };
         let start = row * source_row + x as usize * 4;
         let source = &pixels[start..start + width as usize * 4];
-        if verbatim {
-            let written = out.len();
-            out.extend_from_slice(source);
-            if desc.premultiplied_alpha {
-                premultiply(&mut out[written..]);
-            }
+        if !verbatim {
+            convert_row(desc, source, format, &mut out);
             continue;
         }
-        for pixel in source.chunks_exact(4) {
-            let [r, g, b, a] = [0, 1, 2, 3].map(|channel: usize| f32::from(pixel[channel]) / 255.0);
-            let mut color = [r, g, b];
-            if desc.display_p3 {
-                color = to_display_p3(color);
-            }
-            if desc.premultiplied_alpha {
-                color = color.map(|channel| channel * a);
-            }
-            format.write([color[0], color[1], color[2], a], &mut out);
+        let written = out.len();
+        out.extend_from_slice(source);
+        if desc.premultiplied_alpha {
+            premultiply(&mut out[written..]);
         }
     }
     let stride = u32::try_from(row_bytes).map_err(|error| error.to_string())?;

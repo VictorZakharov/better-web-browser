@@ -99,41 +99,13 @@ impl Owner {
         limits: &Map<String, Value>,
     ) -> Handled {
         let adapter = self.objects.adapter(adapter)?;
-        let available = adapter.features();
-        let mut required = implicit() & available;
-        for name in features {
-            let feature = name
-                .parse::<wgt::Features>()
-                .ok()
-                .filter(|feature| (available & exposed()).contains(*feature));
-            match feature {
-                Some(feature) => required |= feature,
-                None if name == "core-features-and-limits" => {}
-                None => {
-                    self.events.reject(
-                        request,
-                        "TypeError",
-                        &format!("This adapter does not support the feature \"{name}\""),
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        let limits = match limits::required(&limits::bucket(&adapter.limits()), limits) {
-            Ok(limits) => limits,
-            Err(error) => {
-                self.events.reject(request, "OperationError", &error);
+        let (required, limits) = match admitted_request(&adapter, features, limits) {
+            Ok(admitted) => admitted,
+            Err((name, message)) => {
+                self.events.reject(request, name, &message);
                 return Ok(());
             }
         };
-        if !crate::ledger::admits(super::device::DEVICE_BYTES) {
-            self.events.reject(
-                request,
-                "OperationError",
-                "Not enough memory for a GPU device",
-            );
-            return Ok(());
-        }
         let created = adapter.request_device(&wgt::DeviceDescriptor {
             label: label(name),
             required_features: required,
@@ -163,6 +135,37 @@ impl Owner {
         self.events.resolve(request, value);
         Ok(())
     }
+}
+
+/// The features and limits to open a device with, or the exception that refuses them.
+fn admitted_request(
+    adapter: &Adapter,
+    features: &[String],
+    limits: &Map<String, Value>,
+) -> Result<(wgt::Features, wgt::Limits), (&'static str, String)> {
+    let available = adapter.features();
+    let mut required = implicit() & available;
+    for name in features {
+        let feature = name
+            .parse::<wgt::Features>()
+            .ok()
+            .filter(|feature| (available & exposed()).contains(*feature));
+        match feature {
+            Some(feature) => required |= feature,
+            None if name == "core-features-and-limits" => {}
+            None => {
+                let message = format!("This adapter does not support the feature \"{name}\"");
+                return Err(("TypeError", message));
+            }
+        }
+    }
+    let limits = limits::required(&limits::bucket(&adapter.limits()), limits)
+        .map_err(|error| ("OperationError", error))?;
+    if !crate::ledger::admits(super::device::DEVICE_BYTES) {
+        let message = "Not enough memory for a GPU device".into();
+        return Err(("OperationError", message));
+    }
+    Ok((required, limits))
 }
 
 #[cfg(test)]

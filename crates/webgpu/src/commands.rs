@@ -14,6 +14,7 @@ use wgpu_core::command::{
     CommandBuffer, CommandEncoder, ComputePassDescriptor, PassTimestampWrites, RenderBundle,
     RenderBundleDescriptor, RenderBundleEncoderDescriptor,
 };
+use wgpu_core::resource::Buffer;
 use wgpu_types as wgt;
 
 pub(crate) mod operations;
@@ -39,6 +40,10 @@ impl Replay<'_> {
             .ok_or_else(|| "command string index is out of range".into())
     }
 
+    fn buffer(&mut self) -> Result<Arc<Buffer>, String> {
+        self.objects.buffer(self.reader.u64()?)
+    }
+
     fn json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, String> {
         serde_json::from_str(self.string()?).map_err(|error| error.to_string())
     }
@@ -60,10 +65,30 @@ pub(crate) fn encode(
         strings,
         reader: Reader::new(bytes)?,
     };
+    let passes = replay_passes(&mut replay, &encoder)?;
+    let commands = encoder.finish(&wgt::CommandBufferDescriptor {
+        label: label(finish_name),
+    });
+    let exceeded = passes
+        .iter()
+        .any(|(pass, limit)| pass.info.draws > limit.unwrap_or(u64::MAX));
+    drop(passes);
+    if exceeded {
+        device.validation_error("A render pass exceeds its maxDrawCount".into());
+        return Ok(crate::owner::rules::invalid_commands(device));
+    }
+    Ok(commands)
+}
+
+/// Run every command. Returns the passes, each with the draw limit of a render pass.
+fn replay_passes(
+    replay: &mut Replay<'_>,
+    encoder: &Arc<CommandEncoder>,
+) -> Result<Vec<(Target, Option<u64>)>, String> {
+    let objects = replay.objects;
     // Pass 0 is the encoder itself; the bindings number passes from one.
-    let mut passes: Vec<Target> = Vec::new();
+    let mut passes: Vec<(Target, Option<u64>)> = Vec::new();
     let mut current = 0_usize;
-    let mut limits = Vec::new();
     while let Some(operation) = replay.reader.operation()? {
         match operation {
             op::USE_PASS => {
@@ -74,29 +99,18 @@ pub(crate) fn encode(
             }
             op::BEGIN_RENDER_PASS => {
                 let desc: passes::RenderPass = replay.json()?;
-                passes.push(render_pass::begin(objects, &encoder, &desc)?);
-                limits.push((passes.len() - 1, desc.max_draw_count));
+                let pass = render_pass::begin(objects, encoder, &desc)?;
+                passes.push((pass, Some(desc.max_draw_count)));
             }
             op::BEGIN_COMPUTE_PASS => {
                 let desc: passes::ComputePass = replay.json()?;
-                passes.push(begin_compute(objects, &encoder, &desc)?);
+                passes.push((begin_compute(objects, encoder, &desc)?, None));
             }
-            _ if current == 0 => encoder_command(&mut replay, &encoder, operation)?,
-            _ => target::command(&mut replay, &mut passes[current - 1], operation)?,
+            _ if current == 0 => encoder_command(replay, encoder, operation)?,
+            _ => target::command(replay, &mut passes[current - 1].0, operation)?,
         }
     }
-    let commands = encoder.finish(&wgt::CommandBufferDescriptor {
-        label: label(finish_name),
-    });
-    let exceeded = limits
-        .iter()
-        .any(|&(pass, limit)| passes[pass].info.draws > limit);
-    drop(passes);
-    if exceeded {
-        device.validation_error("A render pass exceeds its maxDrawCount".into());
-        return Ok(crate::owner::rules::invalid_commands(device));
-    }
-    Ok(commands)
+    Ok(passes)
 }
 
 pub(crate) fn encode_bundle(

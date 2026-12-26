@@ -26,33 +26,19 @@ pub(super) fn binding_type(entry: &LayoutEntry) -> Result<wgt::BindingType, Stri
     }
     if let Some(buffer) = &entry.buffer {
         return Ok(wgt::BindingType::Buffer {
-            ty: match buffer.kind {
-                BufferType::Uniform => wgt::BufferBindingType::Uniform,
-                BufferType::Storage => wgt::BufferBindingType::Storage { read_only: false },
-                BufferType::ReadOnlyStorage => wgt::BufferBindingType::Storage { read_only: true },
-            },
+            ty: buffer_binding_type(buffer.kind),
             has_dynamic_offset: buffer.has_dynamic_offset,
             min_binding_size: NonZeroU64::new(buffer.min_binding_size),
         });
     }
     if let Some(sampler) = &entry.sampler {
-        return Ok(wgt::BindingType::Sampler(match sampler.kind {
-            SamplerType::Filtering => wgt::SamplerBindingType::Filtering,
-            SamplerType::NonFiltering => wgt::SamplerBindingType::NonFiltering,
-            SamplerType::Comparison => wgt::SamplerBindingType::Comparison,
-        }));
+        return Ok(wgt::BindingType::Sampler(sampler_binding_type(
+            sampler.kind,
+        )));
     }
     if let Some(texture) = &entry.texture {
         return Ok(wgt::BindingType::Texture {
-            sample_type: match texture.sample_type {
-                SampleType::Float => wgt::TextureSampleType::Float { filterable: true },
-                SampleType::UnfilterableFloat => {
-                    wgt::TextureSampleType::Float { filterable: false }
-                }
-                SampleType::Depth => wgt::TextureSampleType::Depth,
-                SampleType::Sint => wgt::TextureSampleType::Sint,
-                SampleType::Uint => wgt::TextureSampleType::Uint,
-            },
+            sample_type: texture_sample_type(texture.sample_type),
             view_dimension: texture.view_dimension,
             multisampled: texture.multisampled,
         });
@@ -65,6 +51,32 @@ pub(super) fn binding_type(entry: &LayoutEntry) -> Result<wgt::BindingType, Stri
         });
     }
     Ok(wgt::BindingType::ExternalTexture)
+}
+
+fn buffer_binding_type(kind: BufferType) -> wgt::BufferBindingType {
+    match kind {
+        BufferType::Uniform => wgt::BufferBindingType::Uniform,
+        BufferType::Storage => wgt::BufferBindingType::Storage { read_only: false },
+        BufferType::ReadOnlyStorage => wgt::BufferBindingType::Storage { read_only: true },
+    }
+}
+
+fn sampler_binding_type(kind: SamplerType) -> wgt::SamplerBindingType {
+    match kind {
+        SamplerType::Filtering => wgt::SamplerBindingType::Filtering,
+        SamplerType::NonFiltering => wgt::SamplerBindingType::NonFiltering,
+        SamplerType::Comparison => wgt::SamplerBindingType::Comparison,
+    }
+}
+
+fn texture_sample_type(kind: SampleType) -> wgt::TextureSampleType {
+    match kind {
+        SampleType::Float => wgt::TextureSampleType::Float { filterable: true },
+        SampleType::UnfilterableFloat => wgt::TextureSampleType::Float { filterable: false },
+        SampleType::Depth => wgt::TextureSampleType::Depth,
+        SampleType::Sint => wgt::TextureSampleType::Sint,
+        SampleType::Uint => wgt::TextureSampleType::Uint,
+    }
 }
 
 pub(super) fn primitive(state: &Primitive) -> wgt::PrimitiveState {
