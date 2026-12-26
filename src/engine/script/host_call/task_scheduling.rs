@@ -1,6 +1,17 @@
+//! Clocks, timers and queued tasks of a document.
 use super::*;
 
-pub(super) fn dispatch(
+/// The identifier in the first argument. `kind` names it in the error for zero.
+fn positive_id(args: &[JsValue], kind: &str) -> JsResult<u32> {
+    match argument_id(args, 1) {
+        0 => Err(JsNativeError::range()
+            .with_message(format!("{kind} identifiers must be positive integers"))
+            .into()),
+        id => Ok(id),
+    }
+}
+
+pub(super) fn clock_and_timer_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
@@ -9,12 +20,7 @@ pub(super) fn dispatch(
         "performanceNow" => JsValue::from(state.performance_clock.now()),
         "performanceTimeOrigin" => JsValue::from(state.performance_clock.time_origin()),
         "animationFrameSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("animation task identifiers must be positive integers")
-                    .into());
-            }
+            let id = positive_id(args, "animation task")?;
             state.schedule_animation_frame(id);
             JsValue::from(id)
         }
@@ -22,101 +28,96 @@ pub(super) fn dispatch(
             state.cancel_animation_frame(argument_id(args, 1));
             JsValue::undefined()
         }
-        "performanceTaskSchedule" | "fontTaskSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("task identifiers must be positive integers")
-                    .into());
-            }
-            let source = if operation == "fontTaskSchedule" {
-                TaskSource::FontLoading
-            } else {
-                TaskSource::PerformanceTimeline
-            };
-            let handle = state.timers.queue_task(source, Duration::ZERO, id);
-            state.timer_handles.insert(id, handle);
-            JsValue::from(id)
-        }
-        "webGpuTaskSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("task identifiers must be positive integers")
-                    .into());
-            }
-            let delay = argument_duration(args, 2);
-            let handle = state.timers.queue_task(TaskSource::WebGpu, delay, id);
-            state.timer_handles.insert(id, handle);
-            JsValue::from(id)
-        }
-        "resizeObserverSchedule" => {
-            state.resize_observers_pending = true;
-            JsValue::undefined()
-        }
-        "intersectionObserverSchedule" => {
-            state.intersection_observers_pending = true;
-            JsValue::undefined()
-        }
-        "intersectionObserverTask" => {
-            state.intersection_task_pending = true;
-            JsValue::undefined()
-        }
-        "intersectionObserverDelay" => {
-            let id = argument_id(args, 1);
-            let delay = argument_duration(args, 2);
-            let handle = state.timers.queue_task(TaskSource::Rendering, delay, id);
-            state.timer_handles.insert(id, handle);
-            JsValue::from(id)
-        }
-        "resizeObserverDefer" => {
-            state.resize_observers_pending = true;
-            state.resize_observers_deferred = true;
-            JsValue::undefined()
-        }
-        "resizeObserverFrame" => {
-            state.resize_observers_deferred = false;
-            JsValue::undefined()
-        }
         "timerSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("timer identifiers must be positive integers")
-                    .into());
-            }
+            let id = positive_id(args, "timer")?;
             let delay = argument_duration(args, 2);
             let repeat = args.get(3).and_then(JsValue::as_boolean).unwrap_or(false);
             state.schedule_timer(id, delay, repeat);
             JsValue::from(id)
         }
-        "mediaTaskSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("task identifiers must be positive integers")
-                    .into());
-            }
-            state.schedule_media_task(id, Duration::ZERO);
-            JsValue::from(id)
+        "timerCancel" => {
+            let cancelled = state.cancel_timer(argument_id(args, 1));
+            JsValue::from(cancelled)
         }
-        "audioTaskSchedule" => {
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+/// Requests of the resize and intersection observers.
+pub(super) fn observer_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    match operation {
+        "resizeObserverSchedule" => state.resize_observers_pending = true,
+        "intersectionObserverSchedule" => state.intersection_observers_pending = true,
+        "intersectionObserverTask" => state.intersection_task_pending = true,
+        "intersectionObserverDelay" => {
             let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("task identifiers must be positive integers")
-                    .into());
-            }
-            state.schedule_media_task(id, argument_duration(args, 2));
-            JsValue::from(id)
+            let delay = argument_duration(args, 2);
+            let handle = state.timers.queue_task(TaskSource::Rendering, delay, id);
+            state.timer_handles.insert(id, handle);
+            return Ok(Some(JsValue::from(id)));
         }
+        "resizeObserverDefer" => {
+            state.resize_observers_pending = true;
+            state.resize_observers_deferred = true;
+        }
+        "resizeObserverFrame" => state.resize_observers_deferred = false,
+        _ => return Ok(None),
+    }
+    Ok(Some(JsValue::undefined()))
+}
+
+/// Tasks that script queues from one task source.
+pub(super) fn task_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let id = match operation {
+        "performanceTaskSchedule" => {
+            queue_task(args, state, TaskSource::PerformanceTimeline, Duration::ZERO)
+        }
+        "fontTaskSchedule" => queue_task(args, state, TaskSource::FontLoading, Duration::ZERO),
+        "webGpuTaskSchedule" => {
+            queue_task(args, state, TaskSource::WebGpu, argument_duration(args, 2))
+        }
+        "mediaTaskSchedule" => queue_media_task(args, state, Duration::ZERO),
+        "audioTaskSchedule" => queue_media_task(args, state, argument_duration(args, 2)),
+        _ => return Ok(None),
+    };
+    id.map(|id| Some(JsValue::from(id)))
+}
+
+fn queue_task(
+    args: &[JsValue],
+    state: &mut HostState,
+    source: TaskSource,
+    delay: Duration,
+) -> JsResult<u32> {
+    let id = positive_id(args, "task")?;
+    let handle = state.timers.queue_task(source, delay, id);
+    state.timer_handles.insert(id, handle);
+    Ok(id)
+}
+
+fn queue_media_task(args: &[JsValue], state: &mut HostState, delay: Duration) -> JsResult<u32> {
+    let id = positive_id(args, "task")?;
+    state.schedule_media_task(id, delay);
+    Ok(id)
+}
+
+pub(super) fn idle_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let value = match operation {
         "idleSchedule" => {
-            let id = argument_id(args, 1);
-            if id == 0 {
-                return Err(JsNativeError::range()
-                    .with_message("idle callback identifiers must be positive integers")
-                    .into());
-            }
+            let id = positive_id(args, "idle callback")?;
             // Timeouts start at registration, not at the beginning of a long-running task.
             let now = state.timers.now().saturating_add(
                 state
@@ -141,10 +142,6 @@ pub(super) fn dispatch(
                 next_task,
                 state.idle_deadline_blocked(),
             ))
-        }
-        "timerCancel" => {
-            let cancelled = state.cancel_timer(argument_id(args, 1));
-            JsValue::from(cancelled)
         }
         _ => return Ok(None),
     };

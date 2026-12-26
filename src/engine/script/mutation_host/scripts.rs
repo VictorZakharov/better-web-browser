@@ -5,14 +5,7 @@ pub(super) fn prepare(args: &[JsValue], state: &mut HostState) -> JsResult<JsVal
     let Some(node) = state.node(argument_id(args, 1)) else {
         return Ok(JsValue::Null);
     };
-    if node.tag_name() != Some("script")
-        || node.namespace_uri() != Some("http://www.w3.org/1999/xhtml")
-        || !state.is_connected(&node)
-        || state
-            .document_for(&node)
-            .is_none_or(|d| d.id() != state.document.id())
-        || node.element().is_none_or(|e| e.script_started.get())
-    {
+    if !awaits_connection(&node, state) {
         return Ok(JsValue::Null);
     }
     if node.attr("src").is_some()
@@ -26,18 +19,7 @@ pub(super) fn prepare(args: &[JsValue], state: &mut HostState) -> JsResult<JsVal
     if !is_classic_javascript_type(&node.attr("type").unwrap_or_default()) {
         return Ok(JsValue::Null);
     }
-    // HTML uses child text content, excluding comments and nested elements.
-    let mut code = String::new();
-    for child in node.children.borrow().iter() {
-        if let NodeData::Text(text) | NodeData::Cdata(text) = &child.data {
-            if code.len().saturating_add(text.borrow().len()) > MAX_SCRIPT_BYTES {
-                return Err(JsNativeError::range()
-                    .with_message("inline script exceeds the source byte limit")
-                    .into());
-            }
-            code.push_str(&text.borrow());
-        }
-    }
+    let code = inline_source(&node)?;
     if code.is_empty() {
         return Ok(JsValue::Null);
     }
@@ -50,6 +32,44 @@ pub(super) fn prepare(args: &[JsValue], state: &mut HostState) -> JsResult<JsVal
     if node.attr("nomodule").is_some() {
         return Ok(JsValue::Null);
     }
+    reserve_script_bytes(state, code.len())?;
+    Ok(JsValue::Object(vec![
+        ("code".into(), JsValue::from(code)),
+        ("url".into(), JsValue::from(state.document_url.clone())),
+    ]))
+}
+
+/// Whether the node is a connected script of the active document that has not started yet.
+fn awaits_connection(node: &NodeRef, state: &HostState) -> bool {
+    node.tag_name() == Some("script")
+        && node.namespace_uri() == Some("http://www.w3.org/1999/xhtml")
+        && state.is_connected(node)
+        && state
+            .document_for(node)
+            .is_some_and(|document| document.id() == state.document.id())
+        && node
+            .element()
+            .is_some_and(|element| !element.script_started.get())
+}
+
+fn inline_source(node: &NodeRef) -> JsResult<String> {
+    // HTML uses child text content, excluding comments and nested elements.
+    let mut code = String::new();
+    for child in node.children.borrow().iter() {
+        if let NodeData::Text(text) | NodeData::Cdata(text) = &child.data {
+            if code.len().saturating_add(text.borrow().len()) > MAX_SCRIPT_BYTES {
+                return Err(JsNativeError::range()
+                    .with_message("inline script exceeds the source byte limit")
+                    .into());
+            }
+            code.push_str(&text.borrow());
+        }
+    }
+    Ok(code)
+}
+
+/// Counts an inline script against the page's byte limit, which running parsers share.
+fn reserve_script_bytes(state: &HostState, length: usize) -> JsResult<()> {
     let reserved = state
         .parser_write_session
         .as_ref()
@@ -61,14 +81,11 @@ pub(super) fn prepare(args: &[JsValue], state: &mut HostState) -> JsResult<JsVal
             .map(|s| s.script_bytes)
             .sum::<usize>();
     let used = state.script_bytes.get();
-    if used.saturating_add(reserved).saturating_add(code.len()) > MAX_PAGE_SCRIPT_BYTES {
+    if used.saturating_add(reserved).saturating_add(length) > MAX_PAGE_SCRIPT_BYTES {
         return Err(JsNativeError::range()
             .with_message("inline script exceeds the page JavaScript byte limit")
             .into());
     }
-    state.script_bytes.set(used + code.len());
-    Ok(JsValue::Object(vec![
-        ("code".into(), JsValue::from(code)),
-        ("url".into(), JsValue::from(state.document_url.clone())),
-    ]))
+    state.script_bytes.set(used + length);
+    Ok(())
 }

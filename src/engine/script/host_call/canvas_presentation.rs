@@ -7,111 +7,120 @@ pub(super) fn dispatch(
     args: &[JsValue],
     state: &mut HostState,
 ) -> Option<JsValue> {
-    if operation == "canvasSharesFrames" {
-        return Some(JsValue::Boolean(state.gpu_canvas_enabled));
-    }
-    if operation == "canvasWebGlPaintSnapshot" {
+    match operation {
+        "canvasSharesFrames" => Some(JsValue::Boolean(state.gpu_canvas_enabled)),
         #[cfg(windows)]
-        {
-            let owner = state
-                .node(argument_id(args, 2))
-                .filter(|node| node.tag_name() == Some("canvas") && state.is_connected(node));
-            if owner.is_none() {
-                return Some(JsValue::Null);
-            }
-            if !state.canvas_presentations.available() {
-                if !state.canvas_presentations.active() {
-                    return Some(JsValue::Null);
-                }
-                state.defer_canvas_poll();
-                return Some(JsValue::String("[0,0,0,1,true,false]".into()));
-            }
-            let gpu_eligible = state.gpu_canvas_enabled
-                && args
-                    .get(3)
-                    .is_some_and(|value| value.as_boolean() == Some(true));
-            let export = if gpu_eligible {
-                let dirty = args.get(5).and_then(JsValue::as_boolean) != Some(false);
-                match state.webgl.gpu_frame(argument_id(args, 1), dirty) {
-                    Ok(export) => Some(export),
-                    Err(error) => {
-                        state.diagnose(format!(
-                            "GPU Canvas export declined; using CPU presentation: {error}"
-                        ));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if gpu_eligible
-                && let Some(owner) = owner.as_ref()
-                && let Some(export) = export
-                && export.supported
-            {
-                let finished = export.frame.is_some();
-                let record = export
-                    .frame
-                    .and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
-                let pending = export.pending || (finished && record.is_none());
-                if pending {
-                    state.defer_canvas_poll();
-                }
-                let (width, height, token) = record.unwrap_or((0, 0, 0));
-                return Some(JsValue::String(format!(
-                    "[{width},{height},{token},1,{pending},{}]",
-                    export.submitted
-                )));
-            }
-            let fallback = args
-                .get(4)
-                .is_some_and(|value| value.as_boolean() == Some(true))
-                || gpu_eligible;
-            let bitmap = if fallback {
-                match state.webgl.paint_fallback(argument_id(args, 1)) {
-                    Ok(bitmap) => bitmap,
-                    Err(error) => {
-                        state.diagnose(format!(
-                            "GPU Canvas repair unavailable; using the drawing buffer: {error}"
-                        ));
-                        return Some(JsValue::Null);
-                    }
-                }
-            } else {
-                state.webgl.canvas_snapshot(argument_id(args, 1))
-            };
-            if fallback && bitmap.is_none() {
-                return Some(JsValue::String("[0,0,0]".into()));
-            }
-            if let Some(owner) = owner
-                && state.canvas_presentations.available()
-                && let Some(bitmap) = bitmap
-                && let Some((width, height, token)) =
-                    state.canvas_presentations.record(owner.id(), bitmap)
-            {
-                // Scalar wire metadata also avoids invoking inherited Array
-                // setters while the V8 bridge constructs a private reply.
-                return Some(JsValue::String(format!("[{width},{height},{token}]")));
-            }
-        }
-        return Some(JsValue::Null);
-    }
-    if operation == "canvasWebGpuPaintSnapshot" {
+        "canvasWebGlPaintSnapshot" => Some(webgl_paint_snapshot(args, state)),
         #[cfg(windows)]
-        return Some(webgpu_paint_snapshot(args, state));
+        "canvasWebGpuPaintSnapshot" => Some(webgpu_paint_snapshot(args, state)),
         #[cfg(not(windows))]
-        return Some(JsValue::Null);
+        "canvasWebGlPaintSnapshot" | "canvasWebGpuPaintSnapshot" => Some(JsValue::Null),
+        "canvasPaintDirty" => {
+            let connected = connected_canvas(state, argument_id(args, 1)).is_some();
+            if connected {
+                state.timers.request_surface_repaint();
+            }
+            Some(JsValue::Boolean(connected))
+        }
+        _ => None,
     }
-    if operation != "canvasPaintDirty" {
+}
+
+fn connected_canvas(state: &HostState, id: u32) -> Option<NodeRef> {
+    state
+        .node(id)
+        .filter(|node| node.tag_name() == Some("canvas") && state.is_connected(node))
+}
+
+/// The reply while no presentation slot is free, or `None` when one is.
+#[cfg(windows)]
+fn busy_reply(state: &mut HostState) -> Option<JsValue> {
+    if state.canvas_presentations.available() {
         return None;
     }
-    let connected = state
-        .node(argument_id(args, 1))
-        .is_some_and(|node| node.tag_name() == Some("canvas") && state.is_connected(&node));
-    if connected {
-        state.timers.request_surface_repaint();
+    if !state.canvas_presentations.active() {
+        return Some(JsValue::Null);
     }
-    Some(JsValue::Boolean(connected))
+    state.defer_canvas_poll();
+    Some(JsValue::String("[0,0,0,1,true,false]".into()))
+}
+
+#[cfg(windows)]
+fn webgl_paint_snapshot(args: &[JsValue], state: &mut HostState) -> JsValue {
+    let Some(owner) = connected_canvas(state, argument_id(args, 2)) else {
+        return JsValue::Null;
+    };
+    if let Some(reply) = busy_reply(state) {
+        return reply;
+    }
+    let is_true = |index: usize| args.get(index).and_then(JsValue::as_boolean) == Some(true);
+    let gpu_eligible = state.gpu_canvas_enabled && is_true(3);
+    if gpu_eligible && let Some(reply) = webgl_gpu_frame(args, state, &owner) {
+        return reply;
+    }
+    let fallback = is_true(4) || gpu_eligible;
+    webgl_bitmap(argument_id(args, 1), fallback, state, &owner)
+}
+
+/// Presents the frame on the GPU, or returns `None` when its context cannot export it.
+#[cfg(windows)]
+fn webgl_gpu_frame(args: &[JsValue], state: &mut HostState, owner: &NodeRef) -> Option<JsValue> {
+    let dirty = args.get(5).and_then(JsValue::as_boolean) != Some(false);
+    let export = match state.webgl.gpu_frame(argument_id(args, 1), dirty) {
+        Ok(export) => export,
+        Err(error) => {
+            state.diagnose(format!(
+                "GPU Canvas export declined; using CPU presentation: {error}"
+            ));
+            return None;
+        }
+    };
+    if !export.supported {
+        return None;
+    }
+    let finished = export.frame.is_some();
+    let record = export
+        .frame
+        .and_then(|frame| state.canvas_presentations.record_gpu(owner.id(), frame));
+    let pending = export.pending || (finished && record.is_none());
+    if pending {
+        state.defer_canvas_poll();
+    }
+    let (width, height, token) = record.unwrap_or((0, 0, 0));
+    Some(JsValue::String(format!(
+        "[{width},{height},{token},1,{pending},{}]",
+        export.submitted
+    )))
+}
+
+/// Presents pixels read back from the context, repaired for presentation when `fallback` is set.
+#[cfg(windows)]
+fn webgl_bitmap(id: u32, fallback: bool, state: &mut HostState, owner: &NodeRef) -> JsValue {
+    let bitmap = if fallback {
+        match state.webgl.paint_fallback(id) {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                state.diagnose(format!(
+                    "GPU Canvas repair unavailable; using the drawing buffer: {error}"
+                ));
+                return JsValue::Null;
+            }
+        }
+    } else {
+        state.webgl.canvas_snapshot(id)
+    };
+    if fallback && bitmap.is_none() {
+        return JsValue::String("[0,0,0]".into());
+    }
+    if state.canvas_presentations.available()
+        && let Some(bitmap) = bitmap
+        && let Some((width, height, token)) = state.canvas_presentations.record(owner.id(), bitmap)
+    {
+        // Scalar wire metadata also avoids invoking inherited Array
+        // setters while the V8 bridge constructs a private reply.
+        return JsValue::String(format!("[{width},{height},{token}]"));
+    }
+    JsValue::Null
 }
 
 /// `[width, height, token, gpu, pending, submitted]` for the paint hook, like
@@ -120,18 +129,11 @@ pub(super) fn dispatch(
 #[cfg(windows)]
 fn webgpu_paint_snapshot(args: &[JsValue], state: &mut HostState) -> JsValue {
     let canvas = u64::from(argument_id(args, 1));
-    let owner = state
-        .node(argument_id(args, 2))
-        .filter(|node| node.tag_name() == Some("canvas") && state.is_connected(node));
-    let Some(owner) = owner else {
+    let Some(owner) = connected_canvas(state, argument_id(args, 2)) else {
         return JsValue::Null;
     };
-    if !state.canvas_presentations.available() {
-        if !state.canvas_presentations.active() {
-            return JsValue::Null;
-        }
-        state.defer_canvas_poll();
-        return JsValue::String("[0,0,0,1,true,false]".into());
+    if let Some(reply) = busy_reply(state) {
+        return reply;
     }
     let repair = args.get(3).and_then(JsValue::as_boolean) == Some(true);
     if state.gpu_canvas_enabled && !repair {

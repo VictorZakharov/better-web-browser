@@ -114,7 +114,8 @@ pub(in crate::engine::script) fn document_body(state: &mut HostState, document: 
     html_child(state, document, ["body", "frameset"])
 }
 
-pub(super) fn dispatch(
+/// Direct relatives of one node.
+pub(super) fn tree_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
@@ -144,6 +145,22 @@ pub(super) fn dispatch(
             let id = argument_id(args, 1);
             JsValue::from(parent(state, id))
         }
+        "firstChild" => JsValue::from(end_child(state, argument_id(args, 1), true)),
+        "lastChild" => JsValue::from(end_child(state, argument_id(args, 1), false)),
+        "nextSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), true)),
+        "previousSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), false)),
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+/// Lists of relatives, and the relation of two nodes.
+pub(super) fn tree_relation_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let value = match operation {
         "documentHead" => JsValue::from(document_head(state, argument_id(args, 1))),
         "documentBody" => JsValue::from(document_body(state, argument_id(args, 1))),
         "isInclusiveAncestor" => {
@@ -156,10 +173,6 @@ pub(super) fn dispatch(
                 .zip(state.node(argument_id(args, 2)))
                 .map_or(0, |(first, second)| tree_position(&first, &second)),
         ),
-        "firstChild" => JsValue::from(end_child(state, argument_id(args, 1), true)),
-        "lastChild" => JsValue::from(end_child(state, argument_id(args, 1), false)),
-        "nextSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), true)),
-        "previousSibling" => JsValue::from(sibling_id(state, argument_id(args, 1), false)),
         "children" => {
             let children = state
                 .node(argument_id(args, 1))
@@ -183,29 +196,22 @@ pub(super) fn dispatch(
                 .unwrap_or_default();
             js_string(join_node_ids(state, &children, true))
         }
-        "textGet" => {
-            let value = state
-                .node(argument_id(args, 1))
-                .map(|node| node.text_content())
-                .unwrap_or_default();
-            js_string(value)
-        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+pub(super) fn selector_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let value = match operation {
         "query" => JsValue::from(query(
             state,
             argument_id(args, 1),
             &argument_string(args, 2)?,
         )),
-        // Advances with every change to the node's tree, so script can keep what it derived
-        // from the tree until then.
-        "treeVersion" => JsValue::Number(
-            state
-                .node(argument_id(args, 1))
-                .map_or(0.0, |node| node.document_mutation_version() as f64),
-        ),
-        // Advances with every change to the node itself, its attributes included.
-        "nodeVersion" => JsValue::Number(version(state, argument_id(args, 1))),
-        "nodeSlot" => JsValue::from(slot(state, argument_id(args, 1))),
-        "isConnected" => JsValue::Boolean(is_connected(state, argument_id(args, 1))),
         "queryAll" => {
             let selector = argument_string(args, 2)?;
             let nodes = state
@@ -219,6 +225,41 @@ pub(super) fn dispatch(
             argument_id(args, 1),
             &argument_string(args, 2)?,
         )),
+        "closest" => JsValue::from(closest(
+            state,
+            argument_id(args, 1),
+            &argument_string(args, 2)?,
+        )),
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+/// Text, versions, connection, focus and layout of one node.
+pub(super) fn node_state_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let value = match operation {
+        "textGet" => {
+            let value = state
+                .node(argument_id(args, 1))
+                .map(|node| node.text_content())
+                .unwrap_or_default();
+            js_string(value)
+        }
+        // Advances with every change to the node's tree, so script can keep what it derived
+        // from the tree until then.
+        "treeVersion" => JsValue::Number(
+            state
+                .node(argument_id(args, 1))
+                .map_or(0.0, |node| node.document_mutation_version() as f64),
+        ),
+        // Advances with every change to the node itself, its attributes included.
+        "nodeVersion" => JsValue::Number(version(state, argument_id(args, 1))),
+        "nodeSlot" => JsValue::from(slot(state, argument_id(args, 1))),
+        "isConnected" => JsValue::Boolean(is_connected(state, argument_id(args, 1))),
         "setFocus" => {
             let next = state
                 .node(argument_id(args, 1))
@@ -226,42 +267,39 @@ pub(super) fn dispatch(
             state.set_focus_target(next);
             JsValue::undefined()
         }
-        "closest" => JsValue::from(closest(
-            state,
-            argument_id(args, 1),
-            &argument_string(args, 2)?,
-        )),
-        "layoutRect" | "layoutBoxRect" => {
-            state.flush_layout_for(state.node(argument_id(args, 1)), false);
-            let rect = state.node(argument_id(args, 1)).and_then(|node| {
-                let mut rect = if operation == "layoutBoxRect" {
-                    state
-                        .layout_fragments
-                        .layout_rect(node.id())
-                        .or_else(|| state.layout_geometry.get(&node.id()).copied())
-                } else {
-                    state.layout_geometry.get(&node.id()).copied()
-                }?;
-                if operation == "layoutBoxRect"
-                    && let Some(size) = state.resize_boxes.get(&node.id())
-                {
-                    rect.width = size.border_width;
-                    rect.height = size.border_height;
-                }
-                Some(rect)
-            });
-            rect.map_or_else(JsValue::null, |rect| {
-                JsValue::Array(vec![
-                    JsValue::from(rect.x as f64),
-                    JsValue::from(rect.y as f64),
-                    JsValue::from(rect.width as f64),
-                    JsValue::from(rect.height as f64),
-                ])
-            })
-        }
+        "layoutRect" => layout_rect(args, state, false),
+        "layoutBoxRect" => layout_rect(args, state, true),
         _ => return Ok(None),
     };
     Ok(Some(value))
+}
+
+/// The rectangle of an element, or of its border box, after bringing layout up to date.
+fn layout_rect(args: &[JsValue], state: &mut HostState, border_box: bool) -> JsValue {
+    state.flush_layout_for(state.node(argument_id(args, 1)), false);
+    let rect = state.node(argument_id(args, 1)).and_then(|node| {
+        let mut rect = if border_box {
+            state
+                .layout_fragments
+                .layout_rect(node.id())
+                .or_else(|| state.layout_geometry.get(&node.id()).copied())
+        } else {
+            state.layout_geometry.get(&node.id()).copied()
+        }?;
+        if border_box && let Some(size) = state.resize_boxes.get(&node.id()) {
+            rect.width = size.border_width;
+            rect.height = size.border_height;
+        }
+        Some(rect)
+    });
+    rect.map_or_else(JsValue::null, |rect| {
+        JsValue::Array(vec![
+            JsValue::from(rect.x as f64),
+            JsValue::from(rect.y as f64),
+            JsValue::from(rect.width as f64),
+            JsValue::from(rect.height as f64),
+        ])
+    })
 }
 
 /// The `compareDocumentPosition` bits of `first` relative to `second` (DOM Standard steps 7-10)

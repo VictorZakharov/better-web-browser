@@ -15,10 +15,8 @@ pub(super) fn dispatch(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if operation == "broadcastAvailable" {
-        return Ok(Some(JsValue::from(available(state))));
-    }
-    let action = match operation {
+    let operation = match operation {
+        "broadcastAvailable" => return Ok(Some(JsValue::from(available(state)))),
         "broadcastOpen" => BroadcastOperation::Open {
             name: argument_string(args, 2)?,
         },
@@ -28,6 +26,11 @@ pub(super) fn dispatch(
         "broadcastClose" => BroadcastOperation::Close,
         _ => return Ok(None),
     };
+    queue(u64::from(argument_id(args, 1)), operation, state)?;
+    Ok(Some(JsValue::undefined()))
+}
+
+fn queue(channel_id: u64, operation: BroadcastOperation, state: &mut HostState) -> JsResult<()> {
     if !available(state) {
         return Err(JsNativeError::typ()
             .with_message(
@@ -35,7 +38,6 @@ pub(super) fn dispatch(
             )
             .into());
     }
-    let channel_id = u64::from(argument_id(args, 1));
     if channel_id == 0 {
         return Err(JsNativeError::range()
             .with_message("Invalid BroadcastChannel identifier")
@@ -44,60 +46,19 @@ pub(super) fn dispatch(
     let command = crate::renderer_protocol::BroadcastCommand {
         document: crate::renderer_protocol::DocumentId::new(1).expect("nonzero protocol document"),
         channel_id,
-        operation: action.clone(),
+        operation,
     };
     command
         .validate()
         .map_err(|error| JsNativeError::range().with_message(error.to_string()))?;
-    match &action {
-        BroadcastOperation::Open { .. } => {
-            if state.active_broadcast_channels.contains(&channel_id)
-                || state.active_broadcast_channels.len() >= MAX_ACTIVE_CHANNELS
-            {
-                return Err(JsNativeError::range()
-                    .with_message("BroadcastChannel membership limit reached")
-                    .into());
-            }
-        }
-        BroadcastOperation::Post { serialized } => {
-            if !state.active_broadcast_channels.contains(&channel_id) {
-                return Err(JsNativeError::range()
-                    .with_message("Unknown BroadcastChannel identifier")
-                    .into());
-            }
-            let task_bytes = state
-                .pending_broadcast_actions
-                .iter()
-                .filter_map(|pending| match &pending.operation {
-                    BroadcastOperation::Post { serialized } => Some(serialized.len()),
-                    _ => None,
-                })
-                .sum::<usize>();
-            if task_bytes.saturating_add(serialized.len()) > MAX_POST_BYTES_PER_TASK {
-                return Err(JsNativeError::range()
-                    .with_message("BroadcastChannel task message budget reached")
-                    .into());
-            }
-        }
-        BroadcastOperation::Close => {
-            if !state.active_broadcast_channels.contains(&channel_id) {
-                return Ok(Some(JsValue::undefined()));
-            }
-        }
-    }
-    if !matches!(action, BroadcastOperation::Close)
-        && state
-            .pending_broadcast_actions
-            .iter()
-            .filter(|pending| !matches!(&pending.operation, BroadcastOperation::Close))
-            .count()
-            >= MAX_ACTIONS_PER_TASK
+    let operation = command.operation;
+    if matches!(operation, BroadcastOperation::Close)
+        && !state.active_broadcast_channels.contains(&channel_id)
     {
-        return Err(JsNativeError::range()
-            .with_message("BroadcastChannel action limit reached")
-            .into());
+        return Ok(());
     }
-    match &action {
+    check_limits(channel_id, &operation, state)?;
+    match &operation {
         BroadcastOperation::Open { .. } => {
             state.active_broadcast_channels.insert(channel_id);
         }
@@ -108,9 +69,67 @@ pub(super) fn dispatch(
     }
     state.pending_broadcast_actions.push(ScriptBroadcastAction {
         channel_id,
-        operation: action,
+        operation,
     });
-    Ok(Some(JsValue::undefined()))
+    Ok(())
+}
+
+fn check_limits(
+    channel_id: u64,
+    operation: &BroadcastOperation,
+    state: &HostState,
+) -> JsResult<()> {
+    match operation {
+        BroadcastOperation::Open { .. } => check_open(channel_id, state)?,
+        BroadcastOperation::Post { serialized } => check_post(channel_id, serialized, state)?,
+        // Leaving is always possible.
+        BroadcastOperation::Close => return Ok(()),
+    }
+    if state
+        .pending_broadcast_actions
+        .iter()
+        .filter(|pending| !matches!(&pending.operation, BroadcastOperation::Close))
+        .count()
+        >= MAX_ACTIONS_PER_TASK
+    {
+        return Err(JsNativeError::range()
+            .with_message("BroadcastChannel action limit reached")
+            .into());
+    }
+    Ok(())
+}
+
+fn check_open(channel_id: u64, state: &HostState) -> JsResult<()> {
+    if state.active_broadcast_channels.contains(&channel_id)
+        || state.active_broadcast_channels.len() >= MAX_ACTIVE_CHANNELS
+    {
+        return Err(JsNativeError::range()
+            .with_message("BroadcastChannel membership limit reached")
+            .into());
+    }
+    Ok(())
+}
+
+fn check_post(channel_id: u64, serialized: &str, state: &HostState) -> JsResult<()> {
+    if !state.active_broadcast_channels.contains(&channel_id) {
+        return Err(JsNativeError::range()
+            .with_message("Unknown BroadcastChannel identifier")
+            .into());
+    }
+    let task_bytes = state
+        .pending_broadcast_actions
+        .iter()
+        .filter_map(|pending| match &pending.operation {
+            BroadcastOperation::Post { serialized } => Some(serialized.len()),
+            _ => None,
+        })
+        .sum::<usize>();
+    if task_bytes.saturating_add(serialized.len()) > MAX_POST_BYTES_PER_TASK {
+        return Err(JsNativeError::range()
+            .with_message("BroadcastChannel task message budget reached")
+            .into());
+    }
+    Ok(())
 }
 
 fn available(state: &HostState) -> bool {

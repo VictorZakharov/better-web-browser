@@ -4,208 +4,194 @@
 use super::*;
 use crate::engine::dom::Node;
 use crate::engine::dom::node::{control_numeric, control_validity, control_values};
+mod selection;
 
-pub(super) fn dispatch(
+type Operation = fn(&NodeRef, &[JsValue], &mut HostState) -> JsValue;
+
+pub(in crate::engine::script) fn dispatch(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if !matches!(
-        operation,
-        "inputValue"
-            | "inputSetValue"
-            | "inputSetFiles"
-            | "inputUserEdit"
-            | "inputDefaultValue"
-            | "textareaValue"
-            | "textareaSetValue"
-            | "textareaUserEdit"
-            | "textareaDefaultValue"
-            | "selectSelectedIndex"
-            | "selectSetSelectedIndex"
-            | "selectValue"
-            | "selectSetValue"
-            | "selectUserPick"
-            | "selectOptionIds"
-            | "optionSelected"
-            | "optionSetSelected"
-            | "optionDefaultSelected"
-            | "outputValue"
-            | "outputSetValue"
-            | "outputDefaultValue"
-            | "outputSetDefault"
-            | "formResetControls"
-            | "controlWillValidate"
-            | "controlSetCustomValidity"
-            | "controlPatternVerdict"
-            | "controlReportInvalid"
-            | "controlValueAsNumber"
-            | "controlSetValueAsNumber"
-            | "controlStep"
-    ) {
+    let Some(run) = input_operation(operation)
+        .or_else(|| textarea_operation(operation))
+        .or_else(|| selection::select_operation(operation))
+        .or_else(|| selection::option_operation(operation))
+        .or_else(|| output_operation(operation))
+        .or_else(|| validation_operation(operation))
+        .or_else(|| numeric_operation(operation))
+    else {
         return Ok(None);
-    }
+    };
     let Some(node) = state.node(argument_id(args, 1)) else {
         return Ok(Some(JsValue::undefined()));
     };
     let version = node.document_mutation_version();
-    if matches!(operation, "inputUserEdit" | "textareaUserEdit") {
-        // A beforeinput listener may have mirrored the pre-edit selection.
-        // Committing native text retires that old-value snapshot before input
-        // listeners can enqueue a selection against the newly committed value.
-        state
-            .pending_selection_actions
-            .retain(|action| action.node != node.id());
+    let value = run(&node, args, state);
+    if node.document_mutation_version() != version {
+        state.record_mutation(Some(&node), MutationKind::State);
     }
-    let value = match operation {
-        "inputValue" => js_string(node.input_value()),
-        "inputSetValue" => {
+    Ok(Some(value))
+}
+
+fn input_operation(name: &str) -> Option<Operation> {
+    let operation: Operation = match name {
+        "inputValue" => |node, _, _| js_string(node.input_value()),
+        "inputSetValue" => |node, args, _| {
             node.set_input_value(&string_argument(args, 2));
             js_string(node.input_value())
-        }
-        "inputSetFiles" => {
-            // File bytes stay in JS File objects; only bounded basenames cross
-            // into native state for value/required/layout consistency.
-            let names = serde_json::from_str::<Vec<String>>(&string_argument(args, 2))
-                .ok()
-                .filter(|names| {
-                    names.len() <= 128
-                        && names
-                            .iter()
-                            .all(|name| name.len() <= 255 && !name.contains(['/', '\\', '\0']))
-                })
-                .unwrap_or_default();
-            node.set_input_files(names);
+        },
+        "inputSetFiles" => |node, args, _| {
+            node.set_input_files(file_names(&string_argument(args, 2)));
             JsValue::undefined()
-        }
-        "inputUserEdit" => JsValue::from(node.user_edit_input(&string_argument(args, 2))),
-        "inputDefaultValue" => js_string(node.input_default_value()),
-        "textareaValue" => js_string(node.textarea_api_value()),
-        "textareaSetValue" => {
+        },
+        "inputUserEdit" => |node, args, state| {
+            retire_pending_selection(node, state);
+            JsValue::from(node.user_edit_input(&string_argument(args, 2)))
+        },
+        "inputDefaultValue" => |node, _, _| js_string(node.input_default_value()),
+        _ => return None,
+    };
+    Some(operation)
+}
+
+fn textarea_operation(name: &str) -> Option<Operation> {
+    let operation: Operation = match name {
+        "textareaValue" => |node, _, _| js_string(node.textarea_api_value()),
+        "textareaSetValue" => |node, args, _| {
             node.set_textarea_raw(&string_argument(args, 2), false);
             js_string(node.textarea_api_value())
-        }
-        "textareaUserEdit" => JsValue::from(node.set_textarea_raw(&string_argument(args, 2), true)),
-        "textareaDefaultValue" => js_string(node.text_content()),
-        "selectSelectedIndex" => JsValue::from(node.selected_index() as i32),
-        "selectSetSelectedIndex" => {
-            set_selected_index(&node, number_argument(args, 2));
-            JsValue::from(node.selected_index() as i32)
-        }
-        "selectValue" => js_string(node.select_value()),
-        "selectSetValue" => {
-            set_select_value(&node, &string_argument(args, 2));
-            js_string(node.select_value())
-        }
-        "selectUserPick" => JsValue::from(node.user_pick_option(&string_argument(args, 2))),
-        "selectOptionIds" => {
-            let ids = node
-                .select_options()
-                .iter()
-                .map(|option| state.id_for(option).to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            js_string(ids)
-        }
-        "optionSelected" => JsValue::from(node.control_state_snapshot().selectedness),
-        "optionSetSelected" => {
-            let selected = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
-            node.update_control_state_tracked(|state| {
-                state.selectedness = selected;
-                state.selected_dirty = true;
-            });
-            if selected {
-                node.enforce_single_select(&node);
-            }
-            if let Some(select) = node.nearest_select() {
-                select.run_selectedness_setting();
-                select.update_control_state_tracked(|state| {
-                    state.reported = false;
-                });
-            }
-            JsValue::undefined()
-        }
-        "optionDefaultSelected" => JsValue::from(node.attr("selected").is_some()),
-        "outputValue" => js_string(node.text_content()),
-        "outputSetValue" => {
+        },
+        "textareaUserEdit" => |node, args, state| {
+            retire_pending_selection(node, state);
+            JsValue::from(node.set_textarea_raw(&string_argument(args, 2), true))
+        },
+        "textareaDefaultValue" => |node, _, _| js_string(node.text_content()),
+        _ => return None,
+    };
+    Some(operation)
+}
+
+fn output_operation(name: &str) -> Option<Operation> {
+    let operation: Operation = match name {
+        "outputValue" => |node, _, _| js_string(node.text_content()),
+        "outputSetValue" => |node, args, _| {
             let value = string_argument(args, 2);
             // The value setter preserves the current default as the override.
-            let current_default = node
-                .control_state_snapshot()
-                .default_override
-                .clone()
-                .unwrap_or_else(|| node.text_content());
+            let current_default = output_default(node);
             node.update_control_state_tracked(|state| {
                 state.default_override = Some(current_default);
             });
-            Node::set_text_content(&node, &value);
+            Node::set_text_content(node, &value);
             JsValue::undefined()
-        }
-        "outputDefaultValue" => js_string(
-            node.control_state_snapshot()
-                .default_override
-                .clone()
-                .unwrap_or_else(|| node.text_content()),
-        ),
-        "outputSetDefault" => {
+        },
+        "outputDefaultValue" => |node, _, _| js_string(output_default(node)),
+        "outputSetDefault" => |node, args, _| {
             let value = string_argument(args, 2);
             if node.control_state_snapshot().default_override.is_none() {
-                Node::set_text_content(&node, &value);
+                Node::set_text_content(node, &value);
             } else {
                 node.update_control_state_tracked(|state| {
                     state.default_override = Some(value.clone());
                 });
             }
             JsValue::undefined()
-        }
-        "formResetControls" => {
+        },
+        _ => return None,
+    };
+    Some(operation)
+}
+
+fn output_default(node: &Node) -> String {
+    node.control_state_snapshot()
+        .default_override
+        .clone()
+        .unwrap_or_else(|| node.text_content())
+}
+
+fn validation_operation(name: &str) -> Option<Operation> {
+    let operation: Operation = match name {
+        "formResetControls" => |node, _, state| {
             let document = state.document.clone();
-            crate::engine::dom::node::control_reset::reset_owned_controls(&node, &document);
+            crate::engine::dom::node::control_reset::reset_owned_controls(node, &document);
             JsValue::undefined()
-        }
-        "controlWillValidate" => JsValue::from(control_validity::will_validate(&node)),
-        "controlSetCustomValidity" => {
+        },
+        "controlWillValidate" => |node, _, _| JsValue::from(control_validity::will_validate(node)),
+        "controlSetCustomValidity" => |node, args, _| {
             node.set_custom_message(&string_argument(args, 2));
             JsValue::undefined()
-        }
-        "controlPatternVerdict" => {
-            // Stores a scripted pattern verdict for scopeless consumers
-            // (selector matching); regexes never evaluate in this op.
-            let verdict = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
-            let pattern = string_argument(args, 3);
-            let values: Vec<String> = args
-                .get(4)
-                .map(JsValue::string_value)
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default();
-            if control_validity::store_pattern_verdict(&node, &pattern, values, verdict) {
-                state.record_mutation(Some(&node), MutationKind::State);
-            }
-            JsValue::undefined()
-        }
-        "controlReportInvalid" => {
+        },
+        "controlPatternVerdict" => store_pattern_verdict,
+        "controlReportInvalid" => |node, _, _| {
             // Marks interactive reporting; visible feedback follows.
             node.update_control_state_tracked(|state| {
                 state.reported = true;
             });
             JsValue::undefined()
-        }
-        "controlValueAsNumber" => JsValue::from(value_as_number(&node)),
-        "controlSetValueAsNumber" => js_string(set_value_as_number(
-            &node,
-            args.get(2).and_then(JsValue::as_number).unwrap_or(f64::NAN),
-        )),
-        "controlStep" => js_string(step_control(
-            &node,
-            args.get(2).and_then(JsValue::as_number).unwrap_or(1.0),
-            args.get(3).and_then(JsValue::as_boolean).unwrap_or(true),
-        )),
-        _ => unreachable!(),
+        },
+        _ => return None,
     };
-    if node.document_mutation_version() != version {
-        state.record_mutation(Some(&node), MutationKind::State);
+    Some(operation)
+}
+
+fn numeric_operation(name: &str) -> Option<Operation> {
+    let operation: Operation = match name {
+        "controlValueAsNumber" => |node, _, _| JsValue::from(value_as_number(node)),
+        "controlSetValueAsNumber" => |node, args, _| {
+            js_string(set_value_as_number(
+                node,
+                args.get(2).and_then(JsValue::as_number).unwrap_or(f64::NAN),
+            ))
+        },
+        "controlStep" => |node, args, _| {
+            js_string(step_control(
+                node,
+                args.get(2).and_then(JsValue::as_number).unwrap_or(1.0),
+                args.get(3).and_then(JsValue::as_boolean).unwrap_or(true),
+            ))
+        },
+        _ => return None,
+    };
+    Some(operation)
+}
+
+/// A beforeinput listener may have mirrored the pre-edit selection.
+/// Committing native text retires that old-value snapshot before input
+/// listeners can enqueue a selection against the newly committed value.
+fn retire_pending_selection(node: &NodeRef, state: &mut HostState) {
+    state
+        .pending_selection_actions
+        .retain(|action| action.node != node.id());
+}
+
+/// File bytes stay in JS File objects; only bounded basenames cross
+/// into native state for value/required/layout consistency.
+fn file_names(serialized: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(serialized)
+        .ok()
+        .filter(|names| {
+            names.len() <= 128
+                && names
+                    .iter()
+                    .all(|name| name.len() <= 255 && !name.contains(['/', '\\', '\0']))
+        })
+        .unwrap_or_default()
+}
+
+/// Stores a scripted pattern verdict for scopeless consumers
+/// (selector matching); regexes never evaluate in this op.
+fn store_pattern_verdict(node: &NodeRef, args: &[JsValue], state: &mut HostState) -> JsValue {
+    let verdict = args.get(2).and_then(JsValue::as_boolean).unwrap_or(false);
+    let pattern = string_argument(args, 3);
+    let values: Vec<String> = args
+        .get(4)
+        .map(JsValue::string_value)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    if control_validity::store_pattern_verdict(node, &pattern, values, verdict) {
+        state.record_mutation(Some(node), MutationKind::State);
     }
-    Ok(Some(value))
+    JsValue::undefined()
 }
 
 fn string_argument(args: &[JsValue], index: usize) -> String {
@@ -276,49 +262,4 @@ fn step_control(node: &Node, n: f64, up: bool) -> String {
         }
         control_numeric::StepOutcome::NoChange => String::from("{\"status\":\"ok\"}"),
     }
-}
-
-fn number_argument(args: &[JsValue], index: usize) -> i64 {
-    args.get(index)
-        .and_then(JsValue::as_number)
-        .map(|number| number.trunc() as i64)
-        .unwrap_or(0)
-}
-
-/// Sets the selected index: clears all, then selects the match (if any) with
-/// dirtiness. Out-of-range values yield no selection, even for single-select.
-fn set_selected_index(select: &Node, index: i64) {
-    let mut matched = false;
-    for (position, option) in select.select_options().iter().enumerate() {
-        let is_match = !matched && position as i64 == index;
-        option.update_control_state_tracked(|state| {
-            state.selectedness = is_match;
-            if is_match {
-                state.selected_dirty = true;
-            }
-        });
-        matched |= is_match;
-    }
-    select.update_control_state_tracked(|state| {
-        state.reported = false;
-    });
-}
-
-/// Value setter: clears all, then selects the first option with a matching
-/// value (unmatched values yield no selection).
-fn set_select_value(select: &Node, value: &str) {
-    let mut matched = false;
-    for option in select.select_options() {
-        let is_match = !matched && option.option_value() == value;
-        option.update_control_state_tracked(|state| {
-            state.selectedness = is_match;
-            if is_match {
-                state.selected_dirty = true;
-            }
-        });
-        matched |= is_match;
-    }
-    select.update_control_state_tracked(|state| {
-        state.reported = false;
-    });
 }

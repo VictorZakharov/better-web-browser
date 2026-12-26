@@ -4,13 +4,32 @@
 //! tells where every later call of that name belongs.
 use super::*;
 
-type Handler = fn(&str, &[JsValue], &mut HostState) -> JsResult<Option<JsValue>>;
+pub(in crate::engine::script) type Handler =
+    fn(&str, &[JsValue], &mut HostState) -> JsResult<Option<JsValue>>;
+
+/// The answer of the first handler that owns the operation.
+pub(in crate::engine::script) fn first_answer(
+    handlers: &[Handler],
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    for handler in handlers {
+        if let Some(value) = handler(operation, args, state)? {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
 
 /// Asked in this order when an operation has not been answered before.
 const HANDLERS: &[Handler] = &[
     navigation::dispatch,
     |operation, args, _| super::super::url_host::dispatch(operation, args),
-    task_scheduling::dispatch,
+    task_scheduling::clock_and_timer_call,
+    task_scheduling::observer_call,
+    task_scheduling::task_call,
+    task_scheduling::idle_call,
     storage::dispatch,
     broadcast_channel::dispatch,
     module_completion::dispatch,
@@ -42,14 +61,38 @@ const HANDLERS: &[Handler] = &[
     },
     media_recorder::dispatch,
     super::super::workers::worker_host_call,
-    graphics::dispatch,
+    graphics::element_image_call,
+    graphics::canvas_environment_call,
+    graphics::webgl_call,
+    graphics::webgpu_call,
+    super::super::fullscreen_host::fullscreen_host_call,
+    super::super::pointer_lock_host::dispatch,
+    super::super::media_host::media_host_call,
+    font_host::dispatch,
+    #[cfg(windows)]
+    graphics::canvas_text_call,
+    graphics::canvas_call,
+    graphics::canvas_presentation_call,
+    super::super::attribute_host::checkable::dispatch,
+    super::super::attribute_host::control::dispatch,
     super::super::attribute_host::attribute_host_call,
-    super::super::dom_host::dom_host_call,
-    super::super::shadow_host::shadow_host_call,
+    super::super::dom_host::serialization_call,
+    super::super::dom_host::document_call,
+    super::super::dom_host::document_creation_call,
+    super::super::dom_host::node_identity_call,
+    super::super::dom_host::node_creation_call,
+    super::super::dom_host::lookup_call,
+    super::super::shadow_host::shadow_root_call,
+    super::super::shadow_host::shadow_attribute_call,
+    super::super::shadow_host::shadow_registry_call,
+    super::super::shadow_host::slot_call,
     super::super::cssom_host::cssom_host_call,
     super::super::style_host::style_host_call,
     super::super::viewport_host::viewport_host_call,
-    super::super::mutation_host::mutation_host_call,
+    super::super::parser_writes::dispatch,
+    super::super::document_streams::dispatch,
+    super::super::mutation_host::tree_mutation_call,
+    super::super::mutation_host::markup_mutation_call,
     |operation, args, state| {
         super::super::text_encoding_host::text_encoding_host_call(
             operation,
@@ -61,7 +104,12 @@ const HANDLERS: &[Handler] = &[
         compression_host::dispatch(operation, args, &mut state.compression_streams)
     },
     super::super::history_host::history_host_call,
-    dom_queries::dispatch,
+    dom_queries::tree_call,
+    dom_queries::tree_relation_call,
+    dom_queries::selector_call,
+    dom_queries::node_state_call,
+    browsing_context_call,
+    environment_call,
 ];
 
 /// The handler that answered each operation. Only answered names are kept, so

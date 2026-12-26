@@ -6,36 +6,43 @@ use crate::limits::MAX_DOM_TREE_MUTATIONS_PER_TASK;
 mod scripts;
 mod text;
 
-pub(super) fn mutation_host_call(
+/// Moves nodes, replaces text, and starts scripts that a move connected.
+pub(super) fn tree_mutation_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if let Some(value) = super::parser_writes::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    if let Some(value) = super::document_streams::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    let value = match operation {
-        "prepareInsertedScript" => scripts::prepare(args, state)?,
-        "appendChild" => append_child(args, state)?,
-        "insertBefore" => insert_before(args, state)?,
-        "removeChild" => remove_child(args, state),
-        "remove" => remove(args, state),
-        "adoptNode" => adopt_node(args, state),
-        "textSet" => text::set(args, state)?,
-        "attrSet" => super::attribute_host::set_attribute(args, state)?,
-        "attrSetNs" => super::attribute_host::set_attribute_ns(args, state, false)?,
-        "attrReplaceNs" => super::attribute_host::set_attribute_ns(args, state, true)?,
-        "attrRemove" => super::attribute_host::remove_attribute(args, state)?,
-        "attrRemoveNs" => super::attribute_host::remove_attribute_ns(args, state)?,
-        "innerHtmlSet" => set_inner_html(args, state)?,
-        "innerHtmlAppend" => append_inner_html(args, state)?,
-        "parseHtmlFragment" => parse_html_fragment(args, state)?,
+    let result = match operation {
+        "prepareInsertedScript" => scripts::prepare(args, state),
+        "appendChild" => append_child(args, state),
+        "insertBefore" => insert_before(args, state),
+        "removeChild" => Ok(remove_child(args, state)),
+        "remove" => Ok(remove(args, state)),
+        "adoptNode" => Ok(adopt_node(args, state)),
+        "textSet" => text::set(args, state),
         _ => return Ok(None),
     };
-    Ok(Some(value))
+    result.map(Some)
+}
+
+/// Writes attributes and parses markup into the tree.
+pub(super) fn markup_mutation_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let result = match operation {
+        "attrSet" => super::attribute_host::set_attribute(args, state),
+        "attrSetNs" => super::attribute_host::set_attribute_ns(args, state, false),
+        "attrReplaceNs" => super::attribute_host::set_attribute_ns(args, state, true),
+        "attrRemove" => super::attribute_host::remove_attribute(args, state),
+        "attrRemoveNs" => super::attribute_host::remove_attribute_ns(args, state),
+        "innerHtmlSet" => set_inner_html(args, state),
+        "innerHtmlAppend" => append_inner_html(args, state),
+        "parseHtmlFragment" => parse_html_fragment(args, state),
+        _ => return Ok(None),
+    };
+    result.map(Some)
 }
 
 pub(super) fn enforce_tree_budget_for_operation(
@@ -273,13 +280,7 @@ fn mutate_inner_html(args: &[JsValue], state: &mut HostState, append: bool) -> J
         for removed in &removed {
             state.record_removed_subtree(removed);
         }
-        let kind = if removed.iter().any(subtree_contains_style)
-            || node.as_ref().is_some_and(subtree_contains_style)
-        {
-            MutationKind::Stylesheet
-        } else {
-            MutationKind::ChildList
-        };
+        let kind = markup_change_kind(&removed, node.as_ref());
         state.record_mutation(node.as_ref(), kind);
         if let Some(node) = node {
             let action = if append { "append" } else { "replace" };
@@ -287,6 +288,14 @@ fn mutate_inner_html(args: &[JsValue], state: &mut HostState, append: bool) -> J
         }
     }
     Ok(JsValue::from(changed))
+}
+
+fn markup_change_kind(removed: &[NodeRef], node: Option<&NodeRef>) -> MutationKind<'static> {
+    if removed.iter().any(subtree_contains_style) || node.is_some_and(subtree_contains_style) {
+        MutationKind::Stylesheet
+    } else {
+        MutationKind::ChildList
+    }
 }
 
 fn parse_html_fragment(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {

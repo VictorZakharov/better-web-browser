@@ -4,7 +4,9 @@
 
 use crate::engine::css::font_family::{self, Family};
 use crate::engine::font::WebFontFace;
+use crate::engine::font::sources;
 use crate::engine::font::unicode_ranges::UnicodeRanges;
+
 use crate::engine::script::{JsNativeError, JsResult, JsValue};
 
 pub(super) fn family(value: &str) -> Option<String> {
@@ -19,122 +21,122 @@ pub(super) fn family(value: &str) -> Option<String> {
 }
 
 pub(super) fn dispatch(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue>> {
-    if operation == "fontFaceFeaturesSerialize" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        return Ok(Some(
-            crate::engine::css::FontFeatures::specified_css_text(&value)
-                .map_or(JsValue::Null, JsValue::from),
-        ));
-    }
-    if operation == "fontFaceSourceURLs" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        return Ok(Some(crate::engine::font::sources::parse(&value).map_or(
-            JsValue::Null,
-            |sources| {
-                JsValue::Array(
-                    sources
-                        .into_iter()
-                        .filter_map(|source| match source {
-                            crate::engine::font::sources::FontSource::Url(url) => {
-                                Some(JsValue::from(url))
-                            }
-                            crate::engine::font::sources::FontSource::Local(_) => None,
-                        })
-                        .collect(),
-                )
-            },
-        )));
-    }
-    if operation == "fontFaceRangeSerialize" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        return Ok(Some(
-            crate::engine::font::unicode_ranges::UnicodeRanges::parse(&value)
-                .map_or(JsValue::Null, |ranges| JsValue::from(ranges.serialize())),
-        ));
-    }
-    if operation == "fontFaceSerializeFamily" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        if value.len() > 1024 {
-            return Ok(Some(JsValue::Null));
+    let answer: fn(&str) -> JsValue = match operation {
+        "fontFaceFeaturesSerialize" => |value| {
+            crate::engine::css::FontFeatures::specified_css_text(value)
+                .map_or(JsValue::Null, JsValue::from)
+        },
+        "fontFaceSourceURLs" => source_urls,
+        "fontFaceRangeSerialize" => |value| {
+            UnicodeRanges::parse(value)
+                .map_or(JsValue::Null, |ranges| JsValue::from(ranges.serialize()))
+        },
+        "fontFaceSerializeFamily" => serialize_family,
+        "fontFaceFamilyValid" => {
+            |value| JsValue::Boolean(value.len() <= 1024 && family(value).is_some())
         }
-        if family(&value).as_deref() == Some(value.as_str()) {
-            return Ok(Some(JsValue::from(value)));
-        }
-        let mut serialized = String::new();
-        cssparser::serialize_string(&value, &mut serialized).expect("writing a String cannot fail");
-        return Ok(Some(JsValue::from(serialized)));
+        "fontFaceMatch" => return match_faces(args).map(Some),
+        _ => return Ok(None),
+    };
+    let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
+    Ok(Some(answer(&value)))
+}
+
+fn source_urls(value: &str) -> JsValue {
+    let Some(sources) = sources::parse(value) else {
+        return JsValue::Null;
+    };
+    JsValue::Array(
+        sources
+            .into_iter()
+            .filter_map(|source| match source {
+                sources::FontSource::Url(url) => Some(JsValue::from(url)),
+                sources::FontSource::Local(_) => None,
+            })
+            .collect(),
+    )
+}
+
+fn serialize_family(value: &str) -> JsValue {
+    if value.len() > 1024 {
+        return JsValue::Null;
     }
-    if operation == "fontFaceFamilyValid" {
-        let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
-        return Ok(Some(JsValue::Boolean(
-            value.len() <= 1024 && family(&value).is_some(),
-        )));
+    if family(value).as_deref() == Some(value) {
+        return JsValue::from(value.to_string());
     }
-    if operation != "fontFaceMatch" {
-        return Ok(None);
-    }
+    let mut serialized = String::new();
+    cssparser::serialize_string(value, &mut serialized).expect("writing a String cannot fail");
+    JsValue::from(serialized)
+}
+
+fn match_faces(args: &[JsValue]) -> JsResult<JsValue> {
     let value = args.get(1).map(JsValue::string_value).unwrap_or_default();
     let Some(JsValue::Array(faces)) = args.get(2) else {
-        return Ok(Some(JsValue::Null));
+        return Ok(JsValue::Null);
     };
     if value.len() > 8192 || faces.len() > 4096 {
         return Err(JsNativeError::range()
             .with_message("FontFaceSet query exceeds the matching budget")
             .into());
     }
-    let Some(spec) = font_family::parse_canvas_font(&value) else {
-        return Ok(Some(JsValue::Null));
-    };
-    let Some(families) = font_family::parse(&spec.family) else {
-        return Ok(Some(JsValue::Null));
-    };
-    let Some(faces) = faces.iter().map(face).collect::<Option<Vec<_>>>() else {
-        return Ok(Some(JsValue::Null));
-    };
     let text = args
         .get(3)
         .map(JsValue::string_value)
         .unwrap_or_else(|| " ".into());
+    let matches = matching_indexes(&value, faces, &text);
+    Ok(matches.map_or(JsValue::Null, |matches| {
+        JsValue::Array(
+            matches
+                .into_iter()
+                .map(|index| JsValue::from(index as u32))
+                .collect(),
+        )
+    }))
+}
+
+/// The best faces of each named family that cover some of the text, or `None` for an
+/// invalid font or face.
+fn matching_indexes(font: &str, faces: &[JsValue], text: &str) -> Option<Vec<usize>> {
+    let spec = font_family::parse_canvas_font(font)?;
+    let families = font_family::parse(&spec.family)?;
+    let faces = faces.iter().map(face).collect::<Option<Vec<_>>>()?;
     let mut matches = Vec::new();
     for requested in families {
         let Family::Named(requested) = requested else {
             continue;
         };
-        let ranked = faces
-            .iter()
-            .enumerate()
-            .filter(|(_, face)| face.face.family.eq_ignore_ascii_case(&requested))
-            .map(|(index, face)| {
-                let weight = face.face.weight_match_rank(spec.weight);
-                (
-                    index,
-                    (
-                        u8::from(face.face.italic != spec.italic),
-                        weight.0,
-                        weight.1,
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        let best = ranked
-            .iter()
-            .map(|(_, rank)| *rank)
-            .min_by(|a, b| a.partial_cmp(b).unwrap());
-        for (index, rank) in ranked {
-            if Some(rank) == best
-                && faces[index].ranges.intersects(&text)
-                && !matches.contains(&index)
-            {
+        for index in best_faces(&faces, &requested, spec.weight, spec.italic) {
+            if faces[index].ranges.intersects(text) && !matches.contains(&index) {
                 matches.push(index);
             }
         }
     }
-    Ok(Some(JsValue::Array(
-        matches
-            .into_iter()
-            .map(|index| JsValue::from(index as u32))
-            .collect(),
-    )))
+    Some(matches)
+}
+
+/// The indexes of a family's faces that are closest to a weight and style.
+fn best_faces(faces: &[MatchingFace], family: &str, weight: u16, italic: bool) -> Vec<usize> {
+    let ranked = faces
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| face.face.family.eq_ignore_ascii_case(family))
+        .map(|(index, face)| {
+            let (group, distance) = face.face.weight_match_rank(weight);
+            (
+                index,
+                (u8::from(face.face.italic != italic), group, distance),
+            )
+        })
+        .collect::<Vec<_>>();
+    let best = ranked
+        .iter()
+        .map(|(_, rank)| *rank)
+        .min_by(|a, b| a.partial_cmp(b).unwrap());
+    ranked
+        .into_iter()
+        .filter(|(_, rank)| Some(*rank) == best)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 struct MatchingFace {

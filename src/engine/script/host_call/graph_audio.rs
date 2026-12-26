@@ -25,66 +25,69 @@ pub(super) fn dispatch(
     if let Some(reply) = rendering::dispatch(operation, args, state)? {
         return Ok(Some(reply));
     }
-    match operation {
-        "audioContextAllowed" => Ok(Some(JsValue::from(
-            state.audio_activated && !state.embedded,
-        ))),
-        "audioGraphQueue" => {
-            if state.embedded || !state.audio_activated {
-                return Ok(Some(JsValue::from(false)));
-            }
-            let stream_id = positive_integer(args, 1, "stream ID")?;
-            let format = GraphPcmFormat {
-                sample_rate: positive_integer(args, 2, "sample rate")?,
-                channels: u16::try_from(positive_integer(args, 3, "channel count")?).map_err(
-                    |_| JsNativeError::range().with_message("channel count is out of range"),
-                )?,
-            };
-            let pcm = args.get(4).and_then(JsValue::as_bytes).ok_or_else(|| {
-                JsNativeError::typ().with_message("graph PCM must be a typed array")
-            })?;
-            format.validate(pcm.len()).map_err(|_| {
-                JsNativeError::range().with_message("graph PCM format or byte count is invalid")
-            })?;
-            // A single in-flight chunk is enough: the renderer owns retries after this handoff.
-            // This also bounds memory before ScriptOutcome reaches the renderer admission path.
-            if state
-                .pending_graph_audio_actions
-                .iter()
-                .any(|action| matches!(action, ScriptGraphAudioAction::Queue { .. }))
-            {
-                return Ok(Some(JsValue::from(false)));
-            }
-            state
-                .pending_graph_audio_actions
-                .push(ScriptGraphAudioAction::Queue {
-                    stream_id,
-                    format,
-                    pcm: pcm.to_vec(),
-                });
-            Ok(Some(JsValue::from(true)))
-        }
-        "audioGraphClose" => {
-            let stream_id = positive_integer(args, 1, "stream ID")?;
-            if state.pending_graph_audio_actions.iter().any(|action| {
+    let reply = match operation {
+        "audioContextAllowed" => Ok(JsValue::from(state.audio_activated && !state.embedded)),
+        "audioGraphQueue" => queue(args, state),
+        "audioGraphClose" => close(args, state),
+        _ => return Ok(None),
+    };
+    reply.map(Some)
+}
+
+fn queue(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    if state.embedded || !state.audio_activated {
+        return Ok(JsValue::from(false));
+    }
+    let stream_id = positive_integer(args, 1, "stream ID")?;
+    let format = GraphPcmFormat {
+        sample_rate: positive_integer(args, 2, "sample rate")?,
+        channels: u16::try_from(positive_integer(args, 3, "channel count")?)
+            .map_err(|_| JsNativeError::range().with_message("channel count is out of range"))?,
+    };
+    let pcm = args
+        .get(4)
+        .and_then(JsValue::as_bytes)
+        .ok_or_else(|| JsNativeError::typ().with_message("graph PCM must be a typed array"))?;
+    format.validate(pcm.len()).map_err(|_| {
+        JsNativeError::range().with_message("graph PCM format or byte count is invalid")
+    })?;
+    // A single in-flight chunk is enough: the renderer owns retries after this handoff.
+    // This also bounds memory before ScriptOutcome reaches the renderer admission path.
+    if state
+        .pending_graph_audio_actions
+        .iter()
+        .any(|action| matches!(action, ScriptGraphAudioAction::Queue { .. }))
+    {
+        return Ok(JsValue::from(false));
+    }
+    state
+        .pending_graph_audio_actions
+        .push(ScriptGraphAudioAction::Queue {
+            stream_id,
+            format,
+            pcm: pcm.to_vec(),
+        });
+    Ok(JsValue::from(true))
+}
+
+fn close(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let stream_id = positive_integer(args, 1, "stream ID")?;
+    if state.pending_graph_audio_actions.iter().any(|action| {
                 matches!(action, ScriptGraphAudioAction::Close { stream_id: id } if *id == stream_id)
             }) {
-                return Ok(Some(JsValue::from(true)));
-            }
-            if state
-                .pending_graph_audio_actions
-                .iter()
-                .any(|action| matches!(action, ScriptGraphAudioAction::Close { .. }))
-            {
-                return Ok(Some(JsValue::from(false)));
-            }
-            state
-                .pending_graph_audio_actions
-                .push(ScriptGraphAudioAction::Close { stream_id });
-            Ok(Some(JsValue::from(true)))
-        }
-        _ => Ok(None),
+        return Ok(JsValue::from(true));
     }
+    if state
+        .pending_graph_audio_actions
+        .iter()
+        .any(|action| matches!(action, ScriptGraphAudioAction::Close { .. }))
+    {
+        return Ok(JsValue::from(false));
+    }
+    state
+        .pending_graph_audio_actions
+        .push(ScriptGraphAudioAction::Close { stream_id });
+    Ok(JsValue::from(true))
 }
 
 #[cfg(test)]
