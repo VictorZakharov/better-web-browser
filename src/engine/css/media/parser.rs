@@ -56,40 +56,13 @@ fn parse_query(tokens: &[Token]) -> MediaQuery {
     if tokens.is_empty() {
         return MediaQuery::Invalid;
     }
-    let mut first = 0;
-    let mut negated = false;
-    let mut only = false;
-    if let Token::Ident(ident) = &tokens[0] {
-        match ident.as_str() {
-            "not" => {
-                negated = true;
-                first += 1;
-            }
-            "only" => {
-                only = true;
-                first += 1;
-            }
-            _ => {}
-        }
-    }
-    if let Some(Token::Ident(name)) = tokens.get(first)
+    let negated = is_ident(tokens.first(), "not");
+    let only = is_ident(tokens.first(), "only");
+    let rest = &tokens[usize::from(negated || only)..];
+    if let [Token::Ident(name), tail @ ..] = rest
         && valid_media_type(name)
     {
-        let condition = if first + 1 == tokens.len() {
-            None
-        } else if is_ident(tokens.get(first + 1), "and") {
-            parse_condition(&tokens[first + 2..], false, 0)
-        } else {
-            return MediaQuery::Invalid;
-        };
-        if first + 1 < tokens.len() && condition.is_none() {
-            return MediaQuery::Invalid;
-        }
-        return MediaQuery::Type {
-            name: name.clone(),
-            condition,
-            negated,
-        };
+        return parse_typed_query(name, negated, tail);
     }
     if only {
         return MediaQuery::Invalid;
@@ -97,6 +70,26 @@ fn parse_query(tokens: &[Token]) -> MediaQuery {
     parse_condition(tokens, true, 0)
         .map(MediaQuery::Condition)
         .unwrap_or(MediaQuery::Invalid)
+}
+
+/// A media type and what follows it: nothing, or `and` with a condition.
+fn parse_typed_query(name: &str, negated: bool, tail: &[Token]) -> MediaQuery {
+    let condition = if tail.is_empty() {
+        None
+    } else {
+        let condition = is_ident(tail.first(), "and")
+            .then(|| parse_condition(&tail[1..], false, 0))
+            .flatten();
+        if condition.is_none() {
+            return MediaQuery::Invalid;
+        }
+        condition
+    };
+    MediaQuery::Type {
+        name: name.to_string(),
+        condition,
+        negated,
+    }
 }
 
 fn valid_media_type(name: &str) -> bool {
@@ -115,32 +108,37 @@ fn parse_condition(tokens: &[Token], allow_or: bool, depth: usize) -> Option<Con
     if depth >= MAX_CONDITION_DEPTH {
         return None;
     }
-    if is_ident(tokens.first(), "not") {
-        if tokens.len() != 2 {
-            return None;
-        }
-        return Some(Condition::Not(Box::new(parse_term(&tokens[1], depth + 1)?)));
+    if !is_ident(tokens.first(), "not") {
+        return parse_combination(tokens, allow_or, depth);
     }
-    let mut terms = vec![parse_term(tokens.first()?, depth + 1)?];
-    let mut connector = None;
-    let mut cursor = 1;
-    while cursor < tokens.len() {
-        let current = match tokens.get(cursor)? {
-            Token::Ident(ident) if ident == "and" => "and",
-            Token::Ident(ident) if ident == "or" && allow_or => "or",
-            _ => return None,
+    let [_, term] = tokens else {
+        return None;
+    };
+    Some(Condition::Not(Box::new(parse_term(term, depth + 1)?)))
+}
+
+/// One term, or terms that are all joined by the same operator.
+fn parse_combination(tokens: &[Token], allow_or: bool, depth: usize) -> Option<Condition> {
+    let (first, rest) = tokens.split_first()?;
+    let mut terms = vec![parse_term(first, depth + 1)?];
+    let operator = rest.first();
+    let is_and = is_ident(operator, "and");
+    if operator.is_some() && !is_and && !(allow_or && is_ident(operator, "or")) {
+        return None;
+    }
+    for pair in rest.chunks(2) {
+        let [next, term] = pair else {
+            return None;
         };
-        if connector.is_some_and(|previous| previous != current) {
+        if Some(next) != operator {
             return None;
         }
-        connector = Some(current);
-        terms.push(parse_term(tokens.get(cursor + 1)?, depth + 1)?);
-        cursor += 2;
+        terms.push(parse_term(term, depth + 1)?);
     }
-    match connector {
-        Some("and") => Some(Condition::And(terms)),
-        Some("or") => Some(Condition::Or(terms)),
-        _ => terms.pop(),
+    match operator {
+        None => terms.pop(),
+        Some(_) if is_and => Some(Condition::And(terms)),
+        Some(_) => Some(Condition::Or(terms)),
     }
 }
 

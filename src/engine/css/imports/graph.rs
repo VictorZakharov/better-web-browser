@@ -94,89 +94,111 @@ impl Graph<'_, '_> {
         parent_layer: &[LayerSegment],
         parent_scopes: &[String],
     ) {
-        let environment = self.environment;
         for (index, import) in imports.iter().enumerate() {
             self.occurrence.push(index);
-            // A statement before this import participates in layer order even when
-            // the import's media/supports condition is false or its fetch fails.
-            for declared in &import.preceding_layers {
-                let mut path = parent_layer.to_vec();
-                path.extend(declared.iter().cloned());
-                self.result
-                    .layer_declarations
-                    .push((self.result.sheets.len(), path));
-            }
-            let overridden = self.overrides.iter().find(|s| s.path == self.occurrence);
-            let mut effective = import.clone();
-            if let Some(sheet) = overridden {
-                effective.media.clone_from(&sheet.media);
-            }
-            if !effective.matches(environment) || overridden.is_some_and(|s| s.disabled) {
-                self.occurrence.pop();
-                continue;
-            }
-            let mut layer_prefix = parent_layer.to_vec();
-            let mut scope_prefixes = parent_scopes.to_vec();
-            if let Some(scope) = &import.scope {
-                scope_prefixes.push(scope.clone());
-            }
-            if let Some(name) = import.layer.as_deref() {
-                if name.is_empty() {
-                    layer_prefix.push(LayerSegment::ImportAnonymous(self.next_anonymous));
-                    self.next_anonymous = self.next_anonymous.saturating_add(1);
-                } else if let Some(parsed) = crate::engine::css::layers::parse_layer_name(name) {
-                    layer_prefix.extend(parsed);
-                }
-                self.result
-                    .layer_declarations
-                    .push((self.result.sheets.len(), layer_prefix.clone()));
-            }
-            if self.remaining == 0 || self.path.len() >= crate::limits::MAX_CSS_NESTING_DEPTH {
+            let within_limits = self.visit_import(base, import, parent_layer, parent_scopes);
+            self.occurrence.pop();
+            if !within_limits {
                 self.result.truncated = true;
-                self.occurrence.pop();
                 return;
             }
-            self.remaining -= 1;
-            let Some(url) = resolve(base, &import.href) else {
-                self.occurrence.pop();
-                continue;
-            };
-            if self.path.contains(&url) {
-                self.occurrence.pop();
-                continue;
-            }
-            let sheet = self.loaded.get(url.as_str()).copied();
-            if sheet.is_some_and(|sheet| self.path.contains(&sheet.base_url)) {
-                self.occurrence.pop();
-                continue;
-            }
-            self.result.urls.push(url.clone());
-            if let Some(sheet) = sheet {
-                let sheet = if let Some(overridden) = overridden {
-                    let mut copy = sheet.clone();
-                    copy.source.clone_from(&overridden.source);
-                    copy.imports = parse(&copy.source);
-                    Cow::Owned(copy)
-                } else {
-                    Cow::Borrowed(sheet)
-                };
-                self.path.push(url);
-                self.path.push(sheet.base_url.clone());
-                self.visit(
-                    &sheet.base_url,
-                    &sheet.imports,
-                    &layer_prefix,
-                    &scope_prefixes,
-                );
-                self.path.pop();
-                self.path.pop();
-                self.result.sheets.push(ExpandedSheet {
-                    sheet,
-                    layer_prefix,
-                    scope_prefixes,
-                });
-            }
-            self.occurrence.pop();
         }
+    }
+
+    /// Returns false when the occurrence limits stop the expansion of this sheet.
+    fn visit_import(
+        &mut self,
+        base: &str,
+        import: &Import,
+        parent_layer: &[LayerSegment],
+        parent_scopes: &[String],
+    ) -> bool {
+        // A statement before this import participates in layer order even when
+        // the import's media/supports condition is false or its fetch fails.
+        for declared in &import.preceding_layers {
+            let mut path = parent_layer.to_vec();
+            path.extend(declared.iter().cloned());
+            self.declare_layer(path);
+        }
+        let overridden = self.overrides.iter().find(|s| s.path == self.occurrence);
+        let mut effective = import.clone();
+        if let Some(sheet) = overridden {
+            effective.media.clone_from(&sheet.media);
+        }
+        if !effective.matches(self.environment) || overridden.is_some_and(|s| s.disabled) {
+            return true;
+        }
+        let layer_prefix = self.layer_prefix(import, parent_layer);
+        if self.remaining == 0 || self.path.len() >= crate::limits::MAX_CSS_NESTING_DEPTH {
+            return false;
+        }
+        self.remaining -= 1;
+        if let Some(url) = resolve(base, &import.href) {
+            let mut scope_prefixes = parent_scopes.to_vec();
+            scope_prefixes.extend(import.scope.clone());
+            self.visit_sheet(url, overridden, layer_prefix, scope_prefixes);
+        }
+        true
+    }
+
+    fn declare_layer(&mut self, path: LayerPath) {
+        let position = self.result.sheets.len();
+        self.result.layer_declarations.push((position, path));
+    }
+
+    fn layer_prefix(&mut self, import: &Import, parent: &[LayerSegment]) -> LayerPath {
+        let mut prefix = parent.to_vec();
+        if let Some(name) = import.layer.as_deref() {
+            if name.is_empty() {
+                prefix.push(LayerSegment::ImportAnonymous(self.next_anonymous));
+                self.next_anonymous = self.next_anonymous.saturating_add(1);
+            } else if let Some(parsed) = crate::engine::css::layers::parse_layer_name(name) {
+                prefix.extend(parsed);
+            }
+            self.declare_layer(prefix.clone());
+        }
+        prefix
+    }
+
+    fn visit_sheet(
+        &mut self,
+        url: String,
+        overridden: Option<&SheetOverride>,
+        layer_prefix: LayerPath,
+        scope_prefixes: Vec<String>,
+    ) {
+        let sheet = self.loaded.get(url.as_str()).copied();
+        if self.path.contains(&url)
+            || sheet.is_some_and(|sheet| self.path.contains(&sheet.base_url))
+        {
+            return;
+        }
+        self.result.urls.push(url.clone());
+        let Some(sheet) = sheet else {
+            return;
+        };
+        let sheet = if let Some(overridden) = overridden {
+            let mut copy = sheet.clone();
+            copy.source.clone_from(&overridden.source);
+            copy.imports = parse(&copy.source);
+            Cow::Owned(copy)
+        } else {
+            Cow::Borrowed(sheet)
+        };
+        self.path.push(url);
+        self.path.push(sheet.base_url.clone());
+        self.visit(
+            &sheet.base_url,
+            &sheet.imports,
+            &layer_prefix,
+            &scope_prefixes,
+        );
+        self.path.pop();
+        self.path.pop();
+        self.result.sheets.push(ExpandedSheet {
+            sheet,
+            layer_prefix,
+            scope_prefixes,
+        });
     }
 }

@@ -4,6 +4,7 @@ use super::layers::{
     LayerEvent, LayerPath, LayerSegment, layer_prelude, parse_layer_name, parse_layer_statement,
 };
 use super::media::MediaEnvironment;
+use super::syntax::{Unquoted, closing_bracket};
 use super::*;
 use crate::limits::{
     MAX_CSS_DECLARATIONS_PER_RULE, MAX_CSS_NESTING_DEPTH, MAX_CSS_RULES_PER_STYLESHEET,
@@ -13,6 +14,7 @@ use std::rc::Rc;
 mod comments;
 mod declarations;
 pub(crate) mod font_faces;
+mod groups;
 mod log;
 pub(super) use comments::strip_comments;
 pub(crate) mod keyframes;
@@ -22,6 +24,7 @@ mod scope;
 mod shadow_selectors;
 mod style_selectors;
 pub(super) use declarations::parse_declarations;
+use groups::Group;
 pub(super) use log::{ParseLog, RuleBlocks};
 pub(super) use scope::CssScope;
 pub(crate) use scope::import_scope_prelude;
@@ -187,63 +190,41 @@ pub(super) fn parse_stylesheet_with_layer_events(
     }
     parse_rule_list(
         &css,
-        base_url,
-        media_environment,
-        next_order,
-        output,
-        scope,
         0,
-        rule_limit,
         &[],
-        &import_scopes,
-        false,
-        implicit_scope_root,
-        &mut next_anonymous,
-        log,
+        &mut nesting::Context {
+            base_url,
+            environment: media_environment,
+            next_order,
+            output,
+            scope,
+            css_scopes: &import_scopes,
+            relative_scope_selectors: false,
+            implicit_scope_root,
+            rule_limit,
+            next_anonymous: &mut next_anonymous,
+            log,
+        },
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn parse_rule_list(
     css: &str,
-    base_url: &str,
-    media_environment: MediaEnvironment,
-    next_order: &mut u32,
-    output: &mut Vec<Rule>,
-    scope: RuleScope,
-    nesting_depth: usize,
-    rule_limit: usize,
-    current_layer: &[LayerSegment],
-    css_scopes: &[CssScope],
-    relative_scope_selectors: bool,
-    implicit_scope_root: Option<NodeId>,
-    next_anonymous: &mut u64,
-    log: &mut ParseLog<'_>,
+    depth: usize,
+    layer: &[LayerSegment],
+    context: &mut nesting::Context<'_, '_>,
 ) {
-    if nesting_depth >= MAX_CSS_NESTING_DEPTH || output.len() >= rule_limit {
+    if depth >= MAX_CSS_NESTING_DEPTH {
         return;
     }
     let mut cursor = 0;
-    while cursor < css.len() && output.len() < rule_limit {
+    while cursor < css.len() && !context.is_full() {
         cursor = skip_css_whitespace(css, cursor);
         if cursor >= css.len() {
             break;
         }
-        if css.as_bytes()[cursor] == b'@'
-            && let Some(semicolon) = find_css_delimiter(css, cursor, ';')
-            && find_css_delimiter(css, cursor, '{').is_none_or(|open| semicolon < open)
-        {
-            // CSS Syntax allows statement at-rules such as @charset and @import to end with a
-            // semicolon. They do not own the next qualified-rule block. Unknown statements are
-            // ignored here; resource loading handles imports separately.
-            let prelude = css[cursor..semicolon].trim();
-            if let Some(paths) = parse_layer_statement(prelude) {
-                for name in paths {
-                    let mut path = current_layer.to_vec();
-                    path.extend(name);
-                    log.push(LayerEvent::Declare(path));
-                }
-            }
+        if let Some(semicolon) = statement_end(css, cursor) {
+            context.declare_layers(css[cursor..semicolon].trim(), layer);
             cursor = semicolon + 1;
             continue;
         }
@@ -254,133 +235,74 @@ fn parse_rule_list(
         let Some(close) = find_matching_brace(css, open) else {
             break;
         };
-        let body = &css[open + 1..close];
-        if at_rule_prelude(prelude, "media").is_some() {
-            if media::media_matches_for_environment(prelude, media_environment) {
-                parse_rule_list(
-                    body,
-                    base_url,
-                    media_environment,
-                    next_order,
-                    output,
-                    scope,
-                    nesting_depth + 1,
-                    rule_limit,
-                    current_layer,
-                    css_scopes,
-                    relative_scope_selectors,
-                    implicit_scope_root,
-                    next_anonymous,
-                    log,
-                );
-            }
-        } else if at_rule_prelude(prelude, "supports").is_some() {
-            if supports::supports_matches(prelude) {
-                parse_rule_list(
-                    body,
-                    base_url,
-                    media_environment,
-                    next_order,
-                    output,
-                    scope,
-                    nesting_depth + 1,
-                    rule_limit,
-                    current_layer,
-                    css_scopes,
-                    relative_scope_selectors,
-                    implicit_scope_root,
-                    next_anonymous,
-                    log,
-                );
-            }
-        } else if let Some(name) = layer_prelude(prelude) {
-            let mut path = current_layer.to_vec();
-            if name.is_empty() {
-                path.push(LayerSegment::Anonymous(*next_anonymous));
-                *next_anonymous = next_anonymous.saturating_add(1);
-            } else if let Some(parsed) = parse_layer_name(name) {
-                path.extend(parsed);
-            } else {
-                cursor = close + 1;
-                continue;
-            }
-            log.push(LayerEvent::Declare(path.clone()));
-            parse_rule_list(
-                body,
-                base_url,
-                media_environment,
-                next_order,
-                output,
-                scope,
-                nesting_depth + 1,
-                rule_limit,
-                &path,
-                css_scopes,
-                relative_scope_selectors,
-                implicit_scope_root,
-                next_anonymous,
-                log,
-            );
-        } else if let Some(boundaries) = at_rule_prelude(prelude, "scope") {
-            if let Some(boundary) =
-                scope::parse_scope_prelude(boundaries, !css_scopes.is_empty(), implicit_scope_root)
-            {
-                let mut nested = css_scopes.to_vec();
-                nested.push(boundary);
-                scope::parse_scope_contents(
-                    body,
-                    nesting_depth + 1,
-                    current_layer,
-                    &mut nesting::Context {
-                        base_url,
-                        environment: media_environment,
-                        next_order,
-                        output,
-                        scope,
-                        css_scopes: &nested,
-                        relative_scope_selectors: true,
-                        implicit_scope_root,
-                        rule_limit,
-                        next_anonymous,
-                        log,
-                    },
-                );
-            }
-        } else if !prelude.starts_with('@') {
-            let scoped = relative_scope_selectors || !css_scopes.is_empty();
-            let offset = log.offset(prelude, body, scoped);
-            if offset.is_some_and(|offset| {
-                log.repeat(offset, current_layer, next_order, output, rule_limit)
-            }) {
-                cursor = close + 1;
-                continue;
-            }
-            let start = output.len();
-            nesting::parse_style_rule(
-                prelude,
-                body,
-                nesting_depth,
-                current_layer,
-                None,
-                &mut nesting::Context {
-                    base_url,
-                    environment: media_environment,
-                    next_order,
-                    output,
-                    scope,
-                    css_scopes,
-                    relative_scope_selectors,
-                    implicit_scope_root,
-                    rule_limit,
-                    next_anonymous,
-                    log,
-                },
-            );
-            if let Some(offset) = offset {
-                log.parsed(offset, start, output.len(), rule_limit);
+        parse_block(prelude, &css[open + 1..close], depth, layer, context);
+        cursor = close + 1;
+    }
+}
+
+/// The semicolon that ends a statement at-rule at `start`.
+///
+/// CSS Syntax allows statement at-rules such as @charset and @import to end with a
+/// semicolon. They do not own the next qualified-rule block. Unknown statements are
+/// ignored; resource loading handles imports separately.
+fn statement_end(css: &str, start: usize) -> Option<usize> {
+    if css.as_bytes()[start] != b'@' {
+        return None;
+    }
+    let semicolon = find_css_delimiter(css, start, ';')?;
+    find_css_delimiter(css, start, '{')
+        .is_none_or(|open| semicolon < open)
+        .then_some(semicolon)
+}
+
+fn parse_block(
+    prelude: &str,
+    body: &str,
+    depth: usize,
+    layer: &[LayerSegment],
+    context: &mut nesting::Context<'_, '_>,
+) {
+    match Group::of(prelude, context.environment) {
+        Group::Conditional(true) => parse_rule_list(body, depth + 1, layer, context),
+        Group::Conditional(false) | Group::Other => {}
+        Group::Layer(name) => {
+            if let Some(path) = context.enter_layer(layer, name) {
+                parse_rule_list(body, depth + 1, &path, context);
             }
         }
-        cursor = close + 1;
+        Group::Scope(boundaries) => {
+            let is_nested = !context.css_scopes.is_empty();
+            let root = context.implicit_scope_root;
+            if let Some(boundary) = scope::parse_scope_prelude(boundaries, is_nested, root) {
+                context.parse_scoped(boundary, body, depth + 1, layer);
+            }
+        }
+        Group::Style => parse_top_level_style(prelude, body, depth, layer, context),
+    }
+}
+
+fn parse_top_level_style(
+    prelude: &str,
+    body: &str,
+    depth: usize,
+    layer: &[LayerSegment],
+    context: &mut nesting::Context<'_, '_>,
+) {
+    let limit = context.rule_limit;
+    let scoped = context.relative_scope_selectors || !context.css_scopes.is_empty();
+    let offset = context.log.offset(prelude, body, scoped);
+    if offset.is_some_and(|offset| {
+        context
+            .log
+            .repeat(offset, layer, context.next_order, context.output, limit)
+    }) {
+        return;
+    }
+    let start = context.output.len();
+    nesting::parse_style_rule(prelude, body, depth, layer, None, context);
+    if let Some(offset) = offset {
+        let end = context.output.len();
+        context.log.parsed(offset, start, end, limit);
     }
 }
 

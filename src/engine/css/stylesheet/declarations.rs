@@ -43,41 +43,34 @@ fn mask_declaration_comments(body: &str) -> String {
     let mut chars = body.chars().peekable();
     let mut quote = None;
     while let Some(character) = chars.next() {
-        if let Some(delimiter) = quote {
-            output.push(character);
-            if character == '\\' {
-                if let Some(escaped) = chars.next() {
-                    output.push(escaped);
-                }
-            } else if character == delimiter {
-                quote = None;
-            }
-        } else if character == '"' || character == '\'' {
-            quote = Some(character);
-            output.push(character);
-        } else if character == '\\' {
-            output.push(character);
-            if let Some(escaped) = chars.next() {
-                output.push(escaped);
-            }
-        } else if character == '/' && chars.peek() == Some(&'*') {
+        if quote.is_none() && character == '/' && chars.peek() == Some(&'*') {
             chars.next();
             output.push_str("  ");
-            let mut previous = '\0';
-            for next in chars.by_ref() {
-                for _ in 0..next.len_utf8() {
-                    output.push(' ');
-                }
-                if previous == '*' && next == '/' {
-                    break;
-                }
-                previous = next;
-            }
-        } else {
-            output.push(character);
+            mask_comment(&mut chars, &mut output);
+            continue;
+        }
+        output.push(character);
+        match (quote, character) {
+            (_, '\\') => output.extend(chars.next()),
+            (Some(delimiter), _) if character == delimiter => quote = None,
+            (None, '"' | '\'') => quote = Some(character),
+            _ => {}
         }
     }
     output
+}
+
+fn mask_comment(chars: &mut impl Iterator<Item = char>, output: &mut String) {
+    let mut previous = '\0';
+    for next in chars {
+        for _ in 0..next.len_utf8() {
+            output.push(' ');
+        }
+        if previous == '*' && next == '/' {
+            break;
+        }
+        previous = next;
+    }
 }
 
 fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {

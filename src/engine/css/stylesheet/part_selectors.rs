@@ -1,12 +1,13 @@
 //! Parse the host-originating `::part(<ident>+)` subset of CSS Shadow §5.4.
 //! https://drafts.csswg.org/css-shadow-1/#part-pseudo
 
+use super::shadow_selectors::top_level_pseudo_element;
 use super::*;
 use crate::engine::css::selector_parser::parse_css_identifier;
 
 /// `Some(None)` means an ordinary selector; `None` means an invalid part selector.
 pub(super) fn parse_part_selector(source: &str) -> Option<Option<PartSelector>> {
-    let Some(start) = top_level_part_start(source) else {
+    let Some(start) = top_level_pseudo_element(source, "::part") else {
         return Some(None);
     };
     let open = start + "::part".len();
@@ -52,44 +53,4 @@ fn skip_space(input: &str, mut cursor: usize) -> usize {
         cursor += 1;
     }
     cursor
-}
-
-/// Detect a top-level pseudo-element, not text in an attribute or function.
-fn top_level_part_start(source: &str) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut quote = None;
-    let mut brackets = 0usize;
-    let mut parentheses = 0usize;
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        let byte = bytes[cursor];
-        if byte == b'\\' {
-            cursor = (cursor + 2).min(bytes.len());
-            continue;
-        }
-        if let Some(delimiter) = quote {
-            if byte == delimiter {
-                quote = None;
-            }
-        } else {
-            match byte {
-                b'\'' | b'"' => quote = Some(byte),
-                b'[' => brackets += 1,
-                b']' => brackets = brackets.saturating_sub(1),
-                b'(' if brackets == 0 => parentheses += 1,
-                b')' if brackets == 0 => parentheses = parentheses.saturating_sub(1),
-                b':' if brackets == 0
-                    && parentheses == 0
-                    && source[cursor..]
-                        .get(.."::part".len())
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("::part")) =>
-                {
-                    return Some(cursor);
-                }
-                _ => {}
-            }
-        }
-        cursor += 1;
-    }
-    None
 }

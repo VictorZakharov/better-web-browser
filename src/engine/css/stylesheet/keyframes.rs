@@ -44,26 +44,24 @@ pub(crate) fn offsets(value: &str) -> Option<Vec<f32>> {
         if result.len() == MAX_KEYFRAME_BLOCKS {
             return None;
         }
-        let mut input = ParserInput::new(part.trim());
-        let mut parser = Parser::new(&mut input);
-        let offset = match parser.next().ok()?.clone() {
-            Token::Ident(value) if value.eq_ignore_ascii_case("from") => 0.0,
-            Token::Ident(value) if value.eq_ignore_ascii_case("to") => 1.0,
-            Token::Percentage { unit_value, .. }
-                if unit_value.is_finite() && (0.0..=1.0).contains(&unit_value) =>
-            {
-                unit_value
-            }
-            _ => return None,
-        };
-        if !parser.is_exhausted() {
-            return None;
-        }
+        let offset = offset(part.trim())?;
         if !result.contains(&offset) {
             result.push(offset);
         }
     }
     (!result.is_empty()).then_some(result)
+}
+
+fn offset(value: &str) -> Option<f32> {
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    let offset = match parser.next().ok()?.clone() {
+        Token::Ident(value) if value.eq_ignore_ascii_case("from") => 0.0,
+        Token::Ident(value) if value.eq_ignore_ascii_case("to") => 1.0,
+        Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(&unit_value) => unit_value,
+        _ => return None,
+    };
+    parser.is_exhausted().then_some(offset)
 }
 
 pub(crate) fn block(source: &str) -> Option<KeyframeBlock> {

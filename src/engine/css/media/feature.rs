@@ -25,6 +25,19 @@ impl Comparison {
         }
     }
 
+    /// The operator at the start of a source, the longest one first.
+    fn at_start(source: &str) -> Option<Self> {
+        [
+            Self::LessEqual,
+            Self::GreaterEqual,
+            Self::Less,
+            Self::Greater,
+            Self::Equal,
+        ]
+        .into_iter()
+        .find(|operator| source.starts_with(operator.text()))
+    }
+
     fn text(self) -> &'static str {
         match self {
             Self::Less => "<",
@@ -116,28 +129,40 @@ fn canonical_ratio(value: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
+/// Whether a position is inside a string or right after a backslash.
+#[derive(Default)]
+struct Quoting {
+    quote: Option<char>,
+    escaped: bool,
+}
+
+impl Quoting {
+    fn advance(&mut self, character: char) {
+        if self.escaped {
+            self.escaped = false;
+        } else if character == '\\' {
+            self.escaped = true;
+        } else if self.quote == Some(character) {
+            self.quote = None;
+        } else if self.quote.is_none() && matches!(character, '\'' | '"') {
+            self.quote = Some(character);
+        }
+    }
+}
+
 fn without_comments(input: &str) -> Option<String> {
     let mut result = String::with_capacity(input.len());
     let mut cursor = 0;
-    let mut quote = None;
-    let mut escaped = false;
+    let mut quoting = Quoting::default();
     while cursor < input.len() {
-        if quote.is_none() && !escaped && input[cursor..].starts_with("/*") {
+        if quoting.quote.is_none() && !quoting.escaped && input[cursor..].starts_with("/*") {
             let end = input[cursor + 2..].find("*/")?;
             result.push(' ');
             cursor += end + 4;
         } else {
             let character = input[cursor..].chars().next()?;
             result.push(character);
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if quote == Some(character) {
-                quote = None;
-            } else if quote.is_none() && matches!(character, '\'' | '"') {
-                quote = Some(character);
-            }
+            quoting.advance(character);
             cursor += character.len_utf8();
         }
     }
@@ -146,11 +171,10 @@ fn without_comments(input: &str) -> Option<String> {
 
 fn normalized_whitespace(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
-    let mut quote = None;
-    let mut escaped = false;
+    let mut quoting = Quoting::default();
     let mut pending_space = false;
     for character in input.chars() {
-        if quote.is_none() && character.is_whitespace() {
+        if quoting.quote.is_none() && character.is_whitespace() {
             pending_space = true;
             continue;
         }
@@ -159,15 +183,7 @@ fn normalized_whitespace(input: &str) -> String {
         }
         pending_space = false;
         output.push(character);
-        if escaped {
-            escaped = false;
-        } else if character == '\\' {
-            escaped = true;
-        } else if quote == Some(character) {
-            quote = None;
-        } else if quote.is_none() && matches!(character, '\'' | '"') {
-            quote = Some(character);
-        }
+        quoting.advance(character);
     }
     output
 }
@@ -216,89 +232,93 @@ fn plain(name: &str, value: &str, environment: MediaEnvironment) -> Truth {
     if range_actual(&name, environment).is_some() {
         return range_feature(&name, &value, Comparison::Equal, environment);
     }
-    let actual = match name.as_str() {
-        "orientation" => {
-            // MQ4 defines a square viewport as portrait: height >= width.
-            if environment.viewport_width > environment.viewport_height {
-                "landscape"
-            } else {
-                "portrait"
-            }
-        }
-        "hover" | "any-hover" => "hover",
-        "pointer" | "any-pointer" => "fine",
-        "prefers-color-scheme" => {
-            if environment.prefers_dark_color_scheme {
-                "dark"
-            } else {
-                "light"
-            }
-        }
-        "prefers-reduced-motion" | "prefers-contrast" => "no-preference",
-        "forced-colors" => "none",
-        "display-mode" => "browser",
-        "update" => "fast",
-        "overflow-block" | "overflow-inline" => "scroll",
-        "color-gamut" => "srgb",
-        _ => return Truth::Unknown,
-    };
-    let recognized = match name.as_str() {
-        "orientation" => matches!(value.as_str(), "landscape" | "portrait"),
-        "hover" | "any-hover" => matches!(value.as_str(), "none" | "hover"),
-        "pointer" | "any-pointer" => matches!(value.as_str(), "none" | "coarse" | "fine"),
-        "prefers-color-scheme" => matches!(value.as_str(), "dark" | "light"),
-        "prefers-reduced-motion" => matches!(value.as_str(), "no-preference" | "reduce"),
-        "prefers-contrast" => {
-            matches!(value.as_str(), "no-preference" | "less" | "more" | "custom")
-        }
-        "forced-colors" => matches!(value.as_str(), "none" | "active"),
-        "display-mode" => matches!(
-            value.as_str(),
-            "browser" | "fullscreen" | "standalone" | "minimal-ui" | "window-controls-overlay"
-        ),
-        "update" => matches!(value.as_str(), "none" | "slow" | "fast"),
-        "overflow-block" => matches!(value.as_str(), "none" | "scroll" | "paged"),
-        "overflow-inline" => matches!(value.as_str(), "none" | "scroll"),
-        "color-gamut" => matches!(value.as_str(), "srgb" | "p3" | "rec2020"),
-        _ => false,
-    };
+    keyword_feature(&name, &value, environment)
+}
+
+/// The features with keyword values, and the values that they recognize.
+const KEYWORD_FEATURES: [(&str, &[&str]); 14] = [
+    ("orientation", &["landscape", "portrait"]),
+    ("hover", &["none", "hover"]),
+    ("any-hover", &["none", "hover"]),
+    ("pointer", &["none", "coarse", "fine"]),
+    ("any-pointer", &["none", "coarse", "fine"]),
+    ("prefers-color-scheme", &["dark", "light"]),
+    ("prefers-reduced-motion", &["no-preference", "reduce"]),
+    (
+        "prefers-contrast",
+        &["no-preference", "less", "more", "custom"],
+    ),
+    ("forced-colors", &["none", "active"]),
+    (
+        "display-mode",
+        &[
+            "browser",
+            "fullscreen",
+            "standalone",
+            "minimal-ui",
+            "window-controls-overlay",
+        ],
+    ),
+    ("update", &["none", "slow", "fast"]),
+    ("overflow-block", &["none", "scroll", "paged"]),
+    ("overflow-inline", &["none", "scroll"]),
+    ("color-gamut", &["srgb", "p3", "rec2020"]),
+];
+
+fn keyword_feature(name: &str, value: &str, environment: MediaEnvironment) -> Truth {
+    let mut features = KEYWORD_FEATURES.iter();
+    let recognized = features.any(|(known, values)| *known == name && values.contains(&value));
     if recognized {
-        truth(value == actual)
+        truth(value == actual_keyword(name, environment))
     } else {
         Truth::Unknown
     }
 }
 
-fn range(segments: &[&str], operators: &[Comparison], environment: MediaEnvironment) -> Truth {
-    match (segments, operators) {
-        ([name, value], [operator]) if range_actual(name, environment).is_some() => {
-            range_feature(name, value, *operator, environment)
-        }
-        ([value, name], [operator]) if range_actual(name, environment).is_some() => {
-            let Some(actual) = range_actual(name, environment) else {
-                return Truth::Unknown;
-            };
-            let Some(expected) = range_value(name, value, environment) else {
-                return Truth::Unknown;
-            };
-            truth(operator.compare(expected, actual))
-        }
-        ([lower, name, upper], [first, second])
-            if range_actual(name, environment).is_some() && same_direction(*first, *second) =>
-        {
-            let Some(actual) = range_actual(name, environment) else {
-                return Truth::Unknown;
-            };
-            let (Some(low), Some(high)) = (
-                range_value(name, lower, environment),
-                range_value(name, upper, environment),
-            ) else {
-                return Truth::Unknown;
-            };
-            truth(first.compare(low, actual) && second.compare(actual, high))
-        }
-        _ => Truth::Unknown,
+fn actual_keyword(name: &str, environment: MediaEnvironment) -> &'static str {
+    match name {
+        // MQ4 defines a square viewport as portrait: height >= width.
+        "orientation" if environment.viewport_width > environment.viewport_height => "landscape",
+        "orientation" => "portrait",
+        "prefers-color-scheme" if environment.prefers_dark_color_scheme => "dark",
+        "prefers-color-scheme" => "light",
+        _ => fixed_keyword(name),
     }
+}
+
+/// The value of a feature that does not depend on the environment.
+fn fixed_keyword(name: &str) -> &'static str {
+    match name {
+        "hover" | "any-hover" => "hover",
+        "pointer" | "any-pointer" => "fine",
+        "forced-colors" => "none",
+        "display-mode" => "browser",
+        "update" => "fast",
+        "overflow-block" | "overflow-inline" => "scroll",
+        "color-gamut" => "srgb",
+        _ => "no-preference",
+    }
+}
+
+fn range(segments: &[&str], operators: &[Comparison], environment: MediaEnvironment) -> Truth {
+    let actual = |name| range_actual(name, environment);
+    let result = match (segments, operators) {
+        ([name, value], [operator]) if actual(name).is_some() => {
+            return range_feature(name, value, *operator, environment);
+        }
+        ([value, name], [operator]) => actual(name).and_then(|actual| {
+            let expected = range_value(name, value, environment)?;
+            Some(operator.compare(expected, actual))
+        }),
+        ([lower, name, upper], [first, second]) if same_direction(*first, *second) => actual(name)
+            .and_then(|actual| {
+                let low = range_value(name, lower, environment)?;
+                let high = range_value(name, upper, environment)?;
+                Some(first.compare(low, actual) && second.compare(actual, high))
+            }),
+        _ => None,
+    };
+    result.map_or(Truth::Unknown, truth)
 }
 
 fn same_direction(first: Comparison, second: Comparison) -> bool {
@@ -342,43 +362,33 @@ fn comparisons(input: &str) -> Option<(Vec<&str>, Vec<Comparison>)> {
     let mut cursor = 0;
     let mut depth = 0_u32;
     while cursor < input.len() {
-        let character = input[cursor..].chars().next()?;
-        match character {
-            '(' => depth += 1,
-            ')' => depth = depth.checked_sub(1)?,
-            '<' | '>' | '=' if depth == 0 => {
-                let segment = input[start..cursor].trim();
-                if segment.is_empty() {
-                    return None;
-                }
-                segments.push(segment);
-                let equal = character != '=' && input.as_bytes().get(cursor + 1) == Some(&b'=');
-                let operator = match (character, equal) {
-                    ('<', false) => Comparison::Less,
-                    ('<', true) => Comparison::LessEqual,
-                    ('=', _) => Comparison::Equal,
-                    ('>', false) => Comparison::Greater,
-                    ('>', true) => Comparison::GreaterEqual,
-                    _ => unreachable!(),
-                };
-                operators.push(operator);
-                cursor += if equal { 2 } else { 1 };
-                start = cursor;
-                continue;
-            }
-            _ => {}
+        if depth == 0
+            && let Some(operator) = Comparison::at_start(&input[cursor..])
+        {
+            segments.push(non_empty(&input[start..cursor])?);
+            operators.push(operator);
+            cursor += operator.text().len();
+            start = cursor;
+            continue;
         }
+        let character = input[cursor..].chars().next()?;
+        depth = match character {
+            '(' => depth + 1,
+            ')' => depth.checked_sub(1)?,
+            _ => depth,
+        };
         cursor += character.len_utf8();
     }
-    if depth != 0 || operators.is_empty() || operators.len() > 2 {
+    if depth != 0 || !(1..=2).contains(&operators.len()) {
         return None;
     }
-    let last = input[start..].trim();
-    if last.is_empty() {
-        return None;
-    }
-    segments.push(last);
+    segments.push(non_empty(&input[start..])?);
     Some((segments, operators))
+}
+
+fn non_empty(segment: &str) -> Option<&str> {
+    let segment = segment.trim();
+    (!segment.is_empty()).then_some(segment)
 }
 
 fn truth(value: bool) -> Truth {

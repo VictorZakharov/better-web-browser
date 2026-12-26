@@ -3,6 +3,7 @@
 //! not a font declaration. https://drafts.csswg.org/css-fonts-4/#font-face-rule
 use super::*;
 use crate::engine::font::WebFontFace;
+use groups::Group;
 
 const MAX_CONNECTED_FACES: usize = 64;
 
@@ -73,18 +74,7 @@ fn rules(
                 crate::engine::font::descriptors::parse(body, base_url)
             });
         } else {
-            let active = if at_rule_prelude(prelude, "media").is_some() {
-                media::media_matches_for_environment(prelude, environment)
-            } else if at_rule_prelude(prelude, "supports").is_some() {
-                supports::supports_matches(prelude)
-            } else if let Some(name) = layer_prelude(prelude) {
-                name.is_empty() || parse_layer_name(name).is_some()
-            } else if let Some(boundaries) = at_rule_prelude(prelude, "scope") {
-                scope::parse_scope_prelude(boundaries, depth > 0, None).is_some()
-            } else {
-                false
-            };
-            if active {
+            if is_active(prelude, environment, depth) {
                 rules(body, base_url, environment, embedded, depth + 1, faces);
             }
         }
@@ -93,3 +83,14 @@ fn rules(
 
 #[cfg(test)]
 mod tests;
+
+fn is_active(prelude: &str, environment: MediaEnvironment, depth: usize) -> bool {
+    match Group::of(prelude, environment) {
+        Group::Conditional(applies) => applies,
+        Group::Layer(name) => name.is_empty() || parse_layer_name(name).is_some(),
+        Group::Scope(boundaries) => {
+            scope::parse_scope_prelude(boundaries, depth > 0, None).is_some()
+        }
+        Group::Style | Group::Other => false,
+    }
+}

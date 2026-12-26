@@ -4,6 +4,7 @@
 
 use cssparser::{ParseError, Parser, ParserInput, Token};
 
+use super::super::syntax::closing_bracket;
 use super::super::{Selector, parse_selector, parse_style_rule_selector, split_css_top_level};
 
 pub(super) fn supports(source: &str) -> bool {
@@ -58,39 +59,41 @@ fn inspect_syntax<'i>(
         if token.is_parse_error() {
             return Err(input.new_custom_error(()));
         }
-        match token {
-            Token::Delim('&') => supported = false,
-            Token::Function(ref name)
-                if name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") =>
-            {
-                supported &= input.parse_nested_block(|nested| {
-                    let start = nested.position();
-                    let recursively_supported = inspect_syntax(nested, depth + 1, inside_has)?;
-                    let arguments = nested.slice_from(start);
-                    let all_members_supported = split_css_top_level(arguments, ',').all(|part| {
-                        let part = part.trim();
-                        parse_selector(part).is_some_and(|selector| tree_supported(&selector))
-                    });
-                    Ok(recursively_supported && all_members_supported)
-                })?;
-            }
-            Token::Function(ref name) if name.eq_ignore_ascii_case("has") => {
-                // Selectors 4 forbids :has() nested anywhere within :has(), including
-                // through :is(), :where(), or :not(). The ordinary forgiving parser may
-                // discard the inner selector, but selector() must detect it as unsupported.
-                let contents_supported =
-                    input.parse_nested_block(|nested| inspect_syntax(nested, depth + 1, true))?;
-                supported &= !inside_has && contents_supported;
-            }
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock => {
-                supported &= input
-                    .parse_nested_block(|nested| inspect_syntax(nested, depth + 1, inside_has))?;
-            }
-            _ => {}
+        if matches!(token, Token::Delim('&')) {
+            supported = false;
+        } else if closing_bracket(&token).is_some() {
+            supported &= inspect_block(input, &token, depth + 1, inside_has)?;
         }
     }
     Ok(supported)
+}
+
+/// Inspects the contents of the block that `token` opened.
+fn inspect_block<'i>(
+    input: &mut Parser<'i, '_>,
+    token: &Token<'_>,
+    depth: usize,
+    inside_has: bool,
+) -> Result<bool, ParseError<'i, ()>> {
+    let is_function =
+        |wanted: &str| matches!(token, Token::Function(name) if name.eq_ignore_ascii_case(wanted));
+    if is_function("is") || is_function("where") {
+        return input.parse_nested_block(|nested| {
+            let start = nested.position();
+            let recursively_supported = inspect_syntax(nested, depth, inside_has)?;
+            let arguments = nested.slice_from(start);
+            let all_members_supported = split_css_top_level(arguments, ',').all(|part| {
+                let part = part.trim();
+                parse_selector(part).is_some_and(|selector| tree_supported(&selector))
+            });
+            Ok(recursively_supported && all_members_supported)
+        });
+    }
+    // Selectors 4 forbids :has() nested anywhere within :has(), including
+    // through :is(), :where(), or :not(). The ordinary forgiving parser may
+    // discard the inner selector, but selector() must detect it as unsupported.
+    let is_has = is_function("has");
+    let contents_supported =
+        input.parse_nested_block(|nested| inspect_syntax(nested, depth, inside_has || is_has))?;
+    Ok(contents_supported && !(inside_has && is_has))
 }

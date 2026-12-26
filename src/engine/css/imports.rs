@@ -2,6 +2,7 @@
 //! https://www.w3.org/TR/css-cascade-5/#at-import
 use super::layers::{LayerPath, parse_layer_name};
 use super::media::{MediaEnvironment, media_matches_for_environment};
+use super::syntax::closing_bracket;
 use crate::limits::{MAX_CSS_SOURCE_BYTES, bounded_utf8_prefix};
 use cssparser::{
     AtRuleParser, CowRcStr, ParseError, Parser, ParserInput, ParserState, QualifiedRuleParser,
@@ -108,71 +109,15 @@ impl<'i> AtRuleParser<'i> for ImportParser<'_> {
             return Err(input.new_custom_error(()));
         }
         let href = input.expect_url_or_string()?.to_string();
-        // Cascade 6 allows these three modifiers in any order, but no modifier
-        // can appear twice. The remaining token stream is the media-query list.
-        let mut layer = None;
-        let mut scope = None;
-        let mut supports = None;
-        loop {
-            if input
-                .try_parse(|p| p.expect_ident_matching("layer"))
-                .is_ok()
-            {
-                if layer.replace(String::new()).is_some() {
-                    return Err(input.new_custom_error(()));
-                }
-            } else if input
-                .try_parse(|p| p.expect_function_matching("layer"))
-                .is_ok()
-            {
-                let name = input.parse_nested_block(|p| condition_text(p, 0))?;
-                if parse_layer_name(&name).is_none() || layer.replace(name).is_some() {
-                    return Err(input.new_custom_error(()));
-                }
-            } else if input
-                .try_parse(|p| p.expect_ident_matching("scope"))
-                .is_ok()
-            {
-                if scope.replace(String::new()).is_some() {
-                    return Err(input.new_custom_error(()));
-                }
-            } else if input
-                .try_parse(|p| p.expect_function_matching("scope"))
-                .is_ok()
-            {
-                let contents = input.parse_nested_block(|p| condition_text(p, 0))?;
-                if super::stylesheet::import_scope_prelude(&contents).is_none()
-                    || scope.replace(contents).is_some()
-                {
-                    return Err(input.new_custom_error(()));
-                }
-            } else if input
-                .try_parse(|p| p.expect_function_matching("supports"))
-                .is_ok()
-            {
-                let condition = input.parse_nested_block(|p| condition_text(p, 0))?;
-                // `supports()` accepts either a full supports condition or a bare
-                // declaration, whose parentheses are implied by Cascade 6. A
-                // syntactically valid but unsupported feature is still an import;
-                // it simply does not fetch or apply the child sheet.
-                if condition.is_empty()
-                    || (!super::supports::supports_condition_valid(&condition)
-                        && !super::supports::supports_import_declaration_valid(&condition))
-                    || supports.replace(condition).is_some()
-                {
-                    return Err(input.new_custom_error(()));
-                }
-            } else {
-                break;
-            }
-        }
+        // The token stream that remains after the modifiers is the media-query list.
+        let modifiers = Modifiers::parse(input)?;
         let media = condition_text(input, 0)?;
         Ok(Some(Import {
             href,
             media,
-            supports,
-            layer,
-            scope,
+            supports: modifiers.supports,
+            layer: modifiers.layer,
+            scope: modifiers.scope,
             preceding_layers: std::mem::take(&mut self.pending_layers),
         }))
     }
@@ -196,6 +141,83 @@ impl<'i> AtRuleParser<'i> for ImportParser<'_> {
     }
 }
 
+/// Cascade 6 allows these three modifiers in any order, but no modifier can appear twice.
+#[derive(Default)]
+struct Modifiers {
+    layer: Option<String>,
+    scope: Option<String>,
+    supports: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Modifier {
+    Layer,
+    Scope,
+    Supports,
+}
+
+impl Modifiers {
+    fn parse<'i>(input: &mut Parser<'i, '_>) -> Result<Self, ParseError<'i, ()>> {
+        let mut modifiers = Self::default();
+        while let Ok((modifier, has_arguments)) = input.try_parse(Modifier::parse) {
+            let contents = if has_arguments {
+                input.parse_nested_block(|p| condition_text(p, 0))?
+            } else {
+                String::new()
+            };
+            let valid = !has_arguments || modifier.accepts(&contents);
+            if !valid || modifiers.slot(modifier).replace(contents).is_some() {
+                return Err(input.new_custom_error(()));
+            }
+        }
+        Ok(modifiers)
+    }
+
+    fn slot(&mut self, modifier: Modifier) -> &mut Option<String> {
+        match modifier {
+            Modifier::Layer => &mut self.layer,
+            Modifier::Scope => &mut self.scope,
+            Modifier::Supports => &mut self.supports,
+        }
+    }
+}
+
+impl Modifier {
+    /// A modifier's name, and whether its arguments follow. Only `supports` needs them.
+    fn parse<'i>(input: &mut Parser<'i, '_>) -> Result<(Self, bool), ParseError<'i, ()>> {
+        let (name, has_arguments) = match input.next()?.clone() {
+            Token::Ident(name) => (name, false),
+            Token::Function(name) => (name, true),
+            _ => return Err(input.new_custom_error(())),
+        };
+        if name.eq_ignore_ascii_case("layer") {
+            Ok((Self::Layer, has_arguments))
+        } else if name.eq_ignore_ascii_case("scope") {
+            Ok((Self::Scope, has_arguments))
+        } else if has_arguments && name.eq_ignore_ascii_case("supports") {
+            Ok((Self::Supports, has_arguments))
+        } else {
+            Err(input.new_custom_error(()))
+        }
+    }
+
+    fn accepts(self, arguments: &str) -> bool {
+        match self {
+            Self::Layer => parse_layer_name(arguments).is_some(),
+            Self::Scope => super::stylesheet::import_scope_prelude(arguments).is_some(),
+            // `supports()` accepts either a full supports condition or a bare
+            // declaration, whose parentheses are implied by Cascade 6. A
+            // syntactically valid but unsupported feature is still an import;
+            // it simply does not fetch or apply the child sheet.
+            Self::Supports => {
+                !arguments.is_empty()
+                    && (super::supports::supports_condition_valid(arguments)
+                        || super::supports::supports_import_declaration_valid(arguments))
+            }
+        }
+    }
+}
+
 // Preserve token boundaries and quoted values while removing comments, including those
 // inside parenthesized media/supports expressions. Raw substring matching cannot do this.
 fn condition_text<'i, 't>(
@@ -212,14 +234,8 @@ fn condition_text<'i, 't>(
             output.push(' ');
             continue;
         }
-        let close = match token {
-            Token::Function(_) | Token::ParenthesisBlock => Some(')'),
-            Token::SquareBracketBlock => Some(']'),
-            Token::CurlyBracketBlock => Some('}'),
-            _ => None,
-        };
         output.push_str(&token.to_css_string());
-        if let Some(close) = close {
+        if let Some(close) = closing_bracket(&token) {
             output.push_str(&input.parse_nested_block(|p| condition_text(p, depth + 1))?);
             output.push(close);
         }

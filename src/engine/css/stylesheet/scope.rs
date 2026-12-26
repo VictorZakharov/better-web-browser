@@ -15,12 +15,8 @@ pub(super) fn parse_scope_prelude(
     implicit_root: Option<NodeId>,
 ) -> Option<CssScope> {
     let (start_source, end_source) = boundary_sources(prelude)?;
-    let start = start_source
-        .map(|source| parse_boundary_selectors(source, nested))
-        .transpose_option()?;
-    let end = end_source
-        .map(|source| parse_boundary_selectors(source, true))
-        .transpose_option()?;
+    let start = parse_if_present(start_source, |s| parse_boundary_selectors(s, nested))?;
+    let end = parse_if_present(end_source, |s| parse_boundary_selectors(s, true))?;
     Some(CssScope {
         start,
         end,
@@ -34,17 +30,24 @@ pub(super) fn parse_scope_prelude_in_style(
     implicit_root: Option<NodeId>,
 ) -> Option<CssScope> {
     let (start_source, end_source) = boundary_sources(prelude)?;
-    let start = start_source
-        .map(|source| parse_style_parent_start(source, parents))
-        .transpose_option()?;
-    let end = end_source
-        .map(|source| parse_boundary_selectors(source, true))
-        .transpose_option()?;
+    let start = parse_if_present(start_source, |s| parse_style_parent_start(s, parents))?;
+    let end = parse_if_present(end_source, |s| parse_boundary_selectors(s, true))?;
     Some(CssScope {
         start,
         end,
         implicit_root,
     })
+}
+
+/// `None` when a source is present but invalid.
+pub(super) fn parse_if_present<T>(
+    source: Option<&str>,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<Option<T>> {
+    match source {
+        Some(source) => parse(source).map(Some),
+        None => Some(None),
+    }
 }
 
 pub(super) fn parse_scope_contents(
@@ -65,31 +68,10 @@ pub(super) fn parse_scope_contents(
                 nesting::emit_scoped_declarations(text, layer, context);
             }
             nesting::BlockItem::Rule { source, .. } => {
-                parse_rule_list(
-                    source,
-                    context.base_url,
-                    context.environment,
-                    context.next_order,
-                    context.output,
-                    context.scope,
-                    depth,
-                    context.rule_limit,
-                    layer,
-                    context.css_scopes,
-                    context.relative_scope_selectors,
-                    context.implicit_scope_root,
-                    context.next_anonymous,
-                    context.log,
-                );
+                parse_rule_list(source, depth, layer, context);
             }
             nesting::BlockItem::Statement(text) => {
-                if let Some(paths) = parse_layer_statement(text) {
-                    for name in paths {
-                        let mut path = layer.to_vec();
-                        path.extend(name);
-                        context.log.push(LayerEvent::Declare(path));
-                    }
-                }
+                context.declare_layers(text, layer);
             }
         }
     }
@@ -170,20 +152,6 @@ fn boundary_sources(prelude: &str) -> Option<(Option<&str>, Option<&str>)> {
     Some((start, end))
 }
 
-trait TransposeOption<T> {
-    fn transpose_option(self) -> Option<Option<T>>;
-}
-
-impl<T> TransposeOption<T> for Option<Option<T>> {
-    fn transpose_option(self) -> Option<Option<T>> {
-        match self {
-            Some(Some(value)) => Some(Some(value)),
-            Some(None) => None,
-            None => Some(None),
-        }
-    }
-}
-
 fn parenthesized(input: &str) -> Option<(&str, &str)> {
     if !input.starts_with('(') {
         return None;
@@ -225,45 +193,24 @@ pub(super) fn scoped_selector_source(source: &str) -> String {
 }
 
 fn has_scope_anchor(input: &str) -> bool {
-    let mut quote = None;
     let mut brackets = 0_u32;
-    let mut escaped = false;
-    let mut cursor = 0;
-    while cursor < input.len() {
-        let character = input[cursor..].chars().next().unwrap();
-        let width = character.len_utf8();
-        if escaped {
-            escaped = false;
-        } else if character == '\\' {
-            escaped = true;
-        } else if let Some(active) = quote {
-            if character == active {
-                quote = None;
-            }
-        } else {
-            match character {
-                '\'' | '"' => quote = Some(character),
-                '[' => brackets += 1,
-                ']' => brackets = brackets.saturating_sub(1),
-                '&' if brackets == 0 => return true,
-                ':' if brackets == 0 => {
-                    let tail = &input[cursor + width..];
-                    if tail
-                        .get(..5)
-                        .is_some_and(|word| word.eq_ignore_ascii_case("scope"))
-                        && !tail[5..].starts_with(|ch: char| {
-                            ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
-                        })
-                    {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
+    for (offset, character) in Unquoted::new(input) {
+        match character {
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            '&' if brackets == 0 => return true,
+            ':' if brackets == 0 && is_scope_name(&input[offset + 1..]) => return true,
+            _ => {}
         }
-        cursor += width;
     }
     false
+}
+
+fn is_scope_name(source: &str) -> bool {
+    source
+        .get(..5)
+        .is_some_and(|word| word.eq_ignore_ascii_case("scope"))
+        && !source[5..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
 #[cfg(test)]
