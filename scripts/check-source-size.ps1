@@ -13,7 +13,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # Files above the target are technical debt, not precedent. These ceilings freeze each reduced
 # baseline and must only move downward as modules split. Small coordinator ceilings stay frozen too.
 $fileCeilings = @{
-    'src/document.rs'                       = 518
+    'src/document.rs'                       = 507
     'src/engine/css.rs'                     = 51
     'src/engine/dom.rs'                     = 12
     'src/engine/layout.rs'                  = 48
