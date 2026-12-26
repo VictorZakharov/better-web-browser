@@ -3,14 +3,13 @@
 //! actual PCM from the same allowlisted codec.
 
 use super::DecodedMedia;
+use super::audio_report::AudioTotals;
 use crate::limits::{
     MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES, MAX_MEDIA_DECODED_SAMPLES,
     MAX_MEDIA_DECODED_SOURCE_BYTES, MAX_MEDIA_DURATION_100NS, MAX_MEDIA_ENCODED_QUEUE_BYTES,
     MEDIA_COMMAND_TIMEOUT,
 };
-use crate::media_protocol::{
-    MediaBufferedExtent, MediaCodecFamily, MediaDecodeReport, MediaLimits,
-};
+use crate::media_protocol::{MediaCodecFamily, MediaLimits};
 use crate::ogg_vorbis_headers;
 use lewton::inside_ogg::OggStreamReader;
 use std::io::Cursor;
@@ -40,80 +39,22 @@ pub(super) fn decode(
     {
         return Err("Ogg/Vorbis headers changed during decoder initialization".into());
     }
-    let serial = reader.stream_serial();
-    let mut packets = 0_u32;
-    let mut nonempty_packets = 0_u32;
-    let mut decoded_bytes = 0_u64;
-    let mut frames = 0_u64;
-    let mut last_timestamp = 0_i64;
-    loop {
-        if started.elapsed() > MEDIA_COMMAND_TIMEOUT {
-            return Err("Ogg/Vorbis decode exceeded worker time limit".into());
-        }
-        let Some(samples) = reader
-            .read_dec_packet_itl()
-            .map_err(|error| format!("decode Ogg/Vorbis packet: {error}"))?
-        else {
-            break;
-        };
-        if reader.stream_serial() != serial {
-            // Lewton can advance to a chained logical stream. This worker has
-            // one immutable format and one seek timeline per source.
-            return Err("chained Ogg/Vorbis streams are not supported".into());
-        }
-        packets = packets
-            .checked_add(1)
-            .ok_or_else(|| "Ogg/Vorbis packet count overflow".to_string())?;
-        if packets as usize > MAX_MEDIA_DECODED_SAMPLES {
-            return Err("Ogg/Vorbis packet count exceeds worker limit".into());
-        }
-        let packet_bytes = checked_pcm_bytes(&samples, channels)?;
-        decoded_bytes = decoded_bytes
-            .checked_add(packet_bytes as u64)
-            .ok_or_else(|| "Ogg/Vorbis decoded length overflow".to_string())?;
-        if decoded_bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
-            return Err("Ogg/Vorbis decoded bytes exceed worker limit".into());
-        }
-        if !samples.is_empty() {
-            nonempty_packets += 1;
-            last_timestamp = i64::try_from(frames_to_100ns(frames, sample_rate)?)
-                .map_err(|_| "Ogg/Vorbis timestamp overflow")?;
-            frames = frames
-                .checked_add(samples.len() as u64 / u64::from(channels))
-                .ok_or_else(|| "Ogg/Vorbis frame count overflow".to_string())?;
-        }
-    }
-    let duration = frames_to_100ns(frames, sample_rate)?;
-    if frames == 0 || duration == 0 || decoded_bytes == 0 {
+    let decoded = read_packets(&mut reader, sample_rate, channels, started)?;
+    let duration = frames_to_100ns(decoded.frames, sample_rate)?;
+    if decoded.frames == 0 || duration == 0 || decoded.bytes == 0 {
         return Err("Ogg/Vorbis source produced no PCM".into());
     }
-    let report = MediaDecodeReport {
-        buffered: MediaBufferedExtent {
-            audio_start_100ns: 0,
-            audio_end_100ns: duration,
-            ..MediaBufferedExtent::default()
-        },
-        encoded_bytes: bytes.len() as u64,
-        video_codec: MediaCodecFamily::None,
-        audio_codec: MediaCodecFamily::Vorbis,
-        source_reader_hresult: 0,
-        video_decode_hresult: 0,
-        audio_decode_hresult: 0,
-        video_width: 0,
-        video_height: 0,
-        audio_sample_rate: sample_rate,
-        audio_channels: channels,
-        video_samples: 0,
-        audio_samples: nonempty_packets,
-        video_decoded_bytes: 0,
-        audio_decoded_bytes: decoded_bytes,
-        video_first_timestamp_100ns: 0,
-        video_last_timestamp_100ns: 0,
-        audio_first_timestamp_100ns: 0,
-        audio_last_timestamp_100ns: last_timestamp,
-        duration_100ns: duration,
-        decode_micros: started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
-    };
+    let report = AudioTotals {
+        codec: MediaCodecFamily::Vorbis,
+        sample_rate,
+        channels,
+        samples: decoded.nonempty_packets,
+        bytes: decoded.bytes,
+        first_timestamp_100ns: 0,
+        last_timestamp_100ns: decoded.last_timestamp,
+        end_100ns: duration,
+    }
+    .report(bytes.len() as u64, started);
     report
         .validate(limits)
         .map_err(|error| format!("validate Ogg/Vorbis source: {error}"))?;
@@ -122,6 +63,72 @@ pub(super) fn decode(
         playback: None,
         foundation: None,
     })
+}
+
+#[derive(Default)]
+struct DecodedPackets {
+    packets: u32,
+    nonempty_packets: u32,
+    bytes: u64,
+    frames: u64,
+    last_timestamp: i64,
+}
+
+impl DecodedPackets {
+    fn add(&mut self, samples: &[i16], sample_rate: u32, channels: u16) -> Result<(), String> {
+        let packet_bytes = checked_pcm_bytes(samples, channels)?;
+        self.bytes = self
+            .bytes
+            .checked_add(packet_bytes as u64)
+            .ok_or("Ogg/Vorbis decoded length overflow")?;
+        if self.bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
+            return Err("Ogg/Vorbis decoded bytes exceed worker limit".into());
+        }
+        if !samples.is_empty() {
+            self.nonempty_packets += 1;
+            self.last_timestamp = i64::try_from(frames_to_100ns(self.frames, sample_rate)?)
+                .map_err(|_| "Ogg/Vorbis timestamp overflow")?;
+            self.frames = self
+                .frames
+                .checked_add(samples.len() as u64 / u64::from(channels))
+                .ok_or("Ogg/Vorbis frame count overflow")?;
+        }
+        Ok(())
+    }
+}
+
+fn read_packets(
+    reader: &mut OggStreamReader<Cursor<&[u8]>>,
+    sample_rate: u32,
+    channels: u16,
+    started: Instant,
+) -> Result<DecodedPackets, String> {
+    let serial = reader.stream_serial();
+    let mut decoded = DecodedPackets::default();
+    loop {
+        if started.elapsed() > MEDIA_COMMAND_TIMEOUT {
+            return Err("Ogg/Vorbis decode exceeded worker time limit".into());
+        }
+        let Some(samples) = reader
+            .read_dec_packet_itl()
+            .map_err(|error| format!("decode Ogg/Vorbis packet: {error}"))?
+        else {
+            return Ok(decoded);
+        };
+        if reader.stream_serial() != serial {
+            // Lewton can advance to a chained logical stream. This worker has
+            // one immutable format and one seek timeline per source.
+            return Err("chained Ogg/Vorbis streams are not supported".into());
+        }
+        decoded.packets = decoded
+            .packets
+            .checked_add(1)
+            .ok_or("Ogg/Vorbis packet count overflow")?;
+        if decoded.packets as usize > MAX_MEDIA_DECODED_SAMPLES {
+            return Err("Ogg/Vorbis packet count exceeds worker limit".into());
+        }
+        decoded.add(&samples, sample_rate, channels)?;
+    }
 }
 
 pub(in crate::media_process) struct VorbisDecoder {

@@ -73,15 +73,7 @@ impl MediaSession {
             return Err("owned audio fixture exceeds worker limits".into());
         }
         let request_id = self.allocate_request()?;
-        let source_id = self.next_source;
-        self.next_source = source_id
-            .checked_add(1)
-            .ok_or_else(|| "media source identity exhausted".to_string())?;
-        let frame_id = self.next_frame;
-        self.next_frame = frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame identity exhausted".to_string())?;
-        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
+        let (source_id, frame_id, source) = self.allocate_audio_fixture()?;
         self.send(
             BrowserMediaMessage::DecodeSource {
                 request_id,
@@ -91,24 +83,7 @@ impl MediaSession {
             },
             "request audio-only decode",
         )?;
-        let output = self
-            .data_output
-            .try_clone()
-            .map_err(|error| format!("clone media data pipe: {error}"))?;
-        let session = MediaSessionId::new(self.session_id).map_err(|error| error.to_string())?;
-        let nonce = self.nonce;
-        let (response, sent) = std::thread::scope(|scope| {
-            let sender = scope.spawn(move || {
-                MediaDataWriter::new(output, session, nonce).send_source(source, bytes)
-            });
-            let response = self.receive("decode audio-only source", self.command_timeout);
-            let sent = sender
-                .join()
-                .map_err(|_| "media data writer panicked".to_string())?
-                .map_err(|error| format!("deliver owned audio bytes: {error}"));
-            Ok::<_, String>((response, sent))
-        })?;
-        sent?;
+        let response = self.exchange_audio_fixture(source, bytes)?;
         match response? {
             WorkerMediaMessage::Decoded {
                 request_id: actual,
@@ -130,6 +105,40 @@ impl MediaSession {
                 self.protocol_failure("media worker returned the wrong audio-only decode response")
             }
         }
+    }
+
+    fn allocate_audio_fixture(&mut self) -> Result<(u64, u64, MediaSourceId), String> {
+        let source_id = self.next_source;
+        self.next_source = source_id
+            .checked_add(1)
+            .ok_or("media source identity exhausted")?;
+        let frame_id = self.allocate_fixture_frame()?;
+        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
+        Ok((source_id, frame_id, source))
+    }
+
+    /// Writes the encoded bytes while waiting for the answer.
+    fn exchange_audio_fixture(
+        &mut self,
+        source: MediaSourceId,
+        bytes: &[u8],
+    ) -> Result<Result<WorkerMediaMessage, String>, String> {
+        let output = self.clone_data_output()?;
+        let session = MediaSessionId::new(self.session_id).map_err(|error| error.to_string())?;
+        let nonce = self.nonce;
+        let (response, sent) = std::thread::scope(|scope| {
+            let sender = scope.spawn(move || {
+                MediaDataWriter::new(output, session, nonce).send_source(source, bytes)
+            });
+            let response = self.receive("decode audio-only source", self.command_timeout);
+            let sent = sender
+                .join()
+                .map_err(|_| "media data writer panicked".to_string())?
+                .map_err(|error| format!("deliver owned audio bytes: {error}"));
+            Ok::<_, String>((response, sent))
+        })?;
+        sent?;
+        Ok(response)
     }
 
     #[doc(hidden)]

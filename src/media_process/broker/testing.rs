@@ -2,10 +2,12 @@ use super::{
     DecodedMediaFrame, MEDIA_EXIT_DECODE, MEDIA_EXIT_PROTOCOL, MediaSession, OwnedMediaDecode,
 };
 use crate::media_data_protocol::{MediaDataWriter, MediaSourceId};
-use crate::media_frame_protocol::{MediaFrameReader as DecodedFrameReader, nv12_to_bgra};
+use crate::media_frame_protocol::{
+    MediaFramePacket, MediaFrameReader as DecodedFrameReader, nv12_to_bgra,
+};
 use crate::media_protocol::{
     BrowserMediaMessage, MediaDecodeReport, MediaPlaybackState, MediaRestrictionReport,
-    MediaSessionId, MediaTestCommand, WorkerMediaMessage,
+    MediaSessionId, MediaTestCommand, MediaVideoFrameMetadata, WorkerMediaMessage,
 };
 mod audio;
 mod failure;
@@ -76,15 +78,8 @@ impl MediaSession {
             return Err("owned media fixture exceeds worker limits".into());
         }
         let request_id = self.allocate_request()?;
-        let source_id = self.next_source;
-        self.next_source = source_id
-            .checked_add(1)
-            .ok_or_else(|| "media source identity exhausted".to_string())?;
-        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
-        let frame_id = self.next_frame;
-        self.next_frame = frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame identity exhausted".to_string())?;
+        let (source_id, source) = self.allocate_fixture_source()?;
+        let frame_id = self.allocate_fixture_frame()?;
         self.send(
             BrowserMediaMessage::DecodeSource {
                 request_id,
@@ -94,16 +89,49 @@ impl MediaSession {
             },
             "request media decode",
         )?;
-        let output = self
-            .data_output
-            .try_clone()
-            .map_err(|error| format!("clone media data pipe: {error}"))?;
+        let (response, sent, received_frame) =
+            self.exchange_fixture(bytes, source, source_id, frame_id)?;
+        if let Err(error) = sent {
+            self.mark_exited(
+                format!("could not deliver encoded media: {error}"),
+                MEDIA_EXIT_PROTOCOL,
+            );
+            return Err(self.exit_reason.clone().unwrap_or_default());
+        }
+        let (report, metadata) = self.accept_fixture(response, request_id)?;
+        let packet = self.accept_packet(received_frame)?;
+        if packet.metadata != metadata {
+            return self.protocol_failure("media frame metadata disagreed with control response");
+        }
+        let converted = match nv12_to_bgra(metadata, &packet.nv12) {
+            Ok(converted) => converted,
+            Err(error) => {
+                return self.protocol_failure(&format!("convert decoded NV12 frame: {error}"));
+            }
+        };
+        self.acknowledge_fixture_frame(source_id, frame_id)?;
+        Ok(OwnedMediaDecode {
+            report,
+            frame: DecodedMediaFrame {
+                metadata,
+                nv12: packet.nv12,
+                bgra: converted.bgra,
+            },
+        })
+    }
+
+    /// Writes the encoded bytes and reads the decoded frame while waiting for the answer.
+    fn exchange_fixture(
+        &mut self,
+        bytes: &[u8],
+        source: MediaSourceId,
+        source_id: u64,
+        frame_id: u64,
+    ) -> Result<FixtureExchange, String> {
+        let output = self.clone_data_output()?;
         let session = MediaSessionId::new(self.session_id).map_err(|error| error.to_string())?;
-        let frame_input = self
-            .frame_input
-            .try_clone()
-            .map_err(|error| format!("clone media frame pipe: {error}"))?;
-        let (response, sent, received_frame) = std::thread::scope(|scope| {
+        let frame_input = self.clone_frame_input()?;
+        Ok(std::thread::scope(|scope| {
             let nonce = self.nonce;
             let sender = scope.spawn(move || {
                 MediaDataWriter::new(output, session, nonce).send_source(source, bytes)
@@ -112,18 +140,7 @@ impl MediaSession {
                 DecodedFrameReader::new(frame_input, session, nonce).read_frame(source_id, frame_id)
             });
             let response = self.receive("decode", self.command_timeout);
-            let failure = match &response {
-                Ok(WorkerMediaMessage::Decoded { frame: Some(_), .. }) => None,
-                Ok(WorkerMediaMessage::Decoded { frame: None, .. }) => {
-                    Some("video fixture decoded without a video frame".into())
-                }
-                Ok(WorkerMediaMessage::DecodeFailed { error, .. }) => {
-                    Some(format!("media worker rejected decode: {error}"))
-                }
-                Ok(_) => Some("media worker returned the wrong decode response".into()),
-                Err(_) => None,
-            };
-            if let Some(reason) = failure {
+            if let Some(reason) = fixture_failure(&response) {
                 // A failed decode has no frame packet. Close the contained worker before joining
                 // the concurrent frame reader so the pipe reaches EOF instead of waiting forever.
                 self.mark_exited(reason, MEDIA_EXIT_DECODE);
@@ -137,49 +154,43 @@ impl MediaSession {
                 .map_err(|_| "media frame reader panicked".to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
             (response, sent, received_frame)
-        });
-        if let Err(error) = sent {
-            self.mark_exited(
-                format!("could not deliver encoded media: {error}"),
-                MEDIA_EXIT_PROTOCOL,
-            );
-            return Err(self.exit_reason.clone().unwrap_or_default());
-        }
-        let (report, metadata) = match response {
-            Err(error) => return Err(error),
-            Ok(WorkerMediaMessage::Decoded {
+        }))
+    }
+
+    fn accept_fixture(
+        &mut self,
+        response: Result<WorkerMediaMessage, String>,
+        request_id: u64,
+    ) -> Result<(MediaDecodeReport, MediaVideoFrameMetadata), String> {
+        match response? {
+            WorkerMediaMessage::Decoded {
                 request_id: actual,
                 report,
                 frame: Some(frame),
-            }) if actual == request_id => {
+            } if actual == request_id => {
                 if let Err(error) = report.validate(self.limits) {
                     return self.protocol_failure(&format!("invalid media decode report: {error}"));
                 }
-                (report, frame)
+                Ok((report, frame))
             }
-            Ok(WorkerMediaMessage::DecodeFailed { .. }) | Ok(_) => {
-                return Err(self.exit_reason.clone().unwrap_or_default());
-            }
-        };
-        let packet = match received_frame {
-            Ok(frame) => frame,
-            Err(error) => {
-                self.mark_exited(
-                    format!("could not receive decoded media frame: {error}"),
-                    MEDIA_EXIT_PROTOCOL,
-                );
-                return Err(self.exit_reason.clone().unwrap_or_default());
-            }
-        };
-        if packet.metadata != metadata {
-            return self.protocol_failure("media frame metadata disagreed with control response");
+            _ => Err(self.exit_reason.clone().unwrap_or_default()),
         }
-        let converted = match nv12_to_bgra(metadata, &packet.nv12) {
-            Ok(converted) => converted,
-            Err(error) => {
-                return self.protocol_failure(&format!("convert decoded NV12 frame: {error}"));
-            }
-        };
+    }
+
+    fn accept_packet(
+        &mut self,
+        received: Result<MediaFramePacket, String>,
+    ) -> Result<MediaFramePacket, String> {
+        received.map_err(|error| {
+            self.mark_exited(
+                format!("could not receive decoded media frame: {error}"),
+                MEDIA_EXIT_PROTOCOL,
+            );
+            self.exit_reason.clone().unwrap_or_default()
+        })
+    }
+
+    fn acknowledge_fixture_frame(&mut self, source_id: u64, frame_id: u64) -> Result<(), String> {
         self.send(
             BrowserMediaMessage::AcknowledgeFrame {
                 source_id,
@@ -191,20 +202,38 @@ impl MediaSession {
             WorkerMediaMessage::FrameAcknowledged {
                 source_id: actual_source,
                 frame_id: actual_frame,
-            } if actual_source == source_id && actual_frame == frame_id => {}
-            _ => {
-                return self
-                    .protocol_failure("media worker returned a stale frame acknowledgement");
-            }
+            } if actual_source == source_id && actual_frame == frame_id => Ok(()),
+            _ => self.protocol_failure("media worker returned a stale frame acknowledgement"),
         }
-        Ok(OwnedMediaDecode {
-            report,
-            frame: DecodedMediaFrame {
-                metadata,
-                nv12: packet.nv12,
-                bgra: converted.bgra,
-            },
-        })
+    }
+
+    fn allocate_fixture_source(&mut self) -> Result<(u64, MediaSourceId), String> {
+        let source_id = self.next_source;
+        self.next_source = source_id
+            .checked_add(1)
+            .ok_or_else(|| "media source identity exhausted".to_string())?;
+        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
+        Ok((source_id, source))
+    }
+
+    fn allocate_fixture_frame(&mut self) -> Result<u64, String> {
+        let frame_id = self.next_frame;
+        self.next_frame = frame_id
+            .checked_add(1)
+            .ok_or_else(|| "media frame identity exhausted".to_string())?;
+        Ok(frame_id)
+    }
+
+    fn clone_data_output(&self) -> Result<std::fs::File, String> {
+        self.data_output
+            .try_clone()
+            .map_err(|error| format!("clone media data pipe: {error}"))
+    }
+
+    fn clone_frame_input(&self) -> Result<std::fs::File, String> {
+        self.frame_input
+            .try_clone()
+            .map_err(|error| format!("clone media frame pipe: {error}"))
     }
 
     /// Sends a deliberately oversized data frame after a valid bounded control declaration.
@@ -212,15 +241,8 @@ impl MediaSession {
     pub fn inject_oversized_source(&mut self) -> Result<(), String> {
         self.require_test_mode()?;
         let request_id = self.allocate_request()?;
-        let source_id = self.next_source;
-        self.next_source = source_id
-            .checked_add(1)
-            .ok_or_else(|| "media source identity exhausted".to_string())?;
-        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
-        let frame_id = self.next_frame;
-        self.next_frame = frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame identity exhausted".to_string())?;
+        let (source_id, source) = self.allocate_fixture_source()?;
+        let frame_id = self.allocate_fixture_frame()?;
         self.send(
             BrowserMediaMessage::DecodeSource {
                 request_id,
@@ -230,10 +252,7 @@ impl MediaSession {
             },
             "request oversized media test",
         )?;
-        let output = self
-            .data_output
-            .try_clone()
-            .map_err(|error| format!("clone media data pipe: {error}"))?;
+        let output = self.clone_data_output()?;
         let session = MediaSessionId::new(self.session_id).map_err(|error| error.to_string())?;
         MediaDataWriter::new(output, session, self.nonce)
             .send_oversized_chunk_for_test(source)
@@ -289,10 +308,7 @@ impl MediaSession {
         ) {
             return Err("use inject_frame_failure only for decoded-frame faults".into());
         }
-        let frame_input = self
-            .frame_input
-            .try_clone()
-            .map_err(|error| format!("clone media frame pipe: {error}"))?;
+        let frame_input = self.clone_frame_input()?;
         let session = MediaSessionId::new(self.session_id).map_err(|error| error.to_string())?;
         self.send(
             BrowserMediaMessage::Test(command),
@@ -344,5 +360,26 @@ impl MediaSession {
         self.test_mode
             .then_some(())
             .ok_or_else(|| "media test command denied outside test mode".into())
+    }
+}
+
+type FixtureExchange = (
+    Result<WorkerMediaMessage, String>,
+    Result<(), String>,
+    Result<MediaFramePacket, String>,
+);
+
+/// Why an answer comes without the frame that a video fixture must produce.
+fn fixture_failure(response: &Result<WorkerMediaMessage, String>) -> Option<String> {
+    match response {
+                Ok(WorkerMediaMessage::Decoded { frame: Some(_), .. }) => None,
+                Ok(WorkerMediaMessage::Decoded { frame: None, .. }) => {
+                    Some("video fixture decoded without a video frame".into())
+                }
+                Ok(WorkerMediaMessage::DecodeFailed { error, .. }) => {
+                    Some(format!("media worker rejected decode: {error}"))
+                }
+                Ok(_) => Some("media worker returned the wrong decode response".into()),
+                Err(_) => None,
     }
 }
