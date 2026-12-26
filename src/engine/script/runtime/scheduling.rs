@@ -91,18 +91,9 @@ impl ScriptRuntime {
         // idle timeout as though an earlier idle opportunity were still available.
         self.elapse_time(advance);
         if max_callbacks > 0
-            && let Some(outcome) = self.advance_message_task()
+            && let Some(outcome) = self.advance_waiting_task()
         {
-            return self.finish_guarded_run(Ok(outcome));
-        }
-        if max_callbacks > 0
-            && let Some(outcome) = self.advance_child_task()
-        {
-            return self.finish_guarded_run(Ok(outcome));
-        }
-        let advance = Duration::ZERO;
-        if max_callbacks > 0 && self.has_ready_document_task() {
-            return self.advance_document_task(advance);
+            return outcome;
         }
         let Some(context) = self.context.as_deref_mut() else {
             return inactive_runtime_outcome();
@@ -110,26 +101,18 @@ impl ScriptRuntime {
         let host = Rc::clone(&self.host);
         let mut outcome = ScriptOutcome::default();
         let mut dynamic_script_loader = dynamic_script_loader;
-        let horizon = {
-            let state = host.borrow();
-            state.timers.now().saturating_add(advance)
-        };
-        let has_dynamic_script = max_callbacks > 0
-            && (host.borrow().pending_dynamic_scripts.has_ready()
-                || !host.borrow().module_jobs.ready.is_empty()
-                || (dynamic_script_loader.is_some()
-                    && !host.borrow().pending_dynamic_scripts.is_empty()));
+        let horizon = host.borrow().timers.now();
+        let has_dynamic_script =
+            max_callbacks > 0 && has_ready_script(&host.borrow(), dynamic_script_loader.is_some());
         let has_ready_timer = {
             let mut state = host.borrow_mut();
             state.next_callback_due().is_some_and(|due| due <= horizon)
         };
-        let run_timer =
-            has_ready_timer && max_callbacks > 0 && (!has_dynamic_script || self.prefer_timer_task);
-        if run_timer {
-            self.prefer_timer_task = false;
-        } else if has_dynamic_script {
-            self.prefer_timer_task = true;
-        }
+        let run_timer = selects_timer(
+            &mut self.prefer_timer_task,
+            has_ready_timer && max_callbacks > 0,
+            has_dynamic_script,
+        );
         let result = catch_unwind(AssertUnwindSafe(|| {
             if run_timer || !has_dynamic_script {
                 let mut no_dynamic_script_loader = None;
@@ -140,7 +123,7 @@ impl ScriptRuntime {
                     &mut no_dynamic_script_loader,
                     &self.total_script_bytes,
                     TimerSlice {
-                        advance,
+                        advance: Duration::ZERO,
                         max_callbacks: if has_dynamic_script { 1 } else { max_callbacks },
                     },
                     stage_reporter.take(),
@@ -162,4 +145,33 @@ impl ScriptRuntime {
         }));
         self.finish_guarded_run(result)
     }
+
+    /// Runs one task that does not wait for a timer or a script.
+    fn advance_waiting_task(&mut self) -> Option<ScriptOutcome> {
+        if let Some(outcome) = self
+            .advance_message_task()
+            .or_else(|| self.advance_child_task())
+        {
+            return Some(self.finish_guarded_run(Ok(outcome)));
+        }
+        self.has_ready_document_task()
+            .then(|| self.advance_document_task(Duration::ZERO))
+    }
+}
+
+fn has_ready_script(host: &HostState, has_loader: bool) -> bool {
+    host.pending_dynamic_scripts.has_ready()
+        || !host.module_jobs.ready.is_empty()
+        || (has_loader && !host.pending_dynamic_scripts.is_empty())
+}
+
+/// Whether the next task is a timer. Timers and scripts take turns while both are ready.
+fn selects_timer(prefer_timer: &mut bool, timer_ready: bool, script_ready: bool) -> bool {
+    let selected = timer_ready && (!script_ready || *prefer_timer);
+    if selected {
+        *prefer_timer = false;
+    } else if script_ready {
+        *prefer_timer = true;
+    }
+    selected
 }

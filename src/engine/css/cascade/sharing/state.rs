@@ -31,38 +31,49 @@ impl StateFacts {
     /// The facts in `read` that hold for `node`, matching `selector_match`'s structural and
     /// user-action pseudo-classes.
     pub(super) fn of(node: &NodeRef, read: Self) -> Self {
-        let mut facts = 0;
+        let mut facts = Self(0);
         if read.0 & Self::POSITION != 0
             && let Some(parent) = node.parent()
         {
-            let children = parent.children.borrow();
-            let elements = || children.iter().filter(|child| child.element().is_some());
-            let same_type = |child: &&NodeRef| {
-                child.tag_name() == node.tag_name() && child.namespace_uri() == node.namespace_uri()
-            };
-            let is_node =
-                |child: Option<&NodeRef>| child.is_some_and(|child| child.id() == node.id());
-            let reads = |fact: Self| read.0 & fact.0 != 0;
-            if reads(Self::FIRST_CHILD) && is_node(elements().next()) {
-                facts |= Self::FIRST_CHILD.0;
-            }
-            if reads(Self::LAST_CHILD) && is_node(elements().next_back()) {
-                facts |= Self::LAST_CHILD.0;
-            }
-            if reads(Self::FIRST_OF_TYPE) && is_node(elements().find(same_type)) {
-                facts |= Self::FIRST_OF_TYPE.0;
-            }
-            if reads(Self::LAST_OF_TYPE) && is_node(elements().rfind(same_type)) {
-                facts |= Self::LAST_OF_TYPE.0;
-            }
+            facts = Self::of_position(node, &parent.children.borrow(), read);
         }
-        if read.0 & Self::HOVER.0 != 0 && node.is_hovered() {
-            facts |= Self::HOVER.0;
+        facts.insert_if(read.reads(Self::HOVER) && node.is_hovered(), Self::HOVER);
+        facts.insert_if(read.reads(Self::FOCUS) && node.is_focused(), Self::FOCUS);
+        facts
+    }
+
+    fn of_position(node: &NodeRef, siblings: &[NodeRef], read: Self) -> Self {
+        let elements = || siblings.iter().filter(|child| child.element().is_some());
+        let same_type = |child: &&NodeRef| {
+            child.tag_name() == node.tag_name() && child.namespace_uri() == node.namespace_uri()
+        };
+        let mut facts = Self(0);
+        let mut check = |fact: Self, holder: &dyn Fn() -> Option<NodeId>| {
+            facts.insert_if(read.reads(fact) && holder() == Some(node.id()), fact);
+        };
+        check(Self::FIRST_CHILD, &|| {
+            elements().next().map(|child| child.id())
+        });
+        check(Self::LAST_CHILD, &|| {
+            elements().next_back().map(|child| child.id())
+        });
+        check(Self::FIRST_OF_TYPE, &|| {
+            elements().find(same_type).map(|child| child.id())
+        });
+        check(Self::LAST_OF_TYPE, &|| {
+            elements().rfind(same_type).map(|child| child.id())
+        });
+        facts
+    }
+
+    fn reads(self, fact: Self) -> bool {
+        self.0 & fact.0 != 0
+    }
+
+    fn insert_if(&mut self, holds: bool, fact: Self) {
+        if holds {
+            self.insert(fact);
         }
-        if read.0 & Self::FOCUS.0 != 0 && node.is_focused() {
-            facts |= Self::FOCUS.0;
-        }
-        Self(facts)
     }
 }
 

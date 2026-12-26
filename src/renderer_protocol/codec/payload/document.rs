@@ -1,4 +1,5 @@
 mod fields;
+mod renderer;
 use super::fetch::{
     decode_error_kind, decode_request_head, decode_response_head, encode_request_head,
     encode_response_head, error_kind_tag,
@@ -11,49 +12,91 @@ use crate::renderer_protocol::presentation::codec::{
 };
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    BrowserMessage, NavigationCause, NavigationDisposition, PointerCursor, PointerCursorResult,
-    ProtocolError, RendererMessage, RendererRuntimeUpdate,
+    BrowserMessage, DocumentId, NavigationCause, NavigationDisposition, PointerCursor,
+    PointerCursorResult, ProtocolError, RendererMessage, RendererRuntimeUpdate,
 };
 use fields::*;
+pub(super) use renderer::{decode_renderer_document, encode_renderer_document};
 
 pub(super) fn encode_browser_document(
     message: &BrowserMessage,
 ) -> Result<(u16, Vec<u8>), ProtocolError> {
     let mut writer = WireWriter::new();
     let kind = match message {
+        BrowserMessage::FetchResponseStart(_)
+        | BrowserMessage::FetchResponseChunk(_)
+        | BrowserMessage::FetchResponseEnd(_)
+        | BrowserMessage::FetchResponseAbort(_) => encode_fetch_response(&mut writer, message)?,
+        BrowserMessage::AdvanceTime { .. }
+        | BrowserMessage::ViewportChanged { .. }
+        | BrowserMessage::CancelDocument(_) => encode_document_control(&mut writer, message)?,
+        _ => encode_navigation(&mut writer, message)?,
+    };
+    Ok((kind, writer.finish()))
+}
+
+fn encode_navigation(
+    writer: &mut WireWriter,
+    message: &BrowserMessage,
+) -> Result<u16, ProtocolError> {
+    Ok(match message {
         BrowserMessage::BeginStreamingDocument(start) => {
-            if start.body_length != 0 {
-                return Err(ProtocolError::InvalidPayload("streaming document length"));
-            }
-            encode_document_start(&mut writer, start)?;
+            encode_streaming_start(writer, start)?;
             0x0107
         }
         BrowserMessage::AbortDocument { document, message } => {
-            if message.len() > 16 * 1024 {
-                return Err(ProtocolError::InvalidPayload("navigation error length"));
-            }
-            writer.u64(document.get());
-            writer.string(message)?;
+            encode_abort(writer, *document, message)?;
             0x0109
         }
         BrowserMessage::BeginDocument(start) => {
-            encode_document_start(&mut writer, start)?;
+            encode_document_start(writer, start)?;
             0x0101
         }
         BrowserMessage::DocumentChunk(chunk) => {
-            encode_chunk(&mut writer, chunk)?;
+            encode_chunk(writer, chunk)?;
             0x0103
         }
         BrowserMessage::EndDocument(document) => {
             writer.u64(document.get());
             0x0105
         }
+        _ => return Err(ProtocolError::InvalidPayload("browser document message")),
+    })
+}
+
+fn encode_abort(
+    writer: &mut WireWriter,
+    document: DocumentId,
+    message: &str,
+) -> Result<(), ProtocolError> {
+    if message.len() > 16 * 1024 {
+        return Err(ProtocolError::InvalidPayload("navigation error length"));
+    }
+    writer.u64(document.get());
+    writer.string(message)
+}
+
+fn encode_streaming_start(
+    writer: &mut WireWriter,
+    start: &DocumentStart,
+) -> Result<(), ProtocolError> {
+    if start.body_length != 0 {
+        return Err(ProtocolError::InvalidPayload("streaming document length"));
+    }
+    encode_document_start(writer, start)
+}
+
+fn encode_fetch_response(
+    writer: &mut WireWriter,
+    message: &BrowserMessage,
+) -> Result<u16, ProtocolError> {
+    Ok(match message {
         BrowserMessage::FetchResponseStart(head) => {
-            encode_response_head(&mut writer, head)?;
+            encode_response_head(writer, head)?;
             0x0111
         }
         BrowserMessage::FetchResponseChunk(chunk) => {
-            encode_chunk(&mut writer, chunk)?;
+            encode_chunk(writer, chunk)?;
             0x0113
         }
         BrowserMessage::FetchResponseEnd(end) => {
@@ -67,6 +110,15 @@ pub(super) fn encode_browser_document(
             writer.string(&abort.error.message)?;
             0x0117
         }
+        _ => return Err(ProtocolError::InvalidPayload("browser document message")),
+    })
+}
+
+fn encode_document_control(
+    writer: &mut WireWriter,
+    message: &BrowserMessage,
+) -> Result<u16, ProtocolError> {
+    Ok(match message {
         BrowserMessage::AdvanceTime {
             document,
             elapsed_micros,
@@ -79,7 +131,7 @@ pub(super) fn encode_browser_document(
         }
         BrowserMessage::ViewportChanged { document, viewport } => {
             writer.u64(document.get());
-            encode_viewport(&mut writer, *viewport);
+            encode_viewport(writer, *viewport);
             0x0123
         }
         BrowserMessage::CancelDocument(document) => {
@@ -87,8 +139,7 @@ pub(super) fn encode_browser_document(
             0x0125
         }
         _ => return Err(ProtocolError::InvalidPayload("browser document message")),
-    };
-    Ok((kind, writer.finish()))
+    })
 }
 
 pub(super) fn decode_browser_document(
@@ -97,259 +148,80 @@ pub(super) fn decode_browser_document(
 ) -> Result<BrowserMessage, ProtocolError> {
     let mut reader = WireReader::new(payload);
     let message = match kind {
-        0x0107 => {
-            let start = decode_document_start(&mut reader)?;
-            if start.body_length != 0 {
-                return Err(ProtocolError::InvalidPayload("streaming document length"));
-            }
-            BrowserMessage::BeginStreamingDocument(start)
-        }
-        0x0109 => BrowserMessage::AbortDocument {
-            document: DocumentId::new(reader.u64()?)?,
+        0x0101 | 0x0103 | 0x0105 | 0x0107 | 0x0109 => decode_navigation(kind, &mut reader)?,
+        0x0111 | 0x0113 | 0x0115 | 0x0117 => decode_fetch_response(kind, &mut reader)?,
+        _ => decode_document_control(kind, &mut reader)?,
+    };
+    reader.finish()?;
+    Ok(message)
+}
+
+fn decode_navigation(
+    kind: u16,
+    reader: &mut WireReader<'_>,
+) -> Result<BrowserMessage, ProtocolError> {
+    match kind {
+        0x0107 => decode_streaming_start(reader).map(BrowserMessage::BeginStreamingDocument),
+        0x0109 => Ok(BrowserMessage::AbortDocument {
+            document: reader.document()?,
             message: reader.string(16 * 1024)?,
-        },
-        0x0101 => BrowserMessage::BeginDocument(decode_document_start(&mut reader)?),
-        0x0103 => BrowserMessage::DocumentChunk(decode_chunk(&mut reader)?),
-        0x0105 => BrowserMessage::EndDocument(DocumentId::new(reader.u64()?)?),
-        0x0111 => BrowserMessage::FetchResponseStart(decode_response_head(&mut reader)?),
-        0x0113 => BrowserMessage::FetchResponseChunk(decode_chunk(&mut reader)?),
-        0x0115 => BrowserMessage::FetchResponseEnd(FetchResponseEnd {
-            request_id: nonzero(reader.u64()?, "Fetch response")?,
+        }),
+        0x0101 => decode_document_start(reader).map(BrowserMessage::BeginDocument),
+        0x0103 => decode_chunk(reader).map(BrowserMessage::DocumentChunk),
+        0x0105 => reader.document().map(BrowserMessage::EndDocument),
+        _ => Err(ProtocolError::UnexpectedMessage(kind)),
+    }
+}
+
+fn decode_streaming_start(reader: &mut WireReader<'_>) -> Result<DocumentStart, ProtocolError> {
+    let start = decode_document_start(reader)?;
+    if start.body_length != 0 {
+        return Err(ProtocolError::InvalidPayload("streaming document length"));
+    }
+    Ok(start)
+}
+
+fn decode_fetch_response(
+    kind: u16,
+    reader: &mut WireReader<'_>,
+) -> Result<BrowserMessage, ProtocolError> {
+    match kind {
+        0x0111 => decode_response_head(reader).map(BrowserMessage::FetchResponseStart),
+        0x0113 => decode_chunk(reader).map(BrowserMessage::FetchResponseChunk),
+        0x0115 => Ok(BrowserMessage::FetchResponseEnd(FetchResponseEnd {
+            request_id: reader.nonzero("Fetch response")?,
             total_length: reader.u32()?,
-        }),
-        0x0117 => BrowserMessage::FetchResponseAbort(FetchResponseAbort {
-            request_id: nonzero(reader.u64()?, "Fetch response")?,
-            error: BrowserFetchError {
-                kind: decode_error_kind(reader.u8()?)?,
-                message: reader.string(64 * 1024)?,
-            },
-        }),
-        0x0121 => BrowserMessage::AdvanceTime {
-            document: DocumentId::new(reader.u64()?)?,
+        })),
+        0x0117 => decode_fetch_abort(reader),
+        _ => Err(ProtocolError::UnexpectedMessage(kind)),
+    }
+}
+
+fn decode_fetch_abort(reader: &mut WireReader<'_>) -> Result<BrowserMessage, ProtocolError> {
+    Ok(BrowserMessage::FetchResponseAbort(FetchResponseAbort {
+        request_id: reader.nonzero("Fetch response")?,
+        error: BrowserFetchError {
+            kind: reader.u8().and_then(decode_error_kind)?,
+            message: reader.string(64 * 1024)?,
+        },
+    }))
+}
+
+fn decode_document_control(
+    kind: u16,
+    reader: &mut WireReader<'_>,
+) -> Result<BrowserMessage, ProtocolError> {
+    match kind {
+        0x0121 => Ok(BrowserMessage::AdvanceTime {
+            document: reader.document()?,
             elapsed_micros: reader.u64()?,
             max_callbacks: reader.u32()?,
-        },
-        0x0123 => BrowserMessage::ViewportChanged {
-            document: DocumentId::new(reader.u64()?)?,
-            viewport: decode_viewport(&mut reader)?,
-        },
-        0x0125 => BrowserMessage::CancelDocument(DocumentId::new(reader.u64()?)?),
-        _ => return Err(ProtocolError::UnexpectedMessage(kind)),
-    };
-    reader.finish()?;
-    Ok(message)
-}
-
-pub(super) fn encode_renderer_document(
-    message: &RendererMessage,
-) -> Result<(u16, Vec<u8>), ProtocolError> {
-    let mut writer = WireWriter::new();
-    let kind = match message {
-        RendererMessage::FetchBatchStart {
-            document,
-            batch_id,
-            request_count,
-        } => {
-            writer.u64(document.get());
-            writer.u64(*batch_id);
-            writer.u32(*request_count);
-            0x0102
-        }
-        RendererMessage::FetchRequestStart { batch_id, request } => {
-            writer.u64(*batch_id);
-            encode_request_head(&mut writer, request)?;
-            0x0104
-        }
-        RendererMessage::FetchRequestChunk(chunk) => {
-            encode_chunk(&mut writer, chunk)?;
-            0x0106
-        }
-        RendererMessage::FetchRequestEnd(request_id) => {
-            writer.u64(*request_id);
-            0x0108
-        }
-        RendererMessage::FetchRequestAbort {
-            document,
-            request_id,
-        } => {
-            writer.u64(document.get());
-            writer.u64(*request_id);
-            0x010a
-        }
-        RendererMessage::FetchResponseConsumed {
-            document,
-            request_id,
-            total,
-        } => {
-            writer.u64(document.get());
-            writer.u64(*request_id);
-            writer.u32(*total);
-            0x010c
-        }
-        RendererMessage::PresentationStart {
-            document,
-            revision,
-            total_length,
-            encode_micros,
-        } => {
-            writer.u64(document.get());
-            writer.u64(*revision);
-            writer.u32(*total_length);
-            writer.u64(*encode_micros);
-            0x0112
-        }
-        RendererMessage::PresentationChunk(chunk) => {
-            encode_chunk(&mut writer, chunk)?;
-            0x0114
-        }
-        RendererMessage::PresentationEnd { document, revision } => {
-            writer.u64(document.get());
-            writer.u64(*revision);
-            0x0116
-        }
-        RendererMessage::RuntimeUpdate(update) => {
-            writer.u64(update.document.get());
-            writer.bool(update.clock_advanced);
-            encode_runtime(&mut writer, &update.runtime)?;
-            encode_load(&mut writer, update.load);
-            writer.bool(update.next_timer_micros.is_some());
-            if let Some(delay) = update.next_timer_micros {
-                writer.u64(delay);
-            }
-            0x0120
-        }
-        RendererMessage::DocumentFailed { document, detail } => {
-            writer.u64(document.get());
-            writer.string(detail)?;
-            0x0118
-        }
-        RendererMessage::NavigationRequested {
-            document,
-            url,
-            disposition,
-            cause,
-        } => {
-            writer.u64(document.get());
-            writer.string(url)?;
-            writer.u8(match disposition {
-                NavigationDisposition::CurrentTab => 1,
-                NavigationDisposition::NewForegroundTab => 2,
-                NavigationDisposition::NewBackgroundTab => 3,
-            });
-            writer.u8(match cause {
-                NavigationCause::UserActivation => 1,
-                NavigationCause::Redirect => 2,
-            });
-            0x011a
-        }
-        RendererMessage::PointerCursor(result) => {
-            let result = result.validate()?;
-            writer.u64(result.document.get());
-            writer.u64(result.sequence);
-            writer.u8(match result.cursor {
-                PointerCursor::Default => 1,
-                PointerCursor::Pointer => 2,
-            });
-            0x011e
-        }
-        RendererMessage::ScrollCompleted { document, sequence } => {
-            if *sequence == 0 {
-                return Err(ProtocolError::InvalidPayload("scroll completion sequence"));
-            }
-            writer.u64(document.get());
-            writer.u64(*sequence);
-            0x0122
-        }
-        _ => return Err(ProtocolError::InvalidPayload("renderer document message")),
-    };
-    Ok((kind, writer.finish()))
-}
-
-pub(super) fn decode_renderer_document(
-    kind: u16,
-    payload: &[u8],
-) -> Result<RendererMessage, ProtocolError> {
-    let mut reader = WireReader::new(payload);
-    let message = match kind {
-        0x0102 => RendererMessage::FetchBatchStart {
-            document: DocumentId::new(reader.u64()?)?,
-            batch_id: nonzero(reader.u64()?, "Fetch batch")?,
-            request_count: reader.u32()?,
-        },
-        0x0104 => RendererMessage::FetchRequestStart {
-            batch_id: nonzero(reader.u64()?, "Fetch batch")?,
-            request: decode_request_head(&mut reader)?,
-        },
-        0x0106 => RendererMessage::FetchRequestChunk(decode_chunk(&mut reader)?),
-        0x0108 => RendererMessage::FetchRequestEnd(nonzero(reader.u64()?, "Fetch request")?),
-        0x010c => RendererMessage::FetchResponseConsumed {
-            document: DocumentId::new(reader.u64()?)?,
-            request_id: nonzero(reader.u64()?, "Fetch consumption")?,
-            total: reader.u32()?,
-        },
-        0x010a => RendererMessage::FetchRequestAbort {
-            document: DocumentId::new(reader.u64()?)?,
-            request_id: nonzero(reader.u64()?, "Fetch request")?,
-        },
-        0x0112 => RendererMessage::PresentationStart {
-            document: DocumentId::new(reader.u64()?)?,
-            revision: nonzero(reader.u64()?, "presentation revision")?,
-            total_length: reader.u32()?,
-            encode_micros: reader.u64()?,
-        },
-        0x0114 => RendererMessage::PresentationChunk(decode_chunk(&mut reader)?),
-        0x0116 => RendererMessage::PresentationEnd {
-            document: DocumentId::new(reader.u64()?)?,
-            revision: nonzero(reader.u64()?, "presentation revision")?,
-        },
-        0x0120 => RendererMessage::RuntimeUpdate(Box::new(RendererRuntimeUpdate {
-            document: DocumentId::new(reader.u64()?)?,
-            clock_advanced: reader.bool()?,
-            runtime: decode_runtime(&mut reader)?,
-            load: decode_load(&mut reader)?,
-            next_timer_micros: reader.bool()?.then(|| reader.u64()).transpose()?,
-        })),
-        0x0118 => RendererMessage::DocumentFailed {
-            document: DocumentId::new(reader.u64()?)?,
-            detail: reader.string(MAX_CONTROL_PAYLOAD)?,
-        },
-        0x011a => RendererMessage::NavigationRequested {
-            document: DocumentId::new(reader.u64()?)?,
-            url: reader.string(MAX_URL_BYTES)?,
-            disposition: match reader.u8()? {
-                1 => NavigationDisposition::CurrentTab,
-                2 => NavigationDisposition::NewForegroundTab,
-                3 => NavigationDisposition::NewBackgroundTab,
-                _ => return Err(ProtocolError::InvalidPayload("navigation disposition")),
-            },
-            cause: match reader.u8()? {
-                1 => NavigationCause::UserActivation,
-                2 => NavigationCause::Redirect,
-                _ => return Err(ProtocolError::InvalidPayload("navigation cause")),
-            },
-        },
-        0x011e => RendererMessage::PointerCursor(
-            PointerCursorResult {
-                document: DocumentId::new(reader.u64()?)?,
-                sequence: reader.u64()?,
-                cursor: match reader.u8()? {
-                    1 => PointerCursor::Default,
-                    2 => PointerCursor::Pointer,
-                    _ => return Err(ProtocolError::InvalidPayload("pointer cursor")),
-                },
-            }
-            .validate()?,
-        ),
-        0x0122 => {
-            let document = DocumentId::new(reader.u64()?)?;
-            let sequence = reader.u64()?;
-            if sequence == 0 {
-                return Err(ProtocolError::InvalidPayload("scroll completion sequence"));
-            }
-            RendererMessage::ScrollCompleted { document, sequence }
-        }
-        _ => return Err(ProtocolError::UnexpectedMessage(kind)),
-    };
-    reader.finish()?;
-    Ok(message)
+        }),
+        0x0123 => Ok(BrowserMessage::ViewportChanged {
+            document: reader.document()?,
+            viewport: decode_viewport(reader)?,
+        }),
+        0x0125 => reader.document().map(BrowserMessage::CancelDocument),
+        _ => Err(ProtocolError::UnexpectedMessage(kind)),
+    }
 }

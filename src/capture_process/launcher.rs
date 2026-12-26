@@ -52,36 +52,16 @@ pub(crate) struct LaunchedCapture {
     pub(crate) devices: CaptureDevices,
 }
 
-pub(crate) fn launch(options: &CaptureLaunchOptions) -> Result<LaunchedCapture, String> {
-    options
-        .devices
-        .validate()
-        .map_err(|error| error.to_string())?;
-    validate_executable(&options.executable)?;
-    let nonce = random_nonce()?;
-    let session = CaptureSessionId::new(NEXT_CAPTURE_SESSION.fetch_add(1, Ordering::Relaxed))
-        .map_err(|error| error.to_string())?;
-    let pipes = PipeSet::create()?;
-    let sample_pipe = InheritedOutputPipe::create("capture sample")?;
-    let job = create_capture_job()?;
-    let sid = AppContainerSid::create_capture()?;
-    let attributes = LaunchAttributes::with_capture_capabilities(
-        &pipes.child_input,
-        &pipes.child_output,
-        &[raw(&sample_pipe.child_output)],
-        &job,
-        &sid,
-        options.devices.camera,
-        options.devices.microphone,
-    )?;
-    let application = wide_path(&options.executable);
-    let mut command_line = wide(&command_line(
-        options,
-        nonce,
-        session,
-        raw(&sample_pipe.child_output) as usize,
-    ));
-    let environment = contained_environment(&options.executable)?;
+/// Starts the child with only the listed handles inherited.
+fn spawn(
+    executable: &Path,
+    command_line: &str,
+    pipes: &PipeSet,
+    attributes: &LaunchAttributes,
+) -> Result<OwnedHandle, String> {
+    let application = wide_path(executable);
+    let mut command_line = wide(command_line);
+    let environment = contained_environment(executable)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -109,15 +89,51 @@ pub(crate) fn launch(options: &CaptureLaunchOptions) -> Result<LaunchedCapture, 
         return Err(last_error("launch contained capture worker"));
     }
     unsafe { CloseHandle(process.hThread) };
-    let process_handle = unsafe {
+    Ok(unsafe {
         use std::os::windows::io::{FromRawHandle, RawHandle};
         OwnedHandle::from_raw_handle(process.hProcess as RawHandle)
-    };
+    })
+}
+
+fn new_session() -> Result<(Nonce, CaptureSessionId), String> {
+    let nonce = random_nonce()?;
+    let session = CaptureSessionId::new(NEXT_CAPTURE_SESSION.fetch_add(1, Ordering::Relaxed))
+        .map_err(|error| error.to_string())?;
+    Ok((nonce, session))
+}
+
+pub(crate) fn launch(options: &CaptureLaunchOptions) -> Result<LaunchedCapture, String> {
+    options
+        .devices
+        .validate()
+        .map_err(|error| error.to_string())?;
+    validate_executable(&options.executable)?;
+    let (nonce, session) = new_session()?;
+    let pipes = PipeSet::create()?;
+    let sample_pipe = InheritedOutputPipe::create("capture sample")?;
+    let job = create_capture_job()?;
+    let sid = AppContainerSid::create_capture()?;
+    let attributes = LaunchAttributes::with_capture_capabilities(
+        &pipes.child_input,
+        &pipes.child_output,
+        &[raw(&sample_pipe.child_output)],
+        &job,
+        &sid,
+        options.devices.camera,
+        options.devices.microphone,
+    )?;
+    let command_line = command_line(
+        options,
+        nonce,
+        session,
+        raw(&sample_pipe.child_output) as usize,
+    );
+    let process = spawn(&options.executable, &command_line, &pipes, &attributes)?;
     drop(pipes.child_input);
     drop(pipes.child_output);
     drop(sample_pipe.child_output);
     Ok(LaunchedCapture {
-        process: process_handle,
+        process,
         job,
         browser_input: File::from(pipes.browser_input),
         browser_output: File::from(pipes.browser_output),

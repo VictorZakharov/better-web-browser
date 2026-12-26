@@ -4,7 +4,9 @@
 //! `false` that can be inverted by `not`. General-enclosed syntax is valid but evaluates false.
 //! https://drafts.csswg.org/css-conditional-3/#at-supports
 
+use crate::engine::css::syntax::closing_bracket;
 use cssparser::{ParseError, Parser, ParserInput, ToCss, Token};
+use std::{iter::Peekable, str::Chars};
 
 type Result<'i, T> = std::result::Result<T, ParseError<'i, ()>>;
 const MAX_DEPTH: usize = 32;
@@ -53,38 +55,20 @@ fn condition<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, bool> {
     let start = input.state();
     let (first, _) = next_significant(input)?;
     if matches!(first, Token::Ident(ref ident) if ident.eq_ignore_ascii_case("not")) {
-        let (value, separated) = in_parens(input, depth + 1)?;
-        if !separated {
-            return Err(input.new_custom_error(()));
-        }
-        return Ok(!value);
+        return Ok(!separated_operand(input, depth + 1)?);
     }
     input.reset(&start);
 
     let (mut result, _) = in_parens(input, depth + 1)?;
     let mut operator = None;
     while !input.is_exhausted() {
-        let (token, separated) = next_significant(input)?;
-        if !separated {
-            return Err(input.new_custom_error(()));
-        }
-        let current = match token {
-            Token::Ident(ref ident) if ident.eq_ignore_ascii_case("and") => Boolean::And,
-            Token::Ident(ref ident) if ident.eq_ignore_ascii_case("or") => Boolean::Or,
-            _ => return Err(input.new_custom_error(())),
-        };
+        let current = boolean_operator(input)?;
         if operator.is_some_and(|previous| previous != current) {
             return Err(input.new_custom_error(()));
         }
         operator = Some(current);
-        let (next, separated) = in_parens(input, depth + 1)?;
-        if !separated {
-            return Err(input.new_custom_error(()));
-        }
-        result = match current {
-            Boolean::And => result && next,
-            Boolean::Or => result || next,
-        };
+        let next = separated_operand(input, depth + 1)?;
+        result = current.apply(result, next);
     }
     Ok(result)
 }
@@ -95,6 +79,33 @@ enum Boolean {
     Or,
 }
 
+impl Boolean {
+    fn apply(self, left: bool, right: bool) -> bool {
+        match self {
+            Self::And => left && right,
+            Self::Or => left || right,
+        }
+    }
+}
+
+fn boolean_operator<'i>(input: &mut Parser<'i, '_>) -> Result<'i, Boolean> {
+    match next_significant(input)? {
+        (Token::Ident(ident), true) if ident.eq_ignore_ascii_case("and") => Ok(Boolean::And),
+        (Token::Ident(ident), true) if ident.eq_ignore_ascii_case("or") => Ok(Boolean::Or),
+        _ => Err(input.new_custom_error(())),
+    }
+}
+
+/// An operand after an operator, which whitespace or a comment must separate from it.
+fn separated_operand<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, bool> {
+    let (value, separated) = in_parens(input, depth)?;
+    if separated {
+        Ok(value)
+    } else {
+        Err(input.new_custom_error(()))
+    }
+}
+
 fn in_parens<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, (bool, bool)> {
     if depth >= MAX_DEPTH {
         return Err(input.new_custom_error(()));
@@ -102,14 +113,9 @@ fn in_parens<'i>(input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, (bool, 
     let (token, separated) = next_significant(input)?;
     let result = match token {
         Token::ParenthesisBlock => input.parse_nested_block(|nested| group(nested, depth + 1))?,
-        Token::Function(ref name) if name.eq_ignore_ascii_case("selector") => input
-            .parse_nested_block(|nested| {
-                let selector = component_text(nested, depth + 1, true)?;
-                Ok(super::selector::supports(&selector))
-            })?,
-        Token::Function(_) => input.parse_nested_block(|nested| {
-            component_text(nested, depth + 1, true)?;
-            Ok(false)
+        Token::Function(name) => input.parse_nested_block(|nested| {
+            let arguments = component_text(nested, depth + 1, true)?;
+            Ok(name.eq_ignore_ascii_case("selector") && super::selector::supports(&arguments))
         })?,
         _ => return Err(input.new_custom_error(())),
     };
@@ -179,14 +185,8 @@ fn component_text<'i>(
             output.push(' ');
             continue;
         }
-        let close = match token {
-            Token::Function(_) | Token::ParenthesisBlock => Some(')'),
-            Token::SquareBracketBlock => Some(']'),
-            Token::CurlyBracketBlock => Some('}'),
-            _ => None,
-        };
         output.push_str(&token.to_css_string());
-        if let Some(close) = close {
+        if let Some(close) = closing_bracket(&token) {
             output.push_str(
                 &input.parse_nested_block(|inner| component_text(inner, depth + 1, true))?,
             );
@@ -224,9 +224,7 @@ fn parsed_declaration_value(value: &str, allow_important: bool) -> Option<&str> 
     }
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
-    let mut bang = None;
-    let mut complete = false;
-    let mut stray_bang = false;
+    let mut priority = Priority::default();
     while !parser.is_exhausted() {
         let start = parser.position().byte_index();
         let token = parser
@@ -236,50 +234,53 @@ fn parsed_declaration_value(value: &str, allow_important: bool) -> Option<&str> 
         if token.is_parse_error() || matches!(token, Token::Semicolon) {
             return None;
         }
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => continue,
-            Token::Delim('!') => {
-                stray_bang |= bang.is_some();
-                bang = Some(start);
-                complete = false;
-            }
-            Token::Ident(ref ident)
-                if ident.eq_ignore_ascii_case("important") && bang.is_some() =>
-            {
-                stray_bang |= complete;
-                complete = true;
-            }
-            _ => {
-                stray_bang |= bang.is_some();
-                bang = None;
-                complete = false;
-            }
-        }
-        if matches!(
-            token,
-            Token::Function(_)
-                | Token::ParenthesisBlock
-                | Token::SquareBracketBlock
-                | Token::CurlyBracketBlock
-        ) {
+        priority.see(&token, start);
+        if closing_bracket(&token).is_some() {
             parser
                 .parse_nested_block(|nested| component_text(nested, 1, true).map(|_| ()))
                 .ok()?;
         }
     }
-    if stray_bang {
+    if priority.stray_bang {
         return None;
     }
-    if complete {
-        if allow_important {
-            Some(value.get(..bang?)?.trim_end())
-        } else {
-            None
+    match (priority.bang, priority.complete) {
+        (None, _) => Some(value),
+        (Some(bang), true) if allow_important => Some(value.get(..bang)?.trim_end()),
+        _ => None,
+    }
+}
+
+/// The `!important` that the tokens so far end with.
+#[derive(Default)]
+struct Priority {
+    bang: Option<usize>,
+    complete: bool,
+    /// A `!` that is not part of a terminal `!important`.
+    stray_bang: bool,
+}
+
+impl Priority {
+    fn see(&mut self, token: &Token<'_>, start: usize) {
+        match token {
+            Token::WhiteSpace(_) | Token::Comment(_) => {}
+            Token::Delim('!') => {
+                self.stray_bang |= self.bang.is_some();
+                self.bang = Some(start);
+                self.complete = false;
+            }
+            Token::Ident(ident)
+                if ident.eq_ignore_ascii_case("important") && self.bang.is_some() =>
+            {
+                self.stray_bang |= self.complete;
+                self.complete = true;
+            }
+            _ => {
+                self.stray_bang |= self.bang.is_some();
+                self.bang = None;
+                self.complete = false;
+            }
         }
-    } else if bang.is_some() {
-        None
-    } else {
-        Some(value)
     }
 }
 
@@ -288,43 +289,57 @@ fn parsed_declaration_value(value: &str, allow_important: bool) -> Option<&str> 
 fn balanced(source: &str) -> bool {
     let mut blocks = Vec::new();
     let mut chars = source.chars().peekable();
-    let mut quote = None;
-    let mut comment = false;
     while let Some(ch) = chars.next() {
-        if comment {
-            if ch == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                comment = false;
-            }
-            continue;
-        }
-        if ch == '\\' {
-            if chars.next().is_none() {
-                return false;
-            }
-            continue;
-        }
-        if let Some(active) = quote {
-            if ch == active {
-                quote = None;
-            }
-            continue;
+        match skip_opaque(ch, &mut chars) {
+            None => return false,
+            Some(true) => continue,
+            Some(false) => {}
         }
         match ch {
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                comment = true;
-            }
-            '\'' | '"' => quote = Some(ch),
             '(' | '[' | '{' => blocks.push(ch),
-            ')' if blocks.pop() != Some('(') => return false,
-            ']' if blocks.pop() != Some('[') => return false,
-            '}' if blocks.pop() != Some('{') => return false,
+            ')' | ']' | '}' if blocks.pop() != Some(opening_bracket(ch)) => return false,
             _ => {}
         }
         if blocks.len() >= MAX_DEPTH {
             return false;
         }
     }
-    !comment && quote.is_none() && blocks.is_empty()
+    blocks.is_empty()
+}
+
+fn opening_bracket(close: char) -> char {
+    match close {
+        ')' => '(',
+        ']' => '[',
+        _ => '{',
+    }
+}
+
+/// Skips the rest of an escape, string or comment that starts with `first`, and returns
+/// whether there was one. `None` when it has no end.
+fn skip_opaque(first: char, chars: &mut Peekable<Chars<'_>>) -> Option<bool> {
+    match first {
+        '\\' => {
+            chars.next()?;
+        }
+        '\'' | '"' => skip_string(first, chars)?,
+        '/' if chars.peek() == Some(&'*') => {
+            chars.next();
+            while chars.next()? != '*' || chars.peek() != Some(&'/') {}
+            chars.next();
+        }
+        _ => return Some(false),
+    }
+    Some(true)
+}
+
+fn skip_string(quote: char, chars: &mut Peekable<Chars<'_>>) -> Option<()> {
+    loop {
+        let character = chars.next()?;
+        if character == '\\' {
+            chars.next()?;
+        } else if character == quote {
+            return Some(());
+        }
+    }
 }

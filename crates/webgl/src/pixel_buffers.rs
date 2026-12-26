@@ -1,6 +1,6 @@
 //! Numeric buffer offsets are distinct from owned CPU pixel pointers.
 use super::core_buffers::{PIXEL_PACK, PIXEL_UNPACK};
-use super::pixel_layout::{Direction, Store};
+use super::pixel_layout::{Direction, Layout, Store};
 use super::{ApiVersion, Command, Kind, MAX_UPLOAD_BYTES, Result, WebGl, gl};
 use serde_json::Value;
 use std::ffi::c_void;
@@ -60,20 +60,13 @@ impl WebGl {
         // PBO binding it denotes a bounded byte offset, including offset zero.
         Ok(self.pixel_buffer_offset(c, PIXEL_UNPACK, index, size, kind)? as *const c_void)
     }
-    pub(super) fn read_pixels_to_buffer(
-        &mut self,
-        c: &Command,
-        bytes: Option<&[u8]>,
-    ) -> Result<Value> {
-        if self.options.api != ApiVersion::Two || bytes.is_some() {
-            return Err(gl::INVALID_OPERATION);
-        }
-        let (width, height) = (c.n(2)?, c.n(3)?);
-        if width < 0 || height < 0 {
-            return Err(gl::INVALID_VALUE);
-        }
-        let (format, kind) = (c.u(4)?, c.u(5)?);
-        let pixel_bytes = self.core_read_pair(format, kind)?;
+    /// Where a read of `width` by `height` pixels goes, within the transfer limit.
+    pub(super) fn pack_layout(
+        &self,
+        width: i32,
+        height: i32,
+        pixel_bytes: usize,
+    ) -> Result<Layout> {
         let layout = Store::native(self.options.api, Direction::Pack)?.layout(
             width as usize,
             height as usize,
@@ -84,18 +77,25 @@ impl WebGl {
         if layout.size > MAX_UPLOAD_BYTES {
             return Err(gl::OUT_OF_MEMORY);
         }
+        Ok(layout)
+    }
+    pub(super) fn read_pixels_to_buffer(
+        &mut self,
+        c: &Command,
+        bytes: Option<&[u8]>,
+    ) -> Result<Value> {
+        if self.options.api != ApiVersion::Two || bytes.is_some() {
+            return Err(gl::INVALID_OPERATION);
+        }
+        let [x, y, width, height] = c.signed(0)?;
+        if width < 0 || height < 0 {
+            return Err(gl::INVALID_VALUE);
+        }
+        let [format, kind] = c.unsigned(4)?;
+        let pixel_bytes = self.core_read_pair(format, kind)?;
+        let layout = self.pack_layout(width, height, pixel_bytes)?;
         let offset = self.pixel_buffer_offset(c, PIXEL_PACK, 6, layout.size, kind)?;
-        unsafe {
-            gl::ReadPixels(
-                c.n(0)?,
-                c.n(1)?,
-                width,
-                height,
-                format,
-                kind,
-                offset as *mut c_void,
-            )
-        };
+        unsafe { gl::ReadPixels(x, y, width, height, format, kind, offset as *mut c_void) };
         self.driver_result()?;
         let id = *self.core_buffer_bindings.get(&PIXEL_PACK).unwrap_or(&0);
         self.index_cache.remove(id);

@@ -71,47 +71,7 @@ impl GeoProvider for WinRtGeoProvider {
             status_token: None,
         };
         if watch {
-            let receiver = Arc::clone(&deliver);
-            let handler =
-                TypedEventHandler::<Geolocator, PositionChangedEventArgs>::new(move |_, args| {
-                    let result = match WinRtApartment::initialize_callback() {
-                        Ok(_apartment) => args
-                            .as_ref()
-                            .ok_or(GeoFailure::PositionUnavailable)
-                            .and_then(|args| args.Position().map_err(map_error))
-                            .and_then(position_from_winrt),
-                        Err(error) => Err(map_error(error)),
-                    };
-                    receiver(result);
-                    Ok(())
-                });
-            handle.position_token = Some(
-                handle
-                    .locator
-                    .PositionChanged(&handler)
-                    .map_err(map_error)?,
-            );
-
-            let receiver = Arc::clone(&deliver);
-            let handler =
-                TypedEventHandler::<Geolocator, StatusChangedEventArgs>::new(move |_, args| {
-                    // Windows sends permission and availability changes on a callback thread.
-                    // Only the browser UI thread will retire the watch after this delivery.
-                    let failure = match WinRtApartment::initialize_callback() {
-                        Ok(_apartment) => args
-                            .as_ref()
-                            .ok_or(GeoFailure::PositionUnavailable)
-                            .and_then(|args| args.Status().map_err(map_error))
-                            .map(status_failure)
-                            .unwrap_or(Some(GeoFailure::PositionUnavailable)),
-                        Err(_) => Some(GeoFailure::PositionUnavailable),
-                    };
-                    if let Some(failure) = failure {
-                        receiver(Err(failure));
-                    }
-                    Ok(())
-                });
-            handle.status_token = Some(handle.locator.StatusChanged(&handler).map_err(map_error)?);
+            watch_changes(&mut handle, &deliver)?;
         }
         let age = TimeSpan {
             Duration: millis_to_ticks(maximum_age_millis),
@@ -141,6 +101,66 @@ impl GeoProvider for WinRtGeoProvider {
         operation.SetCompleted(&handler).map_err(map_error)?;
         Ok(Box::new(handle))
     }
+}
+
+fn watch_changes(
+    handle: &mut WinRtGeoHandle,
+    deliver: &Arc<dyn Fn(GeoResult) + Send + Sync>,
+) -> Result<(), GeoFailure> {
+    watch_positions(handle, deliver)?;
+    watch_status(handle, deliver)
+}
+
+fn watch_positions(
+    handle: &mut WinRtGeoHandle,
+    deliver: &Arc<dyn Fn(GeoResult) + Send + Sync>,
+) -> Result<(), GeoFailure> {
+    let receiver = Arc::clone(deliver);
+    let handler = TypedEventHandler::<Geolocator, PositionChangedEventArgs>::new(move |_, args| {
+        let result = match WinRtApartment::initialize_callback() {
+            Ok(_apartment) => args
+                .as_ref()
+                .ok_or(GeoFailure::PositionUnavailable)
+                .and_then(|args| args.Position().map_err(map_error))
+                .and_then(position_from_winrt),
+            Err(error) => Err(map_error(error)),
+        };
+        receiver(result);
+        Ok(())
+    });
+    handle.position_token = Some(
+        handle
+            .locator
+            .PositionChanged(&handler)
+            .map_err(map_error)?,
+    );
+    Ok(())
+}
+
+fn watch_status(
+    handle: &mut WinRtGeoHandle,
+    deliver: &Arc<dyn Fn(GeoResult) + Send + Sync>,
+) -> Result<(), GeoFailure> {
+    let receiver = Arc::clone(deliver);
+    let handler = TypedEventHandler::<Geolocator, StatusChangedEventArgs>::new(move |_, args| {
+        // Windows sends permission and availability changes on a callback thread.
+        // Only the browser UI thread will retire the watch after this delivery.
+        let failure = match WinRtApartment::initialize_callback() {
+            Ok(_apartment) => args
+                .as_ref()
+                .ok_or(GeoFailure::PositionUnavailable)
+                .and_then(|args| args.Status().map_err(map_error))
+                .map(status_failure)
+                .unwrap_or(Some(GeoFailure::PositionUnavailable)),
+            Err(_) => Some(GeoFailure::PositionUnavailable),
+        };
+        if let Some(failure) = failure {
+            receiver(Err(failure));
+        }
+        Ok(())
+    });
+    handle.status_token = Some(handle.locator.StatusChanged(&handler).map_err(map_error)?);
+    Ok(())
 }
 
 struct WinRtGeoHandle {

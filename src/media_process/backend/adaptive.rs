@@ -1,12 +1,11 @@
 use super::*;
 
-pub(super) fn decode(
+fn check_lengths(
     video_bytes: &[u8],
     audio_bytes: &[u8],
     encoded_bytes: u64,
     limits: MediaLimits,
-) -> Result<DecodedMedia, String> {
-    let started = Instant::now();
+) -> Result<(), String> {
     if video_bytes.is_empty()
         || audio_bytes.is_empty()
         || encoded_bytes == 0
@@ -14,6 +13,17 @@ pub(super) fn decode(
     {
         return Err("encoded adaptive media length exceeds worker limits".into());
     }
+    Ok(())
+}
+
+pub(super) fn decode(
+    video_bytes: &[u8],
+    audio_bytes: &[u8],
+    encoded_bytes: u64,
+    limits: MediaLimits,
+) -> Result<DecodedMedia, String> {
+    let started = Instant::now();
+    check_lengths(video_bytes, audio_bytes, encoded_bytes, limits)?;
     let video_track = fragmented_mp4::parse_video(video_bytes, limits)?;
     let video_width = video_track.width;
     let video_height = video_track.height;

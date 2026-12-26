@@ -26,79 +26,100 @@ pub(in crate::engine::css) fn parse_transform(value: &str) -> Option<TransformLi
     }
     let mut operations = Vec::with_capacity(functions.len());
     for component in functions {
-        let (name, body) = function(component)?;
-        let arguments = borrowed_components(body)?;
-        let zero = Length::Px(0.0);
-        let operation = match (name.to_ascii_lowercase().as_str(), arguments.as_slice()) {
-            ("translate", [x]) | ("translatex", [x]) => Operation::Translate(TranslateOperation {
-                x: length(x)?,
-                y: zero,
-            }),
-            ("translate", [x, ",", y]) => Operation::Translate(TranslateOperation {
-                x: length(x)?,
-                y: length(y)?,
-            }),
-            ("translatey", [y]) => Operation::Translate(TranslateOperation {
-                x: zero,
-                y: length(y)?,
-            }),
-            ("translate3d", [x, ",", y, ",", z]) => {
-                depth(z)?;
-                Operation::Translate(TranslateOperation {
-                    x: length(x)?,
-                    y: length(y)?,
-                })
-            }
-            ("translatez", [z]) => {
-                depth(z)?;
-                Operation::Translate(TranslateOperation {
-                    x: zero.clone(),
-                    y: zero,
-                })
-            }
-            ("scale", [v]) => {
-                let v = scale(v)?;
-                Operation::Scale([v, v])
-            }
-            ("scale", [x, ",", y]) => Operation::Scale([scale(x)?, scale(y)?]),
-            ("scalex", [x]) => Operation::Scale([scale(x)?, 1.0]),
-            ("scaley", [y]) => Operation::Scale([1.0, scale(y)?]),
-            ("scale3d", [x, ",", y, ",", z]) => {
-                scale(z)?;
-                Operation::Scale([scale(x)?, scale(y)?])
-            }
-            ("scalez", [z]) => {
-                scale(z)?;
-                Operation::Scale([1.0, 1.0])
-            }
-            ("rotate" | "rotatez", [v]) => Operation::Rotate(angle(v)?),
-            ("skew", [x]) | ("skewx", [x]) => Operation::Skew([angle(x)?, 0.0]),
-            ("skew", [x, ",", y]) => Operation::Skew([angle(x)?, angle(y)?]),
-            ("skewy", [y]) => Operation::Skew([0.0, angle(y)?]),
-            ("matrix", [a, ",", b, ",", c, ",", d, ",", x, ",", y]) => {
-                let [Some(a), Some(b), Some(c), Some(d), Some(x), Some(y)] =
-                    [*a, *b, *c, *d, *x, *y].map(numbers::number)
-                else {
-                    return None;
-                };
-                // Keep identity-linear matrices as translations so percentages in
-                // interpolation stay deferred rather than taking a matrix fallback.
-                if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
-                    Operation::Translate(TranslateOperation {
-                        x: Length::Px(x),
-                        y: Length::Px(y),
-                    })
-                } else {
-                    Operation::Matrix(crate::engine::affine::Affine2D(
-                        [a, b, c, d, x, y].map(f64::from),
-                    ))
-                }
-            }
-            _ => return None,
-        };
-        operations.push(operation);
+        operations.push(operation(component)?);
     }
     Some(TransformList(operations))
+}
+
+fn operation(source: &str) -> Option<Operation> {
+    let (name, body) = function(source)?;
+    let arguments = borrowed_components(body)?;
+    let arguments = arguments.as_slice();
+    match name.to_ascii_lowercase().as_str() {
+        name @ ("translate" | "translatex" | "translatey" | "translate3d" | "translatez") => {
+            translation(name, arguments).map(Operation::Translate)
+        }
+        name @ ("scale" | "scalex" | "scaley" | "scale3d" | "scalez") => {
+            factors(name, arguments).map(Operation::Scale)
+        }
+        "rotate" | "rotatez" => match arguments {
+            [value] => angle(value).map(Operation::Rotate),
+            _ => None,
+        },
+        name @ ("skew" | "skewx" | "skewy") => angles(name, arguments).map(Operation::Skew),
+        "matrix" => matrix(arguments),
+        _ => None,
+    }
+}
+
+pub(super) fn both<T>(x: Option<T>, y: Option<T>) -> Option<[T; 2]> {
+    Some([x?, y?])
+}
+
+fn translation(name: &str, arguments: &[&str]) -> Option<TranslateOperation> {
+    let zero = Some(Length::Px(0.0));
+    let [x, y] = match (name, arguments) {
+        ("translate" | "translatex", [x]) => both(length(x), zero),
+        ("translate", [x, ",", y]) => both(length(x), length(y)),
+        ("translatey", [y]) => both(zero, length(y)),
+        ("translate3d", [x, ",", y, ",", z]) => {
+            depth(z)?;
+            both(length(x), length(y))
+        }
+        ("translatez", [z]) => {
+            depth(z)?;
+            both(zero.clone(), zero)
+        }
+        _ => None,
+    }?;
+    Some(TranslateOperation { x, y })
+}
+
+fn factors(name: &str, arguments: &[&str]) -> Option<[f32; 2]> {
+    match (name, arguments) {
+        ("scale", [value]) => scale(value).map(|value| [value, value]),
+        ("scale", [x, ",", y]) => both(scale(x), scale(y)),
+        ("scalex", [x]) => both(scale(x), Some(1.0)),
+        ("scaley", [y]) => both(Some(1.0), scale(y)),
+        ("scale3d", [x, ",", y, ",", z]) => {
+            scale(z)?;
+            both(scale(x), scale(y))
+        }
+        ("scalez", [z]) => scale(z).map(|_| [1.0, 1.0]),
+        _ => None,
+    }
+}
+
+fn angles(name: &str, arguments: &[&str]) -> Option<[f32; 2]> {
+    match (name, arguments) {
+        ("skew" | "skewx", [x]) => both(angle(x), Some(0.0)),
+        ("skew", [x, ",", y]) => both(angle(x), angle(y)),
+        ("skewy", [y]) => both(Some(0.0), angle(y)),
+        _ => None,
+    }
+}
+
+fn matrix(arguments: &[&str]) -> Option<Operation> {
+    let [a, ",", b, ",", c, ",", d, ",", x, ",", y] = arguments else {
+        return None;
+    };
+    let [Some(a), Some(b), Some(c), Some(d), Some(x), Some(y)] =
+        [*a, *b, *c, *d, *x, *y].map(numbers::number)
+    else {
+        return None;
+    };
+    // Keep identity-linear matrices as translations so percentages in
+    // interpolation stay deferred rather than taking a matrix fallback.
+    Some(if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+        Operation::Translate(TranslateOperation {
+            x: Length::Px(x),
+            y: Length::Px(y),
+        })
+    } else {
+        Operation::Matrix(crate::engine::affine::Affine2D(
+            [a, b, c, d, x, y].map(f64::from),
+        ))
+    })
 }
 
 fn length(value: &str) -> Option<Length> {

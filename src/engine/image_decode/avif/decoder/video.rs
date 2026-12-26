@@ -65,17 +65,7 @@ impl VideoAv1Decoder {
         if cancelled.load(Ordering::Acquire) {
             return Err("AV1 decode was cancelled".into());
         }
-        let mut data = Data(Dav1dData::default());
-        // SAFETY: initialized owned Data receives an allocation of this exact length.
-        let destination =
-            unsafe { dav1d_data_create(Some(NonNull::from(&mut data.0)), bytes.len()) };
-        if destination.is_null() {
-            return Err("allocate AV1 video packet".into());
-        }
-        // SAFETY: the fresh allocation and source are disjoint and contain bytes.len().
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len());
-        }
+        let mut data = Data::copy(bytes).ok_or("allocate AV1 video packet")?;
         data.0.m.timestamp = timestamp;
         data.0.m.duration = duration.map_or(-1, |value| value as i64);
         let mut output = Vec::new();
@@ -130,30 +120,7 @@ impl VideoAv1Decoder {
             if status.0 < 0 {
                 return Err(format!("receive AV1 picture: {}", status.0));
             }
-            // SAFETY: Picture retains both referenced headers through conversion.
-            let (sequence, frame) = unsafe {
-                (
-                    picture
-                        .0
-                        .seq_hdr
-                        .ok_or("AV1 picture lacks sequence metadata")?
-                        .as_ref(),
-                    picture
-                        .0
-                        .frame_hdr
-                        .ok_or("AV1 picture lacks frame metadata")?
-                        .as_ref(),
-                )
-            };
-            if sequence.profile != 0 || picture.0.p.bpc != 8 {
-                return Err("AV1 video baseline requires profile 0 and 8-bit pictures".into());
-            }
-            if matches!(sequence.trc, 16 | 18) {
-                return Err("AV1 video baseline does not implement HDR presentation".into());
-            }
-            if key && frame.frame_type != rav1d::include::dav1d::headers::DAV1D_FRAME_TYPE_KEY {
-                return Err("AV1 key chunk does not contain a KEY_FRAME".into());
-            }
+            check_baseline(&picture, key)?;
             let mut image = super::super::pixels::rgba(&picture, self.limits, None)?;
             super::super::pixels::apply_color_encoding(&mut image, &picture, None)?;
             *output_bytes = output_bytes
@@ -168,4 +135,33 @@ impl VideoAv1Decoder {
         }
         Err("AV1 packet exceeds 64 output pictures".into())
     }
+}
+
+/// Refuses pictures beyond the 8-bit, SDR main profile, and a key chunk without a key frame.
+fn check_baseline(picture: &Picture, key: bool) -> DecodeResult<()> {
+    // SAFETY: Picture retains both referenced headers through conversion.
+    let (sequence, frame) = unsafe {
+        (
+            picture
+                .0
+                .seq_hdr
+                .ok_or("AV1 picture lacks sequence metadata")?
+                .as_ref(),
+            picture
+                .0
+                .frame_hdr
+                .ok_or("AV1 picture lacks frame metadata")?
+                .as_ref(),
+        )
+    };
+    if sequence.profile != 0 || picture.0.p.bpc != 8 {
+        return Err("AV1 video baseline requires profile 0 and 8-bit pictures".into());
+    }
+    if matches!(sequence.trc, 16 | 18) {
+        return Err("AV1 video baseline does not implement HDR presentation".into());
+    }
+    if key && frame.frame_type != rav1d::include::dav1d::headers::DAV1D_FRAME_TYPE_KEY {
+        return Err("AV1 key chunk does not contain a KEY_FRAME".into());
+    }
+    Ok(())
 }

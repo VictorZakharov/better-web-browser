@@ -265,55 +265,22 @@ impl Page {
         } else {
             self.deferred_style_invalidation.take()
         };
-        let merged;
-        let invalidation = match deferred {
-            Some(mut deferred) => {
-                deferred.merge_with_root_limit(
-                    invalidation.clone(),
-                    self.dom.document.id(),
-                    MAX_DEFERRED_INVALIDATION_ROOTS,
-                );
-                merged = deferred;
-                &merged
-            }
-            None => invalidation,
-        };
-        let resized = self
-            .cached_styles
-            .as_ref()
-            .is_some_and(|(width, height, _)| {
-                (*width - viewport_width).abs() >= 0.5 || (*height - viewport_height).abs() >= 0.5
-            });
-        let document = self.dom.document.id();
-        if resized {
-            // Images and media also choose their sources by the size.
-            self.changed_nodes
-                .record(&RenderInvalidation::full(document), document);
-        } else {
-            self.changed_nodes.record(invalidation, document);
-        }
+        let merged = deferred.map(|mut deferred| {
+            deferred.merge_with_root_limit(
+                invalidation.clone(),
+                self.dom.document.id(),
+                MAX_DEFERRED_INVALIDATION_ROOTS,
+            );
+            deferred
+        });
+        let invalidation = merged.as_ref().unwrap_or(invalidation);
+        self.record_changed_nodes(viewport_width, viewport_height, invalidation);
         let mut invalidation_roots = self.dom.find_nodes_in_order(&invalidation.roots);
         if invalidation_roots.is_empty() && invalidation.attribute_changes.is_empty() {
             invalidation_roots.push(self.dom.document.clone());
         }
         let slot_hosts = StyleSet::hosts_of_changes(&invalidation_roots);
-        // Roots inside another root add nothing; the rest cover disjoint subtrees.
-        let root_ids = invalidation_roots
-            .iter()
-            .map(|root| root.id())
-            .collect::<HashSet<_>>();
-        let mut counted = HashSet::new();
-        let invalidated_nodes = invalidation_roots
-            .iter()
-            .filter(|root| {
-                counted.insert(root.id())
-                    && !std::iter::successors(root.shadow_including_parent(), |node| {
-                        node.shadow_including_parent()
-                    })
-                    .any(|ancestor| root_ids.contains(&ancestor.id()))
-            })
-            .map(|root| Node::shadow_including_descendants(root).count())
-            .sum::<usize>();
+        let invalidated_nodes = count_subtrees(&invalidation_roots);
         let cached = self.cached_styles.take();
         let stale = cached.is_none() && self.previous_styles.is_some();
         let cached = cached.or_else(|| self.previous_styles.take());
@@ -330,34 +297,7 @@ impl Page {
                     && (cached_height - viewport_height).abs() < 0.5 =>
             {
                 let stats = if invalidation.impact.affects_style() {
-                    let mut element_roots = Vec::new();
-                    let fallbacks = styles.resolve_attribute_changes(
-                        &self.dom,
-                        &invalidation.attribute_changes,
-                        &mut invalidation_roots,
-                        &mut element_roots,
-                    );
-                    styles.resolve_child_list_changes(
-                        &self.dom,
-                        &invalidation.child_list_roots,
-                        &invalidation.removed_nodes,
-                        &mut invalidation_roots,
-                        &mut element_roots,
-                    );
-                    styles.resolve_element_roots(
-                        &invalidation.element_roots,
-                        &mut invalidation_roots,
-                        &mut element_roots,
-                    );
-                    let mut stats = styles.refresh_subtrees_after_invalidation(
-                        &self.dom.document,
-                        &invalidation_roots,
-                        &element_roots,
-                        &invalidation.removed_nodes,
-                        invalidation.impact,
-                    );
-                    stats.invalidation_fallbacks = fallbacks;
-                    stats
+                    self.refresh_invalidated_styles(&mut styles, invalidation, invalidation_roots)
                 } else {
                     StyleRefreshStats {
                         invalidated_nodes,
@@ -381,34 +321,113 @@ impl Page {
                 );
                 (styles, stats)
             }
-            None => {
-                // Nothing below `display: none` generates a box, and closed menus can hold most
-                // of a document, so those styles wait until something reveals or asks for them.
-                // https://drafts.csswg.org/css-display-4/#valdef-display-none
-                let styles = StyleSet::from_sources_for_layout(
-                    &self.dom,
-                    &self.base_url,
-                    &self.stylesheet_sources,
-                    self.media_environment
-                        .with_viewport(viewport_width, viewport_height),
-                );
-                let count = styles.styles.len();
-                (
-                    styles,
-                    StyleRefreshStats {
-                        invalidated_nodes,
-                        total_styles: count,
-                        recomputed_styles: count,
-                        changed_styles: count,
-                        layout_changed: true,
-                        non_deferable_paint_changes: true,
-                        full_rebuild: true,
-                        ..StyleRefreshStats::default()
-                    },
-                )
-            }
+            None => self.compute_all_styles(viewport_width, viewport_height, invalidated_nodes),
         };
         styles.style_newly_slotted(&slot_hosts, &mut stats);
         (styles, stats)
     }
+
+    fn record_changed_nodes(
+        &mut self,
+        viewport_width: f32,
+        viewport_height: f32,
+        invalidation: &RenderInvalidation,
+    ) {
+        let resized = self
+            .cached_styles
+            .as_ref()
+            .is_some_and(|(width, height, _)| {
+                (*width - viewport_width).abs() >= 0.5 || (*height - viewport_height).abs() >= 0.5
+            });
+        let document = self.dom.document.id();
+        if resized {
+            // Images and media also choose their sources by the size.
+            self.changed_nodes
+                .record(&RenderInvalidation::full(document), document);
+        } else {
+            self.changed_nodes.record(invalidation, document);
+        }
+    }
+
+    /// Restyles what `invalidation` can affect, below the `roots` it names and those that its
+    /// attribute, child-list and element changes add.
+    fn refresh_invalidated_styles(
+        &self,
+        styles: &mut StyleSet,
+        invalidation: &RenderInvalidation,
+        mut roots: Vec<NodeRef>,
+    ) -> StyleRefreshStats {
+        let mut element_roots = Vec::new();
+        let fallbacks = styles.resolve_attribute_changes(
+            &self.dom,
+            &invalidation.attribute_changes,
+            &mut roots,
+            &mut element_roots,
+        );
+        styles.resolve_child_list_changes(
+            &self.dom,
+            &invalidation.child_list_roots,
+            &invalidation.removed_nodes,
+            &mut roots,
+            &mut element_roots,
+        );
+        styles.resolve_element_roots(&invalidation.element_roots, &mut roots, &mut element_roots);
+        let mut stats = styles.refresh_subtrees_after_invalidation(
+            &self.dom.document,
+            &roots,
+            &element_roots,
+            &invalidation.removed_nodes,
+            invalidation.impact,
+        );
+        stats.invalidation_fallbacks = fallbacks;
+        stats
+    }
+
+    /// Nothing below `display: none` generates a box, and closed menus can hold most
+    /// of a document, so those styles wait until something reveals or asks for them.
+    /// https://drafts.csswg.org/css-display-4/#valdef-display-none
+    fn compute_all_styles(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+        invalidated_nodes: usize,
+    ) -> (StyleSet, StyleRefreshStats) {
+        let styles = StyleSet::from_sources_for_layout(
+            &self.dom,
+            &self.base_url,
+            &self.stylesheet_sources,
+            self.media_environment
+                .with_viewport(viewport_width, viewport_height),
+        );
+        let count = styles.styles.len();
+        let stats = StyleRefreshStats {
+            invalidated_nodes,
+            total_styles: count,
+            recomputed_styles: count,
+            changed_styles: count,
+            layout_changed: true,
+            non_deferable_paint_changes: true,
+            full_rebuild: true,
+            ..StyleRefreshStats::default()
+        };
+        (styles, stats)
+    }
+}
+
+/// The nodes below `roots`. Roots inside another root add nothing; the rest cover disjoint
+/// subtrees.
+fn count_subtrees(roots: &[NodeRef]) -> usize {
+    let root_ids = roots.iter().map(|root| root.id()).collect::<HashSet<_>>();
+    let mut counted = HashSet::new();
+    roots
+        .iter()
+        .filter(|root| {
+            counted.insert(root.id())
+                && !std::iter::successors(root.shadow_including_parent(), |node| {
+                    node.shadow_including_parent()
+                })
+                .any(|ancestor| root_ids.contains(&ancestor.id()))
+        })
+        .map(|root| Node::shadow_including_descendants(root).count())
+        .sum()
 }

@@ -49,50 +49,18 @@ impl WorkerServices {
 
     fn tend(&self, state: &mut State) -> bool {
         let now = Instant::now();
-        let mut ended = Vec::new();
-        for worker in state.workers.values() {
-            let Some(run) = &worker.run else { continue };
-            let mut events = state
-                .events
-                .values()
-                .filter(|event| event.worker == worker.id)
-                .peekable();
-            let busy = events.peek().is_some() || matches!(worker.kind, WorkerKind::Shared { .. });
-            let stuck = events.any(|event| {
-                let limited = match event.kind {
-                    // An installation has its own limit, after which its worker is discarded.
-                    EventKind::Install(_) => false,
-                    // Half done means that it only passes on a response, which can be endless.
-                    EventKind::Fetch { remaining, .. } => remaining > 1,
-                    EventKind::Activate | EventKind::Message => true,
-                };
-                limited && now - event.began > EVENT_LIMIT
-            });
-            if stuck || !run.started && now - run.began > START_LIMIT {
-                ended.push((worker.id, "the worker took too long"));
-            } else if run.started && !busy && now - run.used > IDLE_LIMIT {
-                ended.push((worker.id, "the worker was idle"));
-            }
-        }
-        for (worker, reason) in ended {
+        for (worker, reason) in overdue_workers(state, now) {
             state.end_run(worker, reason);
         }
-        let used: Vec<_> = state
-            .workers
-            .values()
-            .filter_map(|worker| worker.run.as_ref())
-            .map(|run| run.host.tab)
-            .collect();
-        state.hosts.retain(|_, host| {
-            let keep = used.contains(&host.tab);
-            if !keep {
-                host.stop();
-            }
-            keep
-        });
+        stop_unused_hosts(state);
         state
             .opaque_responses
             .retain(|_, (since, _)| now - *since < OPAQUE_LIMIT);
+        self.queue_due_updates(state, now);
+        state.hosts.is_empty() && state.updates.is_empty() && state.opaque_responses.is_empty()
+    }
+
+    fn queue_due_updates(&self, state: &mut State, now: Instant) {
         let (due, later) = std::mem::take(&mut state.updates)
             .into_iter()
             .partition(|(when, _)| *when <= now);
@@ -103,6 +71,52 @@ impl WorkerServices {
                 self.queue(record.origin.clone(), Job::Update { registration }, None);
             }
         }
-        state.hosts.is_empty() && state.updates.is_empty() && state.opaque_responses.is_empty()
     }
+}
+
+/// The running workers that have to stop, and why.
+fn overdue_workers(state: &State, now: Instant) -> Vec<(u32, &'static str)> {
+    let mut ended = Vec::new();
+    for worker in state.workers.values() {
+        let Some(run) = &worker.run else { continue };
+        let mut events = state
+            .events
+            .values()
+            .filter(|event| event.worker == worker.id)
+            .peekable();
+        let busy = events.peek().is_some() || matches!(worker.kind, WorkerKind::Shared { .. });
+        let stuck = events.any(|event| is_limited(&event.kind) && now - event.began > EVENT_LIMIT);
+        if stuck || !run.started && now - run.began > START_LIMIT {
+            ended.push((worker.id, "the worker took too long"));
+        } else if run.started && !busy && now - run.used > IDLE_LIMIT {
+            ended.push((worker.id, "the worker was idle"));
+        }
+    }
+    ended
+}
+
+fn is_limited(kind: &EventKind) -> bool {
+    match kind {
+        // An installation has its own limit, after which its worker is discarded.
+        EventKind::Install(_) => false,
+        // Half done means that it only passes on a response, which can be endless.
+        EventKind::Fetch { remaining, .. } => *remaining > 1,
+        EventKind::Activate | EventKind::Message => true,
+    }
+}
+
+fn stop_unused_hosts(state: &mut State) {
+    let used: Vec<_> = state
+        .workers
+        .values()
+        .filter_map(|worker| worker.run.as_ref())
+        .map(|run| run.host.tab)
+        .collect();
+    state.hosts.retain(|_, host| {
+        let keep = used.contains(&host.tab);
+        if !keep {
+            host.stop();
+        }
+        keep
+    });
 }

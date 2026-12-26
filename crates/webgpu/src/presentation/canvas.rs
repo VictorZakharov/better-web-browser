@@ -133,6 +133,20 @@ impl Canvas {
             .privately(|| self.device.native.create_texture(&desc).destroy())
     }
 
+    fn resource_format(&self) -> Result<DXGI_FORMAT, String> {
+        // An sRGB view of a unorm texture needs a typeless allocation.
+        Ok(
+            match (self.desc.format, self.desc.view_formats.is_empty()) {
+                (wgt::TextureFormat::Bgra8Unorm, true) => DXGI_FORMAT_B8G8R8A8_UNORM,
+                (wgt::TextureFormat::Bgra8Unorm, false) => DXGI_FORMAT_B8G8R8A8_TYPELESS,
+                (wgt::TextureFormat::Rgba8Unorm, true) => DXGI_FORMAT_R8G8B8A8_UNORM,
+                (wgt::TextureFormat::Rgba8Unorm, false) => DXGI_FORMAT_R8G8B8A8_TYPELESS,
+                (wgt::TextureFormat::Rgba16Float, _) => DXGI_FORMAT_R16G16B16A16_FLOAT,
+                _ => return Err("unsupported canvas format".into()),
+            },
+        )
+    }
+
     fn allocate(&self) -> Result<DrawingBuffer, String> {
         let bytes = u64::from(self.desc.width)
             * u64::from(self.desc.height)
@@ -147,15 +161,7 @@ impl Canvas {
         {
             flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         }
-        // An sRGB view of a unorm texture needs a typeless allocation.
-        let format = match (self.desc.format, self.desc.view_formats.is_empty()) {
-            (wgt::TextureFormat::Bgra8Unorm, true) => DXGI_FORMAT_B8G8R8A8_UNORM,
-            (wgt::TextureFormat::Bgra8Unorm, false) => DXGI_FORMAT_B8G8R8A8_TYPELESS,
-            (wgt::TextureFormat::Rgba8Unorm, true) => DXGI_FORMAT_R8G8B8A8_UNORM,
-            (wgt::TextureFormat::Rgba8Unorm, false) => DXGI_FORMAT_R8G8B8A8_TYPELESS,
-            (wgt::TextureFormat::Rgba16Float, _) => DXGI_FORMAT_R16G16B16A16_FLOAT,
-            _ => return Err("unsupported canvas format".into()),
-        };
+        let format = self.resource_format()?;
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(self.desc.width),

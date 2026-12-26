@@ -28,7 +28,31 @@ pub(super) fn resolve(
 ) {
     let mut spans = contributions.to_vec();
     spans.sort_by_key(|&(start, end, _)| end - start);
-    for &(start, end, height) in &spans {
+    grow_spanned_rows(tracks, heights, &spans, gap);
+    if let Some(available) = available {
+        if stretch && !(0..heights.len()).any(|i| fraction(tracks.get(i)) > 0.0) {
+            stretch_automatic_rows(tracks, heights, gap, available);
+        } else {
+            fill_flexible_rows(tracks, heights, gap, available);
+        }
+        return;
+    }
+    let flex_size = content_flex_size(tracks, heights, &spans, gap);
+    for (i, height) in heights.iter_mut().enumerate() {
+        let factor = fraction(tracks.get(i));
+        if factor > 0.0 {
+            *height = height.max(factor * flex_size);
+        }
+    }
+}
+
+fn grow_spanned_rows(
+    tracks: &[GridTrack],
+    heights: &mut [f32],
+    spans: &[(usize, usize, f32)],
+    gap: f32,
+) {
+    for &(start, end, height) in spans {
         if end - start <= 1 || (start..end).any(|i| fraction(tracks.get(i)) > 0.0) {
             continue;
         }
@@ -42,8 +66,17 @@ pub(super) fn resolve(
             heights[i] += extra / growable.len() as f32;
         }
     }
-    // Spanning items crossing flexible tracks contribute to the flex fraction, not
-    // to the min-content headings alongside them. Indefinite grids retain content.
+}
+
+/// The height of one `fr` in a grid without a definite height, which retains its content.
+/// Spanning items crossing flexible tracks contribute to it, not to the min-content headings
+/// alongside those tracks.
+fn content_flex_size(
+    tracks: &[GridTrack],
+    heights: &[f32],
+    spans: &[(usize, usize, f32)],
+    gap: f32,
+) -> f32 {
     let mut flex_size = 0.0_f32;
     for (i, &height) in heights.iter().enumerate() {
         let factor = fraction(tracks.get(i));
@@ -51,7 +84,7 @@ pub(super) fn resolve(
             flex_size = flex_size.max(height / factor.max(1.0));
         }
     }
-    for &(start, end, height) in &spans {
+    for &(start, end, height) in spans {
         let factors: f32 = (start..end).map(|i| fraction(tracks.get(i))).sum();
         if factors == 0.0 {
             continue;
@@ -63,49 +96,40 @@ pub(super) fn resolve(
         flex_size =
             flex_size.max((height - nonflex - gap * (end - start - 1) as f32) / factors.max(1.0));
     }
-    if let Some(available) = available {
-        if stretch && !(0..heights.len()).any(|i| fraction(tracks.get(i)) > 0.0) {
-            stretch_automatic_rows(tracks, heights, gap, available);
-            return;
-        }
-        let nonflex: f32 = heights
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| fraction(tracks.get(*i)) == 0.0)
-            .map(|(_, h)| h)
-            .sum();
-        let mut free = available - nonflex - gap * heights.len().saturating_sub(1) as f32;
-        let mut pending = (0..heights.len())
-            .filter(|&i| fraction(tracks.get(i)) > 0.0)
-            .collect::<Vec<_>>();
-        // CSS Grid §12.7: a definite container's flex fraction is determined by
-        // its remaining space, not by unbounded max-content contributions.
-        loop {
-            let factors: f32 = pending.iter().map(|&i| fraction(tracks.get(i))).sum();
-            let unit = free.max(0.0) / factors.max(1.0);
-            let mut froze = false;
-            pending.retain(|&i| {
-                if heights[i] > fraction(tracks.get(i)) * unit {
-                    free -= heights[i];
-                    froze = true;
-                    false
-                } else {
-                    true
-                }
-            });
-            if !froze {
-                for i in pending {
-                    heights[i] = fraction(tracks.get(i)) * unit;
-                }
-                break;
+    flex_size
+}
+
+/// CSS Grid §12.7: a definite container's flex fraction is determined by
+/// its remaining space, not by unbounded max-content contributions.
+fn fill_flexible_rows(tracks: &[GridTrack], heights: &mut [f32], gap: f32, available: f32) {
+    let nonflex: f32 = heights
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| fraction(tracks.get(*i)) == 0.0)
+        .map(|(_, h)| h)
+        .sum();
+    let mut free = available - nonflex - gap * heights.len().saturating_sub(1) as f32;
+    let mut pending = (0..heights.len())
+        .filter(|&i| fraction(tracks.get(i)) > 0.0)
+        .collect::<Vec<_>>();
+    loop {
+        let factors: f32 = pending.iter().map(|&i| fraction(tracks.get(i))).sum();
+        let unit = free.max(0.0) / factors.max(1.0);
+        let mut froze = false;
+        pending.retain(|&i| {
+            if heights[i] > fraction(tracks.get(i)) * unit {
+                free -= heights[i];
+                froze = true;
+                false
+            } else {
+                true
             }
-        }
-        return;
-    }
-    for (i, height) in heights.iter_mut().enumerate() {
-        let factor = fraction(tracks.get(i));
-        if factor > 0.0 {
-            *height = height.max(factor * flex_size);
+        });
+        if !froze {
+            for i in pending {
+                heights[i] = fraction(tracks.get(i)) * unit;
+            }
+            break;
         }
     }
 }

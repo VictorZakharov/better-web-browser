@@ -144,35 +144,15 @@ impl CookieStore {
         let changed = {
             let mut state = self.lock()?;
             let mut changed = state.purge_expired(SystemTime::now());
-            let same_cookie = |stored: &StoredCookie| {
-                stored.name == cookie.name
-                    && stored.domain == cookie.domain
-                    && stored.path == cookie.path
-                    && stored.host_only == cookie.host_only
-            };
-            let rejects_http_only_overwrite = !from_http
-                && state
-                    .cookies
-                    .iter()
-                    .any(|stored| same_cookie(stored) && stored.http_only);
-            let rejects_insecure_overlay = !cookie.secure
-                && !source_secure
-                && state.cookies.iter().any(|stored| {
-                    stored.secure
-                        && stored.name == cookie.name
-                        && (super::domain_matches(&stored.domain, &cookie.domain)
-                            || super::domain_matches(&cookie.domain, &stored.domain))
-                        && super::path_matches(&cookie.path, &stored.path)
-                });
-            if rejects_http_only_overwrite || rejects_insecure_overlay {
+            if rejects_overwrite(&state.cookies, &cookie, from_http, source_secure) {
                 changed
             } else {
+                let same_cookie = |stored: &StoredCookie| is_same_cookie(stored, &cookie);
                 let existing = state.cookies.iter().find(|stored| same_cookie(stored));
                 let existed = existing.is_some();
-                cookie.creation = existing
-                    .map(|stored| stored.creation)
-                    .unwrap_or_else(|| state.allocate_creation());
+                let creation = existing.map(|stored| stored.creation);
                 state.cookies.retain(|stored| !same_cookie(stored));
+                cookie.creation = creation.unwrap_or_else(|| state.allocate_creation());
                 if !expired {
                     evict_for_domain_limit(&mut state.cookies, &cookie.domain);
                     if state.cookies.len() >= MAX_COOKIES {
@@ -234,4 +214,33 @@ impl CookieState {
     fn advance_version(&mut self) {
         self.version = self.version.checked_add(1).unwrap_or(1);
     }
+}
+
+fn is_same_cookie(stored: &StoredCookie, cookie: &StoredCookie) -> bool {
+    stored.name == cookie.name
+        && stored.domain == cookie.domain
+        && stored.path == cookie.path
+        && stored.host_only == cookie.host_only
+}
+
+fn rejects_overwrite(
+    cookies: &[StoredCookie],
+    cookie: &StoredCookie,
+    from_http: bool,
+    source_secure: bool,
+) -> bool {
+    let rejects_http_only_overwrite = !from_http
+        && cookies
+            .iter()
+            .any(|stored| is_same_cookie(stored, cookie) && stored.http_only);
+    let rejects_insecure_overlay = !cookie.secure
+        && !source_secure
+        && cookies.iter().any(|stored| {
+            stored.secure
+                && stored.name == cookie.name
+                && (super::domain_matches(&stored.domain, &cookie.domain)
+                    || super::domain_matches(&cookie.domain, &stored.domain))
+                && super::path_matches(&cookie.path, &stored.path)
+        });
+    rejects_http_only_overwrite || rejects_insecure_overlay
 }

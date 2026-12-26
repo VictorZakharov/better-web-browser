@@ -1,3 +1,4 @@
+use super::inputs::key_code;
 use super::*;
 
 #[test]

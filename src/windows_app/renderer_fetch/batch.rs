@@ -34,8 +34,10 @@ pub(in crate::windows_app) fn spawn_fetch_batch(batch: RendererFetchBatch) -> Re
             // delivery worker cannot be reported to its already-returned JS
             // caller, and must not terminate the page engine.
             let _ = beacon::submit(request, document, &document_url, &client, &registry);
-        } else if request.head.keepalive {
-            let request_id = request.head.request_id;
+            continue;
+        }
+        let request_id = request.head.request_id;
+        if request.head.keepalive {
             match keepalive::prepare(request, document, &document_url, &registry) {
                 Ok(prepared) => {
                     // Only an explicit AbortSignal can cancel this upload; document
@@ -48,7 +50,6 @@ pub(in crate::windows_app) fn spawn_fetch_batch(batch: RendererFetchBatch) -> Re
                 }
             }
         } else {
-            let request_id = request.head.request_id;
             let request_signal = registry.register(document, request_id);
             timings.admit(&request, admitted);
             jobs.push(pump::Job::Request(
@@ -60,59 +61,104 @@ pub(in crate::windows_app) fn spawn_fetch_batch(batch: RendererFetchBatch) -> Re
     if jobs.is_empty() {
         return Ok(());
     }
+    let batch = RunningBatch {
+        document,
+        document_url,
+        client,
+        registry,
+        sink,
+        timings,
+    };
     std::thread::Builder::new()
         .name(format!("breeze-renderer-fetch-{}", tab_id.get()))
         .spawn(move || {
-            let started = Instant::now();
-            // Keep every available network slot useful. Partitioning requests into fixed waves
-            // lets one slow media or font response prevent later styles and images from starting.
-            let bytes = scheduler::execute_bounded(jobs, MAX_PARALLEL_RENDERER_FETCHES, |job| {
-                let request_id = job.id();
-                let started = job.started();
-                let before = Instant::now();
-                let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.step(&client, &sink, document, &document_url, &registry)
-                }))
-                .unwrap_or_else(|_| {
-                    let error =
-                        FetchError::new(FetchErrorKind::Network, "browser Fetch worker panicked");
-                    if started {
-                        let _ = sink.abort(request_id, wire_error(&error));
-                    } else {
-                        let _ = send_failure(&sink, request_id, &error);
-                    }
-                    scheduler::Step::Done(0)
-                });
-                let done = matches!(step, scheduler::Step::Done(_));
-                if done {
-                    registry.complete(document, request_id);
-                }
-                let received = match &step {
-                    scheduler::Step::Ready(job) | scheduler::Step::Parked(job) => job.received(),
-                    scheduler::Step::Done(_) => None,
-                };
-                timings.step(request_id, !started, before, received, done);
-                step
-            });
-            let completion = Box::new(RendererFetchCompletion {
-                document,
-                bytes,
-                network_time: started.elapsed(),
-                timings: timings.into_sorted(),
-            });
-            let pointer = Box::into_raw(completion);
-            let posted = tab_router.destination(tab_id).is_some_and(|window| unsafe {
-                PostMessageW(
-                    window as Hwnd,
-                    WM_APP_RENDERER_FETCH_COMPLETE,
-                    tab_id.get() as usize,
-                    pointer as isize,
-                ) != 0
-            });
-            if !posted {
-                unsafe { drop(Box::from_raw(pointer)) };
-            }
+            let completion = batch.run(jobs);
+            post_completion(&tab_router, tab_id, completion);
         })
         .map(|_| ())
         .map_err(|error| format!("start renderer Fetch worker: {error}"))
+}
+
+/// The admitted requests' shared state, owned by the batch's worker thread.
+struct RunningBatch {
+    document: DocumentId,
+    document_url: String,
+    client: Arc<winhttp::HttpClient>,
+    registry: RendererFetchRegistry,
+    sink: FetchResponseSink,
+    timings: timing::BatchTimings,
+}
+
+impl RunningBatch {
+    fn run(self, jobs: Vec<pump::Job>) -> RendererFetchCompletion {
+        let started = Instant::now();
+        // Keep every available network slot useful. Partitioning requests into fixed waves
+        // lets one slow media or font response prevent later styles and images from starting.
+        let bytes =
+            scheduler::execute_bounded(jobs, MAX_PARALLEL_RENDERER_FETCHES, |job| self.step(job));
+        RendererFetchCompletion {
+            document: self.document,
+            bytes,
+            network_time: started.elapsed(),
+            timings: self.timings.into_sorted(),
+        }
+    }
+
+    fn step(&self, job: pump::Job) -> scheduler::Step<pump::Job> {
+        let request_id = job.id();
+        let started = job.started();
+        let before = Instant::now();
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.step(
+                &self.client,
+                &self.sink,
+                self.document,
+                &self.document_url,
+                &self.registry,
+            )
+        }))
+        .unwrap_or_else(|_| {
+            self.report_panic(request_id, started);
+            scheduler::Step::Done(0)
+        });
+        let done = matches!(step, scheduler::Step::Done(_));
+        if done {
+            self.registry.complete(self.document, request_id);
+        }
+        let received = match &step {
+            scheduler::Step::Ready(job) | scheduler::Step::Parked(job) => job.received(),
+            scheduler::Step::Done(_) => None,
+        };
+        self.timings
+            .step(request_id, !started, before, received, done);
+        step
+    }
+
+    fn report_panic(&self, request_id: u64, started: bool) {
+        let error = FetchError::new(FetchErrorKind::Network, "browser Fetch worker panicked");
+        if started {
+            let _ = self.sink.abort(request_id, wire_error(&error));
+        } else {
+            let _ = send_failure(&self.sink, request_id, &error);
+        }
+    }
+}
+
+fn post_completion(
+    tab_router: &crate::windows_app::browser_app::TabMessageRouter,
+    tab_id: crate::windows_app::tabs::TabId,
+    completion: RendererFetchCompletion,
+) {
+    let pointer = Box::into_raw(Box::new(completion));
+    let posted = tab_router.destination(tab_id).is_some_and(|window| unsafe {
+        PostMessageW(
+            window as Hwnd,
+            WM_APP_RENDERER_FETCH_COMPLETE,
+            tab_id.get() as usize,
+            pointer as isize,
+        ) != 0
+    });
+    if !posted {
+        unsafe { drop(Box::from_raw(pointer)) };
+    }
 }

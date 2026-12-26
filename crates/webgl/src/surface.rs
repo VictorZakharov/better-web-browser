@@ -15,6 +15,34 @@ pub(super) struct Surface {
     resolve_dirty: std::cell::Cell<bool>,
     pub(super) presentation_dirty: bool,
 }
+
+fn admitted_bytes(width: u32, height: u32, options: Options) -> Result<usize, String> {
+    if width == 0
+        || height == 0
+        || width > 4096
+        || height > 4096
+        || u64::from(width) * u64::from(height) > 4 * 1024 * 1024
+    {
+        return Err("WebGL drawing buffer exceeds the admitted bitmap size".into());
+    }
+    Surface::allocation_bytes(width, height, options)
+        .filter(|bytes| *bytes <= super::resource_ceiling())
+        .ok_or_else(|| "WebGL drawing buffer exceeds the context storage budget".into())
+}
+
+/// The storage and attachment point of the granted depth and stencil attributes.
+/// Match physical storage to them: hidden stencil bits must not make STENCIL_TEST
+/// affect a depth-only default surface, and vice versa.
+pub(super) fn depth_stencil_format(options: Options) -> Option<(u32, u32)> {
+    match (options.depth, options.stencil) {
+        (true, true) => Some((0x88f0, 0x821a)),
+        // DEPTH_COMPONENT24 via the private OES_depth24 dependency.
+        (true, false) => Some((0x81a6, gl::DEPTH_ATTACHMENT)),
+        (false, true) => Some((gl::STENCIL_INDEX8, gl::STENCIL_ATTACHMENT)),
+        (false, false) => None,
+    }
+}
+
 impl Surface {
     pub fn new(
         width: u32,
@@ -22,17 +50,7 @@ impl Surface {
         options: Options,
         core: Option<&super::core_entries::CoreEntries>,
     ) -> Result<Self, String> {
-        if width == 0
-            || height == 0
-            || width > 4096
-            || height > 4096
-            || u64::from(width) * u64::from(height) > 4 * 1024 * 1024
-        {
-            return Err("WebGL drawing buffer exceeds the admitted bitmap size".into());
-        }
-        let allocated_bytes = Self::allocation_bytes(width, height, options)
-            .filter(|bytes| *bytes <= super::resource_ceiling())
-            .ok_or("WebGL drawing buffer exceeds the context storage budget")?;
+        let allocated_bytes = admitted_bytes(width, height, options)?;
         let mut result = Self {
             api: options.api,
             width,
@@ -58,109 +76,114 @@ impl Surface {
             options.api,
             super::pixel_layout::Direction::Unpack,
         );
-        // SAFETY: dimensions are bounded, null texture data allocates storage, and ANGLE's
-        // robust resource initialization is enabled. Clear also initializes depth/stencil.
+        result.allocate(options)?;
+        if super::surface_multisample::requested(options) {
+            let core = core.ok_or("Multisampling requires GLES3")?;
+            result.attach_multisample(options, core)?;
+        }
+        Ok(result)
+    }
+
+    fn allocate(&mut self, options: Options) -> Result<(), String> {
+        self.allocate_color(if options.alpha { gl::RGBA } else { gl::RGB });
+        if !super::surface_multisample::requested(options)
+            && let Some((storage, point)) = depth_stencil_format(options)
+        {
+            self.allocate_depth_stencil(storage, point);
+        }
+        // SAFETY: ANGLE's robust resource initialization is enabled. Clear also
+        // initializes depth/stencil.
         unsafe {
-            let format = if options.alpha { gl::RGBA } else { gl::RGB };
-            gl::GenTextures(1, &mut result.texture);
-            gl::BindTexture(gl::TEXTURE_2D, result.texture);
+            let status = gl::CheckFramebufferStatus(gl::FRAMEBUFFER);
+            let complete = status == gl::FRAMEBUFFER_COMPLETE;
+            let error = gl::GetError();
+            if !complete || error != gl::NO_ERROR {
+                self.destroy();
+                return Err(format!(
+                    "WebGL drawing-buffer allocation failed: framebuffer {status:#x}, GL {error:#x}"
+                ));
+            }
+            gl::Viewport(0, 0, self.width as i32, self.height as i32);
+            gl::ClearColor(0.0, 0.0, 0.0, if options.alpha { 0.0 } else { 1.0 });
+            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT | gl::STENCIL_BUFFER_BIT);
+            gl::BindTexture(gl::TEXTURE_2D, 0);
+            gl::BindRenderbuffer(gl::RENDERBUFFER, 0);
+        }
+        Ok(())
+    }
+
+    fn allocate_color(&mut self, format: u32) {
+        // SAFETY: dimensions are bounded and null texture data allocates storage.
+        unsafe {
+            gl::GenTextures(1, &mut self.texture);
+            gl::BindTexture(gl::TEXTURE_2D, self.texture);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
             gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
             gl::TexImage2D(
                 gl::TEXTURE_2D,
                 0,
                 format as i32,
-                width as i32,
-                height as i32,
+                self.width as i32,
+                self.height as i32,
                 0,
                 format,
                 gl::UNSIGNED_BYTE,
                 ptr::null(),
             );
-            gl::GenFramebuffers(1, &mut result.framebuffer);
-            gl::BindFramebuffer(gl::FRAMEBUFFER, result.framebuffer);
+            gl::GenFramebuffers(1, &mut self.framebuffer);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, self.framebuffer);
             gl::FramebufferTexture2D(
                 gl::FRAMEBUFFER,
                 gl::COLOR_ATTACHMENT0,
                 gl::TEXTURE_2D,
-                result.texture,
+                self.texture,
                 0,
             );
-            if (options.depth || options.stencil) && !super::surface_multisample::requested(options)
-            {
-                gl::GenRenderbuffers(1, &mut result.depth_stencil);
-                gl::BindRenderbuffer(gl::RENDERBUFFER, result.depth_stencil);
-                // Match physical storage to the granted attributes: hidden
-                // stencil bits must not make STENCIL_TEST affect a depth-only
-                // default surface, and vice versa.
-                let storage = if options.depth && options.stencil {
-                    0x88f0
-                } else if options.depth {
-                    0x81a6 // DEPTH_COMPONENT24 via the private OES_depth24 dependency.
-                } else {
-                    gl::STENCIL_INDEX8
-                };
-                gl::RenderbufferStorage(gl::RENDERBUFFER, storage, width as i32, height as i32);
-                if options.depth && options.stencil {
-                    gl::FramebufferRenderbuffer(
-                        gl::FRAMEBUFFER,
-                        0x821a,
-                        gl::RENDERBUFFER,
-                        result.depth_stencil,
-                    );
-                } else if options.depth {
-                    gl::FramebufferRenderbuffer(
-                        gl::FRAMEBUFFER,
-                        gl::DEPTH_ATTACHMENT,
-                        gl::RENDERBUFFER,
-                        result.depth_stencil,
-                    );
-                }
-                if options.stencil && !options.depth {
-                    gl::FramebufferRenderbuffer(
-                        gl::FRAMEBUFFER,
-                        gl::STENCIL_ATTACHMENT,
-                        gl::RENDERBUFFER,
-                        result.depth_stencil,
-                    );
-                }
-            }
-            let status = gl::CheckFramebufferStatus(gl::FRAMEBUFFER);
-            let complete = status == gl::FRAMEBUFFER_COMPLETE;
-            let error = gl::GetError();
-            if !complete || error != gl::NO_ERROR {
-                result.destroy();
-                return Err(format!(
-                    "WebGL drawing-buffer allocation failed: framebuffer {status:#x}, GL {error:#x}"
-                ));
-            }
-            gl::Viewport(0, 0, width as i32, height as i32);
-            gl::ClearColor(0.0, 0.0, 0.0, if options.alpha { 0.0 } else { 1.0 });
-            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT | gl::STENCIL_BUFFER_BIT);
-            gl::BindTexture(gl::TEXTURE_2D, 0);
-            gl::BindRenderbuffer(gl::RENDERBUFFER, 0);
         }
-        if super::surface_multisample::requested(options) {
-            let multisample = super::surface_multisample::Multisample::new(
-                width,
-                height,
-                options,
-                core.ok_or("Multisampling requires GLES3")?,
-                result.framebuffer,
-            );
-            match multisample {
-                Ok(multisample) => {
-                    result.framebuffer = multisample.draw;
-                    result.multisample = Some(multisample);
-                }
-                Err(error) => {
-                    result.destroy();
-                    return Err(error);
-                }
-            }
-        }
-        Ok(result)
     }
+
+    fn allocate_depth_stencil(&mut self, storage: u32, point: u32) {
+        let (width, height) = (self.width as i32, self.height as i32);
+        // SAFETY: bounded dimensions and a writable name.
+        unsafe {
+            gl::GenRenderbuffers(1, &mut self.depth_stencil);
+            gl::BindRenderbuffer(gl::RENDERBUFFER, self.depth_stencil);
+            gl::RenderbufferStorage(gl::RENDERBUFFER, storage, width, height);
+            gl::FramebufferRenderbuffer(
+                gl::FRAMEBUFFER,
+                point,
+                gl::RENDERBUFFER,
+                self.depth_stencil,
+            );
+        }
+    }
+
+    /// Draw into samples, and keep the first framebuffer as what they resolve to.
+    fn attach_multisample(
+        &mut self,
+        options: Options,
+        core: &super::core_entries::CoreEntries,
+    ) -> Result<(), String> {
+        let multisample = super::surface_multisample::Multisample::new(
+            self.width,
+            self.height,
+            options,
+            core,
+            self.framebuffer,
+        );
+        match multisample {
+            Ok(multisample) => {
+                self.framebuffer = multisample.draw;
+                self.multisample = Some(multisample);
+                Ok(())
+            }
+            Err(error) => {
+                self.destroy();
+                Err(error)
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         self.resolve()?;
         let _pack = super::pixel_buffer_guard::PixelBufferGuard::unbind(

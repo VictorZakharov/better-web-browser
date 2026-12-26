@@ -24,63 +24,42 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     }
 
     fn unzoomed_block_image(&self, node: &NodeRef) -> Option<BlockImage> {
-        let image_input = node.tag_name() == Some("input")
-            && node
-                .attr("type")
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
-            && node.attr("src").is_some_and(|src| !src.trim().is_empty());
-        let canvas = node.tag_name() == Some("canvas") && self.page.canvas_is_replaced();
-        let frame = node.content_navigable_size();
-        if !(image_input
-            || canvas
-            || frame.is_some()
-            || matches!(node.tag_name(), Some("img" | "image" | "video" | "svg")))
-        {
-            return None;
-        }
-        if let Some((intrinsic_width, intrinsic_height)) = frame {
+        if let Some(size) = node.content_navigable_size() {
             return Some(BlockImage {
-                url: String::new(),
-                intrinsic_width,
-                intrinsic_height,
-                tint: None,
-                alt: String::new(),
-                available: true,
                 embedded_frame: true,
-                unloaded: false,
+                ..BlockImage::new(String::new(), size)
             });
         }
-        if node.tag_name() == Some("svg") {
-            let url = inline_svg_key(node);
-            let dimensions = self.image_dimensions(&url);
-            let (intrinsic_width, intrinsic_height) = dimensions
-                .map(|(width, height)| (width as f32, height as f32))
-                .unwrap_or((300.0, 150.0));
-            return Some(BlockImage {
-                url,
-                intrinsic_width,
-                intrinsic_height,
-                tint: None,
-                alt: node.attr("aria-label").unwrap_or_default(),
-                available: dimensions.is_some(),
-                embedded_frame: false,
-                unloaded: false,
-            });
+        match node.tag_name()? {
+            "svg" => Some(self.svg_block_image(node)),
+            "canvas" if self.page.canvas_is_replaced() => {
+                let (width, height) = crate::engine::page::canvas_intrinsic_size(node);
+                let image = self.image_url_for(node);
+                Some(BlockImage {
+                    available: image.is_some(),
+                    ..BlockImage::new(image.unwrap_or_default(), (width as f32, height as f32))
+                })
+            }
+            "img" | "image" | "video" => self.loaded_block_image(node),
+            "input" if is_image_button(node) => self.loaded_block_image(node),
+            _ => None,
         }
-        if node.tag_name() == Some("canvas") {
-            let (width, height) = crate::engine::page::canvas_intrinsic_size(node);
-            let image = self.image_url_for(node);
-            return Some(BlockImage {
-                url: image.clone().unwrap_or_default(),
-                intrinsic_width: width as f32,
-                intrinsic_height: height as f32,
-                tint: None,
-                alt: String::new(),
-                available: image.is_some(),
-                embedded_frame: false,
-                unloaded: false,
-            });
+    }
+
+    fn svg_block_image(&self, node: &NodeRef) -> BlockImage {
+        let url = inline_svg_key(node);
+        let dimensions = self.image_dimensions(&url);
+        let size = dimensions
+            .map(|(width, height)| (width as f32, height as f32))
+            .unwrap_or((300.0, 150.0));
+        BlockImage {
+            alt: node.attr("aria-label").unwrap_or_default(),
+            available: dimensions.is_some(),
+            ..BlockImage::new(url, size)
         }
+    }
+
+    fn loaded_block_image(&self, node: &NodeRef) -> Option<BlockImage> {
         let url = self.image_url_for(node)?;
         let default_size = if node.tag_name() == Some("video") {
             (300.0, 150.0)
@@ -94,24 +73,33 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         } else {
             Some(self.decoded_image(&url))
         };
-        let (intrinsic_width, intrinsic_height) = decoded
+        let size = decoded
             .flatten()
             .map(|image| (image.width as f32, image.height as f32))
             .unwrap_or(default_size);
         Some(BlockImage {
-            url,
-            intrinsic_width,
-            intrinsic_height,
-            tint: None,
             alt: node.attr("alt").unwrap_or_default(),
-            available: true,
-            embedded_frame: false,
             unloaded: decoded.is_some_and(|image| image.is_none()),
+            ..BlockImage::new(url, size)
         })
     }
 }
 
 impl BlockImage {
+    /// An available image of this intrinsic size, without alternative text.
+    fn new(url: String, (intrinsic_width, intrinsic_height): (f32, f32)) -> Self {
+        Self {
+            url,
+            intrinsic_width,
+            intrinsic_height,
+            tint: None,
+            alt: String::new(),
+            available: true,
+            embedded_frame: false,
+            unloaded: false,
+        }
+    }
+
     /// The natural size a preferred aspect ratio transfers through; see
     /// `aspect_ratio::natural_size`.
     fn natural_size(&self, style: &ComputedStyle) -> Option<(f32, f32)> {

@@ -36,70 +36,74 @@ pub(super) fn parse_with_limit(value: &str, max_bytes: usize) -> Option<Vec<Font
 }
 
 fn source<'i>(parser: &mut Parser<'i, '_>) -> Result<FontSource, ParseError<'i, ()>> {
-    if parser
-        .try_parse(|p| p.expect_function_matching("local"))
-        .is_ok()
-    {
-        let name = parser.parse_nested_block(|p| {
-            let start = p.position();
-            while !p.is_exhausted() {
-                p.next()?;
-            }
-            let mut families = crate::engine::css::font_family::parse(p.slice_from(start))
-                .ok_or_else(|| p.new_custom_error(()))?;
-            if families.len() != 1 {
-                return Err(p.new_custom_error(()));
-            }
-            match families.remove(0) {
-                crate::engine::css::font_family::Family::Named(name) => Ok(name),
-                _ => Err(p.new_custom_error(())),
-            }
-        })?;
+    if let Some(name) = function(parser, "local", local_name)? {
         parser.expect_exhausted()?;
         return Ok(FontSource::Local(name));
     }
     // expect_url(), unlike expect_url_or_string(), does not accept a naked CSS
     // string in the place of the required <url> production.
     let url = parser.expect_url()?.to_string();
-    if parser
-        .try_parse(|p| p.expect_function_matching("format"))
-        .is_ok()
+    if function(parser, "format", is_supported_format)? == Some(false)
+        || function(parser, "tech", is_supported_technology)? == Some(false)
     {
-        let supported = parser.parse_nested_block(|p| {
-            let format = match p.next()?.clone() {
-                Token::Ident(value) | Token::QuotedString(value) => value,
-                _ => return Err(p.new_custom_error(())),
-            };
-            p.expect_exhausted()?;
-            // Variable-axis selection is not complete, so do not advertise the
-            // legacy *-variations aliases as implemented font technology.
-            Ok(matches!(
-                format.to_ascii_lowercase().as_str(),
-                "woff" | "woff2" | "truetype" | "opentype"
-            ))
-        })?;
-        if !supported {
-            return Err(parser.new_custom_error(()));
-        }
-    }
-    if parser
-        .try_parse(|p| p.expect_function_matching("tech"))
-        .is_ok()
-    {
-        let supported = parser.parse_nested_block(|p| {
-            let values = p.parse_comma_separated(|p| {
-                let name = p.expect_ident_cloned()?;
-                p.expect_exhausted()?;
-                Ok::<_, ParseError<'i, ()>>(name.eq_ignore_ascii_case("features-opentype"))
-            })?;
-            Ok::<_, ParseError<'i, ()>>(!values.is_empty() && values.iter().all(|v| *v))
-        })?;
-        if !supported {
-            return Err(parser.new_custom_error(()));
-        }
+        return Err(parser.new_custom_error(()));
     }
     parser.expect_exhausted()?;
     Ok(FontSource::Url(url))
+}
+
+/// The value of the function `name` when it comes next.
+fn function<'i, T>(
+    parser: &mut Parser<'i, '_>,
+    name: &str,
+    arguments: impl for<'t> FnOnce(&mut Parser<'i, 't>) -> Result<T, ParseError<'i, ()>>,
+) -> Result<Option<T>, ParseError<'i, ()>> {
+    if parser
+        .try_parse(|p| p.expect_function_matching(name))
+        .is_err()
+    {
+        return Ok(None);
+    }
+    parser.parse_nested_block(arguments).map(Some)
+}
+
+fn local_name<'i>(p: &mut Parser<'i, '_>) -> Result<String, ParseError<'i, ()>> {
+    let start = p.position();
+    while !p.is_exhausted() {
+        p.next()?;
+    }
+    let mut families = crate::engine::css::font_family::parse(p.slice_from(start))
+        .ok_or_else(|| p.new_custom_error(()))?;
+    if families.len() != 1 {
+        return Err(p.new_custom_error(()));
+    }
+    match families.remove(0) {
+        crate::engine::css::font_family::Family::Named(name) => Ok(name),
+        _ => Err(p.new_custom_error(())),
+    }
+}
+
+fn is_supported_format<'i>(p: &mut Parser<'i, '_>) -> Result<bool, ParseError<'i, ()>> {
+    let format = match p.next()?.clone() {
+        Token::Ident(value) | Token::QuotedString(value) => value,
+        _ => return Err(p.new_custom_error(())),
+    };
+    p.expect_exhausted()?;
+    // Variable-axis selection is not complete, so do not advertise the
+    // legacy *-variations aliases as implemented font technology.
+    Ok(matches!(
+        format.to_ascii_lowercase().as_str(),
+        "woff" | "woff2" | "truetype" | "opentype"
+    ))
+}
+
+fn is_supported_technology<'i>(p: &mut Parser<'i, '_>) -> Result<bool, ParseError<'i, ()>> {
+    let values = p.parse_comma_separated(|p| {
+        let name = p.expect_ident_cloned()?;
+        p.expect_exhausted()?;
+        Ok::<_, ParseError<'i, ()>>(name.eq_ignore_ascii_case("features-opentype"))
+    })?;
+    Ok(!values.is_empty() && values.iter().all(|v| *v))
 }
 
 #[cfg(test)]

@@ -29,89 +29,9 @@ impl Page {
             Some(changed) => super::refresh::scope::rendered(changed, styles),
             None => vec![self.dom.document.clone()],
         };
-        let mut requests = Vec::new();
-        let mut hidden = HashSet::new();
-        for node in roots.iter().flat_map(Node::composed_descendants) {
-            if Node::composed_parent(&node).is_some_and(|parent| hidden.contains(&parent.id())) {
-                // Do not hydrate or clone a style solely to discard it below.
-                // A subtree below display:none cannot override that suppression.
-                hidden.insert(node.id());
-                continue;
-            }
-            let Some(style) = styles.computed_style_for_node(&node).cloned() else {
-                continue;
-            };
-            if style.display == Display::None {
-                hidden.insert(node.id());
-                continue;
-            }
-            let text = match &node.data {
-                NodeData::Text(_) | NodeData::Cdata(_) => {
-                    // Live textarea values are collected from their control owner.
-                    if node
-                        .parent()
-                        .is_some_and(|parent| parent.tag_name() == Some("textarea"))
-                    {
-                        String::new()
-                    } else {
-                        node.text_content()
-                    }
-                }
-                NodeData::Element(_) if node.tag_name() == Some("input") => {
-                    node.input_display_value()
-                }
-                NodeData::Element(_) if node.tag_name() == Some("textarea") => {
-                    node.textarea_api_value()
-                }
-                _ => String::new(),
-            };
-            collect(&mut requests, &available, &style, &text);
-            for pseudo in [PseudoElement::Before, PseudoElement::After] {
-                if let Some(generated) = styles.generated_pseudo(&node, pseudo) {
-                    collect(
-                        &mut requests,
-                        &available,
-                        styles.get(&generated),
-                        &generated.text_content(),
-                    );
-                }
-            }
-        }
         let mut selected = Vec::new();
-        for request in requests {
-            let rank = |face: &WebFontFace| {
-                let weight = face.weight_match_rank(request.weight);
-                (u8::from(face.italic != request.italic), weight.0, weight.1)
-            };
-            let family_faces = available
-                .iter()
-                .filter(|face| face.family.eq_ignore_ascii_case(&request.family));
-            let Some(best) = family_faces
-                .clone()
-                .map(rank)
-                .min_by(|a, b| a.partial_cmp(b).unwrap())
-            else {
-                continue;
-            };
-            for face in family_faces.filter(|face| rank(face) == best) {
-                let Some(ranges) = UnicodeRanges::parse(&face.unicode_range) else {
-                    continue;
-                };
-                if !request
-                    .codepoints
-                    .iter()
-                    .any(|point| ranges.contains(*point))
-                {
-                    continue;
-                }
-                let weight = face.registered_weight(request.weight);
-                if !selected
-                    .iter()
-                    .any(|(old, old_weight)| old == face && *old_weight == weight)
-                {
-                    selected.push((face.clone(), weight));
-                }
-            }
+        for request in visible_requests(&roots, styles, &available) {
+            select_faces(&request, &available, &mut selected);
         }
         for (face, weight) in selected.into_iter().take(MAX_WEB_FONTS) {
             let resource = PageResource::Font {
@@ -127,6 +47,107 @@ impl Page {
             if !self.resources.contains(&resource) {
                 self.resources.push(resource);
             }
+        }
+    }
+}
+
+/// The families, styles and characters of the text rendered below `roots`.
+fn visible_requests(
+    roots: &[NodeRef],
+    styles: &mut StyleSet,
+    available: &[WebFontFace],
+) -> Vec<Request> {
+    let mut requests = Vec::new();
+    let mut hidden = HashSet::new();
+    for node in roots.iter().flat_map(Node::composed_descendants) {
+        if Node::composed_parent(&node).is_some_and(|parent| hidden.contains(&parent.id())) {
+            // Do not hydrate or clone a style solely to discard it below.
+            // A subtree below display:none cannot override that suppression.
+            hidden.insert(node.id());
+            continue;
+        }
+        let Some(style) = styles.computed_style_for_node(&node).cloned() else {
+            continue;
+        };
+        if style.display == Display::None {
+            hidden.insert(node.id());
+            continue;
+        }
+        collect(&mut requests, available, &style, &own_text(&node));
+        for pseudo in [PseudoElement::Before, PseudoElement::After] {
+            if let Some(generated) = styles.generated_pseudo(&node, pseudo) {
+                collect(
+                    &mut requests,
+                    available,
+                    styles.get(&generated),
+                    &generated.text_content(),
+                );
+            }
+        }
+    }
+    requests
+}
+
+/// The text a node paints itself, rather than through its children.
+fn own_text(node: &NodeRef) -> String {
+    match &node.data {
+        NodeData::Text(_) | NodeData::Cdata(_) => {
+            // Live textarea values are collected from their control owner.
+            if node
+                .parent()
+                .is_some_and(|parent| parent.tag_name() == Some("textarea"))
+            {
+                String::new()
+            } else {
+                node.text_content()
+            }
+        }
+        NodeData::Element(_) => match node.tag_name() {
+            Some("input") => node.input_display_value(),
+            Some("textarea") => node.textarea_api_value(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Adds the faces that match `request` best and cover some of its characters, with the weights
+/// they are registered under.
+fn select_faces(
+    request: &Request,
+    available: &[WebFontFace],
+    selected: &mut Vec<(WebFontFace, u16)>,
+) {
+    let rank = |face: &WebFontFace| {
+        let weight = face.weight_match_rank(request.weight);
+        (u8::from(face.italic != request.italic), weight.0, weight.1)
+    };
+    let family_faces = available
+        .iter()
+        .filter(|face| face.family.eq_ignore_ascii_case(&request.family));
+    let Some(best) = family_faces
+        .clone()
+        .map(rank)
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+    else {
+        return;
+    };
+    for face in family_faces.filter(|face| rank(face) == best) {
+        let covers_text = UnicodeRanges::parse(&face.unicode_range).is_some_and(|ranges| {
+            request
+                .codepoints
+                .iter()
+                .any(|point| ranges.contains(*point))
+        });
+        if !covers_text {
+            continue;
+        }
+        let weight = face.registered_weight(request.weight);
+        if !selected
+            .iter()
+            .any(|(old, old_weight)| old == face && *old_weight == weight)
+        {
+            selected.push((face.clone(), weight));
         }
     }
 }
@@ -168,23 +189,27 @@ fn collect(
             });
         let codepoints = &mut requests[index].codepoints;
         for character in text.chars() {
-            match style.text_transform {
-                TextTransform::Uppercase => {
-                    codepoints.extend(character.to_uppercase().map(u32::from))
-                }
-                TextTransform::Lowercase => {
-                    codepoints.extend(character.to_lowercase().map(u32::from))
-                }
-                TextTransform::Capitalize => {
-                    // Word starts can span adjacent inline nodes. Conservatively
-                    // admit both cases until the loader shares formatting-run boundaries.
-                    codepoints.insert(character as u32);
-                    codepoints.extend(character.to_uppercase().map(u32::from));
-                }
-                TextTransform::None => {
-                    codepoints.insert(character as u32);
-                }
-            }
+            insert_transformed(codepoints, character, style.text_transform);
+        }
+    }
+}
+
+fn insert_transformed(
+    codepoints: &mut BTreeSet<u32>,
+    character: char,
+    text_transform: TextTransform,
+) {
+    match text_transform {
+        TextTransform::Uppercase => codepoints.extend(character.to_uppercase().map(u32::from)),
+        TextTransform::Lowercase => codepoints.extend(character.to_lowercase().map(u32::from)),
+        TextTransform::Capitalize => {
+            // Word starts can span adjacent inline nodes. Conservatively
+            // admit both cases until the loader shares formatting-run boundaries.
+            codepoints.insert(character as u32);
+            codepoints.extend(character.to_uppercase().map(u32::from));
+        }
+        TextTransform::None => {
+            codepoints.insert(character as u32);
         }
     }
 }

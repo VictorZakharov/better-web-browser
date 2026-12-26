@@ -4,53 +4,43 @@ use super::*;
 impl StyleSet {
     /// Whether `node`'s style depends only on inputs the cache compares.
     pub(super) fn sharing_eligible(&self, node: &NodeRef) -> bool {
-        let Some(element) = node.element() else {
+        let (Some(element), Some(parent)) = (node.element(), node.parent()) else {
             return false;
         };
         let tag = element.name.local.as_ref();
-        if element.name.ns.as_ref() != "http://www.w3.org/1999/xhtml"
+        element.name.ns.as_ref() == "http://www.w3.org/1999/xhtml"
             // Custom elements match :defined and custom states.
-            || tag.contains('-')
-            || ineligible_tag(tag)
-            || element.shadow_root.borrow().is_some()
-            || element.animation_style.borrow().is_some()
-            || element.transition_style.borrow().is_some()
-            || element.composited_effects.borrow().is_some()
-            || element.fullscreen.get()
-            || element.popover_order.get() != 0
-        {
-            return false;
-        }
-        {
-            let attributes = element.attrs.borrow();
-            if attributes.iter().any(|attribute| {
-                let name = attribute.name.local.as_ref();
-                // Inline declarations and popover/dir=auto UA rules are per element. An id
-                // matters only when some selector names it.
-                matches!(name, "style" | "popover")
-                    || (name == "id"
-                        && self
-                            .compiled
-                            .sharing
-                            .referenced_ids
-                            .get_or_init(|| referenced_ids(&self.compiled.rules))
-                            .contains(&attribute.value.to_ascii_lowercase()))
-                    || (name == "dir" && attribute.value.trim().eq_ignore_ascii_case("auto"))
-            }) {
-                return false;
-            }
-        }
-        let Some(parent) = node.parent() else {
-            return false;
-        };
-        // The root inherits nothing; children of `details` depend on their summary position.
-        if !matches!(parent.data, NodeData::Element(_)) || parent.tag_name() == Some("details") {
-            return false;
-        }
-        !matches!(Node::tree_root(node).data, NodeData::ShadowRoot(_))
+            && !tag.contains('-')
+            && !ineligible_tag(tag)
+            && !has_own_style_state(element)
+            && !element
+                .attrs
+                .borrow()
+                .iter()
+                .any(|attribute| self.is_per_element(attribute))
+            // The root inherits nothing; children of `details` depend on their summary position.
+            && matches!(parent.data, NodeData::Element(_))
+            && parent.tag_name() != Some("details")
+            && !matches!(Node::tree_root(node).data, NodeData::ShadowRoot(_))
             && Node::assigned_slot(node).is_none()
             && !(self.visited_link_colors
                 && visited::is_visited_link(node, &self.document_base_url))
+    }
+
+    /// Inline declarations and popover/dir=auto UA rules are per element. An id
+    /// matters only when some selector names it.
+    fn is_per_element(&self, attribute: &html5ever::Attribute) -> bool {
+        match attribute.name.local.as_ref() {
+            "style" | "popover" => true,
+            "id" => self
+                .compiled
+                .sharing
+                .referenced_ids
+                .get_or_init(|| referenced_ids(&self.compiled.rules))
+                .contains(&attribute.value.to_ascii_lowercase()),
+            "dir" => attribute.value.trim().eq_ignore_ascii_case("auto"),
+            _ => false,
+        }
     }
 }
 
@@ -155,4 +145,14 @@ pub(super) fn same_local_inputs(candidate: &NodeRef, node: &NodeRef) -> bool {
                         || (left.name.ns.is_empty() && selector_only_attribute(&left.name.local)))
             })
         })
+}
+
+/// Whether effects, a shadow tree or the top layer style this element apart from its rules.
+fn has_own_style_state(element: &crate::engine::dom::ElementData) -> bool {
+    element.shadow_root.borrow().is_some()
+        || element.animation_style.borrow().is_some()
+        || element.transition_style.borrow().is_some()
+        || element.composited_effects.borrow().is_some()
+        || element.fullscreen.get()
+        || element.popover_order.get() != 0
 }

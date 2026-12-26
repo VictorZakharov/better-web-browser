@@ -1,37 +1,51 @@
 use super::*;
 mod select;
-pub(super) use select::select_data;
+pub(super) use select::{SelectData, select_data};
+
+/// Whether an `input` element is an image button that has an image.
+pub(super) fn is_image_button(node: &NodeRef) -> bool {
+    node.attr("type")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+        && node.attr("src").is_some_and(|src| !src.trim().is_empty())
+}
 
 pub(super) fn input_control_data(node: &NodeRef) -> Option<(ControlKind, String)> {
-    let tag = node.tag_name()?;
-    if tag == "select" {
-        return Some((ControlKind::Select, select_data(node).value()));
+    match node.tag_name()? {
+        "select" => Some((ControlKind::Select, select_data(node).value())),
+        "textarea" => Some((ControlKind::TextArea, node.textarea_api_value())),
+        "button" => {
+            let kind = match node.attr("type").as_deref() {
+                Some(value) if value.eq_ignore_ascii_case("button") => ControlKind::Button,
+                Some(value) if value.eq_ignore_ascii_case("reset") => ControlKind::Reset,
+                _ => ControlKind::Submit,
+            };
+            Some((kind, node.text_content().trim().to_string()))
+        }
+        "input" => input_element_data(node),
+        _ => None,
     }
-    if tag == "textarea" {
-        return Some((ControlKind::TextArea, node.textarea_api_value()));
-    }
-    if tag == "button" {
-        let kind = match node.attr("type").as_deref() {
-            Some(value) if value.eq_ignore_ascii_case("button") => ControlKind::Button,
-            Some(value) if value.eq_ignore_ascii_case("reset") => ControlKind::Reset,
-            _ => ControlKind::Submit,
-        };
-        return Some((kind, node.text_content().trim().to_string()));
-    }
-    if tag != "input" {
-        return None;
-    }
+}
+
+fn input_element_data(node: &NodeRef) -> Option<(ControlKind, String)> {
     let input_type = node
         .attr("type")
         .unwrap_or_else(|| "text".into())
         .to_ascii_lowercase();
-    if input_type == "hidden" {
+    if input_type == "hidden" || is_image_button(node) {
         return None;
     }
-    if input_type == "image" && node.attr("src").is_some_and(|src| !src.trim().is_empty()) {
-        return None;
-    }
-    let kind = match input_type.as_str() {
+    // Live control state owns the painted value; pristine controls mirror
+    // their default through the same accessor scripted getters use.
+    let value = match input_type.as_str() {
+        "file" => file_names_label(node),
+        "image" => node.attr("alt").unwrap_or_default(),
+        _ => node.input_display_value(),
+    };
+    Some((input_control_kind(&input_type), value))
+}
+
+fn input_control_kind(input_type: &str) -> ControlKind {
+    match input_type {
         "checkbox" => ControlKind::Checkbox,
         "radio" => ControlKind::Radio,
         "file" => ControlKind::File,
@@ -41,22 +55,16 @@ pub(super) fn input_control_data(node: &NodeRef) -> Option<(ControlKind, String)
         "button" => ControlKind::Button,
         "reset" => ControlKind::Reset,
         _ => ControlKind::Text,
-    };
-    // Live control state owns the painted value; pristine controls mirror
-    // their default through the same accessor scripted getters use.
-    let value = if input_type == "file" {
-        let names = node.control_state_snapshot().file_names;
-        match names.as_slice() {
-            [] => String::new(),
-            [name] => name.clone(),
-            [first, rest @ ..] => format!("{first} (+{})", rest.len()),
-        }
-    } else if input_type == "image" {
-        node.attr("alt").unwrap_or_default()
-    } else {
-        node.input_display_value()
-    };
-    Some((kind, value))
+    }
+}
+
+fn file_names_label(node: &NodeRef) -> String {
+    let names = node.control_state_snapshot().file_names;
+    match names.as_slice() {
+        [] => String::new(),
+        [name] => name.clone(),
+        [first, rest @ ..] => format!("{first} (+{})", rest.len()),
+    }
 }
 
 pub(super) fn checkable_state(
@@ -92,33 +100,32 @@ pub(super) fn control_feedback(node: &NodeRef) -> (bool, String) {
 
 pub(super) fn input_control_label(node: &NodeRef, kind: ControlKind, value: &str) -> String {
     if kind == ControlKind::File {
-        let choose = if node.attr("multiple").is_some() {
-            "Choose Files"
-        } else {
-            "Choose File"
-        };
-        return if value.is_empty() {
-            choose.to_string()
-        } else {
-            format!("{choose}  {value}")
-        };
+        return file_button_label(node, value);
     }
-    if !matches!(
-        kind,
-        ControlKind::Submit | ControlKind::Button | ControlKind::Reset
-    ) || !value.is_empty()
-    {
-        return value.to_string();
-    }
+    let default_label = match kind {
+        ControlKind::Submit => "Submit",
+        ControlKind::Reset => "Reset",
+        _ => "",
+    };
     // HTML input button labels use value, including an explicitly empty value.
     // Accessible names and tooltips are not substitute visual button labels.
-    if node.tag_name() != Some("input") || node.attr("value").is_some() {
-        return value.to_string();
+    if value.is_empty() && node.tag_name() == Some("input") && node.attr("value").is_none() {
+        default_label.to_string()
+    } else {
+        value.to_string()
     }
-    match kind {
-        ControlKind::Submit => "Submit".to_string(),
-        ControlKind::Reset => "Reset".to_string(),
-        _ => String::new(),
+}
+
+fn file_button_label(node: &NodeRef, value: &str) -> String {
+    let choose = if node.attr("multiple").is_some() {
+        "Choose Files"
+    } else {
+        "Choose File"
+    };
+    if value.is_empty() {
+        choose.to_string()
+    } else {
+        format!("{choose}  {value}")
     }
 }
 

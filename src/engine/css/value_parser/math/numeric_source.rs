@@ -6,30 +6,36 @@
 
 pub(super) fn value(token: &str) -> Option<f64> {
     let bytes = token.as_bytes();
-    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
-    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-        end += 1;
-    }
-    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
-        end += 1;
-        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-            end += 1;
+    let mut end = digits(bytes, sign(bytes, 0));
+    if bytes.get(end) == Some(&b'.') {
+        let fraction = digits(bytes, end + 1);
+        if fraction > end + 1 {
+            end = fraction;
         }
     }
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let mut exponent = end + 1;
-        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
-            exponent += 1;
-        }
-        if bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
-            end = exponent + 1;
-            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-                end += 1;
-            }
+        let start = sign(bytes, end + 1);
+        let exponent = digits(bytes, start);
+        if exponent > start {
+            end = exponent;
         }
     }
     let value = token.get(..end)?.parse::<f64>().ok()?;
     value.is_finite().then_some(value)
+}
+
+/// The end of an optional sign at `start`.
+fn sign(bytes: &[u8], start: usize) -> usize {
+    start + usize::from(matches!(bytes.get(start), Some(b'+' | b'-')))
+}
+
+/// The end of the digits at `start`.
+fn digits(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    end
 }
 
 #[cfg(test)]

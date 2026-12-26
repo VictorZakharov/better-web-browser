@@ -1,8 +1,5 @@
-use crate::fetch::RequestClient;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
-use crate::renderer_protocol::{
-    DocumentId, ProtocolError, ProtocolHandlerAction, ProtocolHandlerRequest,
-};
+use crate::renderer_protocol::{ProtocolError, ProtocolHandlerAction, ProtocolHandlerRequest};
 
 pub(super) fn encode_request(request: &ProtocolHandlerRequest) -> Result<Vec<u8>, ProtocolError> {
     request.validate()?;
@@ -19,18 +16,19 @@ pub(super) fn encode_request(request: &ProtocolHandlerRequest) -> Result<Vec<u8>
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<ProtocolHandlerRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let client = RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<ProtocolHandlerAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => ProtocolHandlerAction::Register,
         2 => ProtocolHandlerAction::Unregister,
         _ => return Err(ProtocolError::InvalidPayload("protocol handler action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<ProtocolHandlerRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let client = reader.client()?;
+    let action = decode_action(&mut reader)?;
     let request = ProtocolHandlerRequest {
         document,
         client,
@@ -46,6 +44,8 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<ProtocolHandlerRequest, Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::RequestClient;
+    use crate::renderer_protocol::DocumentId;
     use crate::renderer_protocol::{FrameReader, FrameWriter, RendererMessage, RendererSessionId};
 
     #[test]

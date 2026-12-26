@@ -21,7 +21,7 @@ pub(super) fn decode(
     Ok(TextInput {
         document,
         sequence,
-        target: DocumentNodeId::new(reader.u128()?)?,
+        target: reader.u128().and_then(DocumentNodeId::new)?,
         value: reader.string(MAX_RENDERER_TEXT_INPUT_BYTES)?,
         selection_start: reader.u32()?,
         selection_end: reader.u32()?,

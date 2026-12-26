@@ -299,10 +299,7 @@ impl super::ChildConnection {
         let (area, snapshot) = update.finish(end)?;
         let applied = StateSnapshotApplied {
             document,
-            kind: match area {
-                StorageAreaKind::Local => StateSnapshotKind::LocalStorage,
-                StorageAreaKind::Session => StateSnapshotKind::SessionStorage,
-            },
+            kind: super::mutations::snapshot_kind(area),
             version: snapshot.version,
         };
         if self.failed_document == Some(document) {

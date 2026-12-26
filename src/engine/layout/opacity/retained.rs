@@ -30,40 +30,49 @@ impl LayoutOutput {
         let Some(styles) = page.cached_style_for_viewport(viewport[2], viewport[1]) else {
             return false;
         };
-        let mut changes = Vec::new();
-        let mut changed_nodes = HashSet::new();
-        for (index, pair) in self.items.windows(2).enumerate() {
-            let [
-                DisplayItem::NodeBoundary {
-                    node_id,
-                    entering: true,
-                },
-                DisplayItem::BeginOpacity { opacity, .. },
-            ] = pair
-            else {
-                continue;
-            };
-            let Some(style) = styles.styles.get(node_id) else {
-                return false;
-            };
-            if style.opacity != *opacity {
-                if !style.has_opacity_group() {
-                    return false;
-                }
-                changed_nodes.insert(*node_id);
-                changes.push((index + 1, style.opacity));
-            }
-        }
+        let Some(changes) = changed_opacities(&self.items, styles) else {
+            return false;
+        };
         // Inline fragments and generated boxes have separate paint ownership. An
         // unrepresented changed owner, including a hidden box, takes normal layout.
+        let changed_nodes: HashSet<_> = changes.iter().map(|(node, ..)| *node).collect();
         if changed_nodes.len() != stats.changed_styles {
             return false;
         }
-        for (index, value) in changes {
+        for (_, index, value) in changes {
             if let DisplayItem::BeginOpacity { opacity, .. } = &mut self.items[index] {
                 *opacity = value;
             }
         }
         true
     }
+}
+
+/// The opacity groups whose value changed, with their node, index and new opacity, or `None`
+/// when one of them has no style or is no group any more.
+fn changed_opacities(
+    items: &[DisplayItem],
+    styles: &StyleSet,
+) -> Option<Vec<(NodeId, usize, f32)>> {
+    let mut changes = Vec::new();
+    for (index, pair) in items.windows(2).enumerate() {
+        let [
+            DisplayItem::NodeBoundary {
+                node_id,
+                entering: true,
+            },
+            DisplayItem::BeginOpacity { opacity, .. },
+        ] = pair
+        else {
+            continue;
+        };
+        let style = styles.styles.get(node_id)?;
+        if style.opacity != *opacity {
+            if !style.has_opacity_group() {
+                return None;
+            }
+            changes.push((*node_id, index + 1, style.opacity));
+        }
+    }
+    Some(changes)
 }

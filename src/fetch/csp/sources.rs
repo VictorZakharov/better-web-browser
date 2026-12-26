@@ -85,17 +85,7 @@ fn valid_base64_value(value: &str) -> bool {
 
 pub(super) fn matches(source: &str, url: &Url, origin: &Url, redirects: usize) -> bool {
     if source.eq_ignore_ascii_case("'self'") {
-        if url.scheme() == "blob" {
-            return false;
-        }
-        // CSP3 §6.7.2.8 includes same-host secure upgrades such as wss:.
-        // Explicit non-default ports still have to agree.
-        // https://www.w3.org/TR/CSP/#match-url-to-source-expression
-        return url.origin() == origin.origin()
-            || (origin.host_str() == url.host_str()
-                && origin.port() == url.port()
-                && (matches!(url.scheme(), "https" | "wss")
-                    || (origin.scheme() == "http" && matches!(url.scheme(), "http" | "ws"))));
+        return matches_self(url, origin);
     }
     if source == "*" {
         return matches!(url.scheme(), "http" | "https" | "ws" | "wss" | "ftp")
@@ -107,6 +97,24 @@ pub(super) fn matches(source: &str, url: &Url, origin: &Url, redirects: usize) -
     if let Some(scheme) = source.strip_suffix(':') {
         return scheme_matches(scheme, url.scheme());
     }
+    matches_host_source(source, url, origin, redirects)
+}
+
+fn matches_self(url: &Url, origin: &Url) -> bool {
+    if url.scheme() == "blob" {
+        return false;
+    }
+    // CSP3 §6.7.2.8 includes same-host secure upgrades such as wss:.
+    // Explicit non-default ports still have to agree.
+    // https://www.w3.org/TR/CSP/#match-url-to-source-expression
+    url.origin() == origin.origin()
+        || (origin.host_str() == url.host_str()
+            && origin.port() == url.port()
+            && (matches!(url.scheme(), "https" | "wss")
+                || (origin.scheme() == "http" && matches!(url.scheme(), "http" | "ws"))))
+}
+
+fn matches_host_source(source: &str, url: &Url, origin: &Url, redirects: usize) -> bool {
     let Some((scheme, host, port, path)) = host_parts(source, origin.scheme()) else {
         return false;
     };
@@ -116,7 +124,14 @@ pub(super) fn matches(source: &str, url: &Url, origin: &Url, redirects: usize) -
     let Some(actual) = url.host_str() else {
         return false;
     };
-    let host_matches = if host == "*" {
+    if !host_matches(host, actual) || !port_matches(port, url) {
+        return false;
+    }
+    redirects > 0 || path.is_empty() || path_matches(path, url)
+}
+
+fn host_matches(host: &str, actual: &str) -> bool {
+    if host == "*" {
         true
     } else if let Some(suffix) = host.strip_prefix("*.") {
         actual.len() > suffix.len() + 1
@@ -125,25 +140,23 @@ pub(super) fn matches(source: &str, url: &Url, origin: &Url, redirects: usize) -
                 .ends_with(&format!(".{}", suffix.to_ascii_lowercase()))
     } else {
         actual.eq_ignore_ascii_case(host)
-    };
-    if !host_matches {
-        return false;
     }
-    if port != Some("*") {
-        let expected = port.and_then(|port| port.parse::<u16>().ok());
-        if let Some(expected) = expected {
-            if url.port_or_known_default() != Some(expected)
-                && !(expected == 80 && url.scheme() == "https" && url.port().is_none())
-            {
-                return false;
-            }
-        } else if url.port().is_some() {
-            return false;
-        }
-    }
-    if redirects > 0 || path.is_empty() {
+}
+
+fn port_matches(port: Option<&str>, url: &Url) -> bool {
+    if port == Some("*") {
         return true;
     }
+    match port.and_then(|port| port.parse::<u16>().ok()) {
+        Some(expected) => {
+            url.port_or_known_default() == Some(expected)
+                || (expected == 80 && url.scheme() == "https" && url.port().is_none())
+        }
+        None => url.port().is_none(),
+    }
+}
+
+fn path_matches(path: &str, url: &Url) -> bool {
     // Percent-decode segments separately: an escaped slash must not create a path boundary.
     let wanted: Vec<_> = path.split('/').collect();
     let actual: Vec<_> = url.path().split('/').collect();

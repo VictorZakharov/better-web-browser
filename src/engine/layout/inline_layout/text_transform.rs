@@ -63,34 +63,9 @@ fn transform_atoms(atoms: &mut [InlineAtom], starts: &HashSet<usize>, cursor: &m
             } => {
                 let length = text.len();
                 if *text_transform != TextTransform::None {
-                    let mut rendered = String::with_capacity(length);
-                    let mut mapped_units = Vec::with_capacity(source_units.len());
-                    let mut unit_offset = 0;
-                    for (byte_offset, ch) in text.char_indices() {
-                        let source = source_units.get(unit_offset).copied();
-                        unit_offset += ch.len_utf16();
-                        let convert = match text_transform {
-                            TextTransform::Uppercase => true,
-                            TextTransform::Capitalize => starts.contains(&(*cursor + byte_offset)),
-                            _ => false,
-                        };
-                        let transformed = if convert {
-                            ch.to_uppercase().collect::<String>()
-                        } else if *text_transform == TextTransform::Lowercase {
-                            ch.to_lowercase().collect::<String>()
-                        } else {
-                            ch.to_string()
-                        };
-                        for mapped in transformed.chars() {
-                            rendered.push(mapped);
-                            if let Some(source) = source {
-                                mapped_units
-                                    .extend(std::iter::repeat_n(source, mapped.len_utf16()));
-                            }
-                        }
-                    }
-                    *text = rendered;
-                    *source_units = mapped_units;
+                    let starts_word = |offset: usize| starts.contains(&(*cursor + offset));
+                    (*text, *source_units) =
+                        transform_text(text, source_units, *text_transform, starts_word);
                 }
                 *cursor += length;
             }
@@ -98,6 +73,41 @@ fn transform_atoms(atoms: &mut [InlineAtom], starts: &HashSet<usize>, cursor: &m
             _ => *cursor += '\u{fffc}'.len_utf8(),
         }
     }
+}
+
+/// The rendered text, and the source unit that each of its UTF-16 units comes from.
+fn transform_text(
+    text: &str,
+    source_units: &[fragments::SourceUnit],
+    transform: TextTransform,
+    starts_word: impl Fn(usize) -> bool,
+) -> (String, Vec<fragments::SourceUnit>) {
+    let mut rendered = String::with_capacity(text.len());
+    let mut mapped_units = Vec::with_capacity(source_units.len());
+    let mut unit_offset = 0;
+    for (byte_offset, ch) in text.char_indices() {
+        let source = source_units.get(unit_offset).copied();
+        unit_offset += ch.len_utf16();
+        let convert = match transform {
+            TextTransform::Uppercase => true,
+            TextTransform::Capitalize => starts_word(byte_offset),
+            _ => false,
+        };
+        let transformed = if convert {
+            ch.to_uppercase().collect::<String>()
+        } else if transform == TextTransform::Lowercase {
+            ch.to_lowercase().collect::<String>()
+        } else {
+            ch.to_string()
+        };
+        for mapped in transformed.chars() {
+            rendered.push(mapped);
+            if let Some(source) = source {
+                mapped_units.extend(std::iter::repeat_n(source, mapped.len_utf16()));
+            }
+        }
+    }
+    (rendered, mapped_units)
 }
 
 #[cfg(test)]

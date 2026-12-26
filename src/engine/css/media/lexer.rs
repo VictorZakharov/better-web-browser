@@ -35,48 +35,41 @@ fn scan(input: &str, tokens: &mut Vec<Token>) -> Result<(), ()> {
         if cursor == input.len() {
             break;
         }
-        let (character, width) = character_at(input, cursor).ok_or(())?;
-        match character {
-            ',' => {
-                tokens.push(Token::Comma);
-                cursor += width;
-            }
-            '(' => {
-                let (body, end) = block(input, cursor)?;
-                tokens.push(Token::Group(body.to_string()));
-                cursor = end;
-            }
-            '\'' | '"' => {
-                cursor = quoted(input, cursor)?;
-                tokens.push(Token::Other);
-            }
-            _ if is_ident_start(character) || character == '\\' => {
-                let (ident, end) = identifier(input, cursor)?;
-                if input.as_bytes().get(end) == Some(&b'(') {
-                    let (body, after) = block(input, end)?;
-                    // A future function's arguments (and spelling) are an opaque
-                    // token stream; only keyword identifiers are case-folded.
-                    tokens.push(Token::Function(
-                        input[cursor..end].to_string(),
-                        body.to_string(),
-                    ));
-                    cursor = after;
-                } else {
-                    tokens.push(Token::Ident(ident));
-                    cursor = end;
-                }
-            }
-            _ => {
-                tokens.push(Token::Other);
-                cursor += width;
-            }
-        }
+        let (token, end) = component(input, cursor)?;
+        tokens.push(token);
+        cursor = end;
     }
     Ok(())
 }
 
+fn component(input: &str, start: usize) -> Result<(Token, usize), ()> {
+    let (character, width) = character_at(input, start).ok_or(())?;
+    match character {
+        ',' => Ok((Token::Comma, start + width)),
+        '(' => {
+            let (body, end) = block(input, start)?;
+            Ok((Token::Group(body.to_string()), end))
+        }
+        '\'' | '"' => Ok((Token::Other, quoted(input, start)?)),
+        _ if is_ident_start(character) => ident_or_function(input, start),
+        _ => Ok((Token::Other, start + width)),
+    }
+}
+
+fn ident_or_function(input: &str, start: usize) -> Result<(Token, usize), ()> {
+    let (ident, end) = identifier(input, start)?;
+    if input.as_bytes().get(end) != Some(&b'(') {
+        return Ok((Token::Ident(ident), end));
+    }
+    let (body, after) = block(input, end)?;
+    // A future function's arguments (and spelling) are an opaque
+    // token stream; only keyword identifiers are case-folded.
+    let name = input[start..end].to_string();
+    Ok((Token::Function(name, body.to_string()), after))
+}
+
 fn is_ident_start(character: char) -> bool {
-    character.is_alphabetic() || character == '_' || character == '-'
+    character.is_alphabetic() || matches!(character, '_' | '-' | '\\')
 }
 
 fn is_ident_continue(character: char) -> bool {
@@ -177,25 +170,20 @@ fn block(input: &str, start: usize) -> Result<(&str, usize), ()> {
             continue;
         }
         let (character, width) = character_at(input, cursor).ok_or(())?;
-        match character {
-            '\'' | '"' => cursor = quoted(input, cursor)?,
-            '\\' => {
-                let (_, next) = escape(input, cursor)?;
-                cursor = next;
-            }
-            '(' => {
-                depth += 1;
-                cursor += width;
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok((&input[start + 1..cursor], cursor + width));
-                }
-                cursor += width;
-            }
-            _ => cursor += width,
+        let end = match character {
+            '\'' | '"' => quoted(input, cursor)?,
+            '\\' => escape(input, cursor)?.1,
+            _ => cursor + width,
+        };
+        if character == '(' {
+            depth += 1;
+        } else if character == ')' {
+            depth -= 1;
         }
+        if depth == 0 {
+            return Ok((&input[start + 1..cursor], end));
+        }
+        cursor = end;
     }
     Err(())
 }

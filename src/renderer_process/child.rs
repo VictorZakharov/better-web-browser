@@ -1,7 +1,7 @@
 use crate::renderer_protocol::{
-    BrowserMessage, ContainmentReport, FrameReader, FrameWriter, HEADER_LENGTH, MAGIC,
-    MAX_CONTROL_PAYLOAD, Nonce, PROTOCOL_MAJOR, PROTOCOL_MINOR, RendererMessage, RendererSessionId,
-    RestrictionReport, TestCommand,
+    BrowserMessage, BrowsingContextId, ContainmentReport, FrameReader, FrameWriter, HEADER_LENGTH,
+    MAGIC, MAX_CONTROL_PAYLOAD, Nonce, PROTOCOL_MAJOR, PROTOCOL_MINOR, RendererMessage,
+    RendererSessionId, RestrictionReport, TestCommand,
 };
 use std::fs::File;
 use std::io::Write;
@@ -52,6 +52,26 @@ fn run_protocol(
         return Ok(());
     }
     let mut reader = FrameReader::new(input, options.session);
+    let context = read_hello(&mut reader, &options)?;
+
+    let mut writer = FrameWriter::new(output, options.session);
+    if let Some(fault) = options.fault {
+        return inject_startup_fault(fault, writer, options.session, context);
+    }
+    let text = document::RendererTextSystem::new(96);
+    send_ready(&mut writer, options.nonce, context)?;
+    let parser_slice = match options.yielding_parser {
+        true => Duration::ZERO,
+        false => Duration::from_millis(8),
+    };
+    connection::ChildConnection::new(reader, writer, options.test_mode, text, media, parser_slice)
+        .run()
+}
+
+fn read_hello(
+    reader: &mut FrameReader<File>,
+    options: &ChildOptions,
+) -> Result<BrowsingContextId, String> {
     let hello = reader
         .read_browser()
         .map_err(|error| format!("read renderer hello: {error}"))?;
@@ -69,56 +89,47 @@ fn run_protocol(
     if limits.max_control_payload as usize > MAX_CONTROL_PAYLOAD {
         return Err("browser supplied an invalid control-message limit".into());
     }
+    Ok(context)
+}
 
-    let mut writer = FrameWriter::new(output, options.session);
-    match options.fault {
-        Some(StartupFault::WrongNonce) => {
-            writer
-                .send_renderer(&RendererMessage::Ready {
-                    nonce: Nonce::new([0; 32]),
-                    context,
-                    containment: containment_report()?,
-                })
-                .map_err(|error| error.to_string())?;
-            return Ok(());
-        }
-        Some(StartupFault::MalformedFrame) => {
-            writer
-                .into_inner()
-                .write_all(&[0_u8; HEADER_LENGTH])
-                .map_err(|error| format!("write malformed test frame: {error}"))?;
-            return Ok(());
-        }
-        Some(StartupFault::OversizedFrame) => {
-            write_raw_header(
-                writer.into_inner(),
-                options.session,
-                PROTOCOL_MAJOR,
-                (MAX_CONTROL_PAYLOAD + 1) as u32,
-            )?;
-            return Ok(());
-        }
-        Some(StartupFault::IncompatibleVersion) => {
-            write_raw_header(writer.into_inner(), options.session, PROTOCOL_MAJOR + 1, 0)?;
-            return Ok(());
-        }
-        Some(StartupFault::Silent) => unreachable!(),
-        None => {}
-    }
-    let text = document::RendererTextSystem::new(96);
+fn send_ready(
+    writer: &mut FrameWriter<File>,
+    nonce: Nonce,
+    context: BrowsingContextId,
+) -> Result<(), String> {
     writer
         .send_renderer(&RendererMessage::Ready {
             nonce,
             context,
             containment: containment_report()?,
         })
-        .map_err(|error| error.to_string())?;
-    let parser_slice = match options.yielding_parser {
-        true => Duration::ZERO,
-        false => Duration::from_millis(8),
-    };
-    connection::ChildConnection::new(reader, writer, options.test_mode, text, media, parser_slice)
-        .run()
+        .map_err(|error| error.to_string())
+}
+
+/// Answers the greeting wrongly, as a test asked, and ends the session.
+fn inject_startup_fault(
+    fault: StartupFault,
+    mut writer: FrameWriter<File>,
+    session: RendererSessionId,
+    context: BrowsingContextId,
+) -> Result<(), String> {
+    match fault {
+        StartupFault::WrongNonce => send_ready(&mut writer, Nonce::new([0; 32]), context),
+        StartupFault::MalformedFrame => writer
+            .into_inner()
+            .write_all(&[0_u8; HEADER_LENGTH])
+            .map_err(|error| format!("write malformed test frame: {error}")),
+        StartupFault::OversizedFrame => write_raw_header(
+            writer.into_inner(),
+            session,
+            PROTOCOL_MAJOR,
+            (MAX_CONTROL_PAYLOAD + 1) as u32,
+        ),
+        StartupFault::IncompatibleVersion => {
+            write_raw_header(writer.into_inner(), session, PROTOCOL_MAJOR + 1, 0)
+        }
+        StartupFault::Silent => unreachable!(),
+    }
 }
 
 pub(super) fn handle_test(

@@ -7,7 +7,7 @@ use super::*;
 use better_web_browser::branding::UserAgentMode;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -81,6 +81,55 @@ pub(super) struct BrowserApplication {
     _profile_lock: File,
 }
 
+fn load_preferences(
+    profile: &Path,
+) -> Result<
+    (
+        UserAgentMode,
+        better_web_browser::renderer_budget::RendererBudget,
+    ),
+    String,
+> {
+    Ok((
+        super::user_agent_preferences::load(profile)?,
+        super::memory_preferences::load(profile)?,
+    ))
+}
+
+fn open_database_worker(
+    profile: &Path,
+    local_storage: &Arc<better_web_browser::storage::LocalStorage>,
+) -> Result<Arc<super::renderer_fetch::DatabaseWorker>, String> {
+    let indexed_db = Arc::new(
+        better_web_browser::indexed_db::IndexedDb::open(profile.join("indexed-db.json"))
+            .map_err(|error| error.to_string())?,
+    );
+    let cache_storage = Arc::new(
+        better_web_browser::cache_storage::CacheStorage::open(profile.join("cache-storage.json"))
+            .map_err(|error| error.to_string())?,
+    );
+    let worker = super::renderer_fetch::DatabaseWorker::new(
+        indexed_db,
+        cache_storage,
+        Arc::clone(local_storage),
+    )?;
+    Ok(Arc::new(worker))
+}
+
+type LocalData = (
+    Arc<better_web_browser::storage::LocalStorage>,
+    Arc<super::renderer_fetch::DatabaseWorker>,
+);
+
+fn open_local_data(profile: &Path) -> Result<LocalData, String> {
+    let local_storage = Arc::new(
+        better_web_browser::storage::LocalStorage::open(profile.join("local-storage.json"))
+            .map_err(|error| error.to_string())?,
+    );
+    let database_worker = open_database_worker(profile, &local_storage)?;
+    Ok((local_storage, database_worker))
+}
+
 impl BrowserApplication {
     pub(super) fn new(
         instance: Hinstance,
@@ -88,27 +137,9 @@ impl BrowserApplication {
     ) -> Result<Rc<Self>, String> {
         let profile = super::profile::directory()?;
         let profile_lock = super::profile::acquire_exclusive_lock(&profile)?;
-        let user_agent_mode = super::user_agent_preferences::load(&profile)?;
-        let memory_budget = super::memory_preferences::load(&profile)?;
-        let local_storage = Arc::new(
-            better_web_browser::storage::LocalStorage::open(profile.join("local-storage.json"))
-                .map_err(|error| error.to_string())?,
-        );
-        let indexed_db = Arc::new(
-            better_web_browser::indexed_db::IndexedDb::open(profile.join("indexed-db.json"))
-                .map_err(|error| error.to_string())?,
-        );
-        let cache_storage = Arc::new(
-            better_web_browser::cache_storage::CacheStorage::open(
-                profile.join("cache-storage.json"),
-            )
-            .map_err(|error| error.to_string())?,
-        );
-        let database_worker = Arc::new(super::renderer_fetch::DatabaseWorker::new(
-            indexed_db,
-            cache_storage,
-            Arc::clone(&local_storage),
-        )?);
+        let (user_agent_mode, memory_budget) = load_preferences(&profile)?;
+        let (local_storage, database_worker) = open_local_data(&profile)?;
+
         let speech_service = super::speech_synthesis::SpeechSynthesisService::spawn()?;
         let sensor_service = super::sensors::SensorService::spawn()?;
         let protocol_handlers = better_web_browser::protocol_handlers::Registry::open(&profile)?;

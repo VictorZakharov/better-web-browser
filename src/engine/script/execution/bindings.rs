@@ -1,6 +1,32 @@
 //! Browser binding initialization, including private embedder callback capture.
 use super::*;
 
+/// Hooks that the bootstrap leaves for the browser, in the order of their capture. They come
+/// after the child documents exist.
+const HOOKS: [(&str, &str); 11] = [
+    ("__dispatchStorageEvent", "storage event dispatcher"),
+    ("__dispatchBroadcastChannel", "BroadcastChannel dispatcher"),
+    ("__receiveClipboardUpdate", "Clipboard completion hook"),
+    ("__receiveDeviceUpdate", "device completion hook"),
+    ("__receiveCredentialUpdate", "credential completion hook"),
+    ("__receiveWorkerService", "worker service hook"),
+    ("__receiveFilePickerUpdate", "file picker completion hook"),
+    ("__receivePermissionUpdate", "permission update dispatcher"),
+    ("__takeCanvasPresentation", "Canvas presentation snapshot"),
+    ("__setHistoryMetrics", "history context updater"),
+    ("__applyHistoryTraversal", "history traversal dispatcher"),
+];
+
+fn capture(
+    context: &mut Context,
+    name: &str,
+    description: std::fmt::Arguments<'_>,
+) -> Result<(), String> {
+    context
+        .capture_hook(name)
+        .map_err(|error| format!("capture {description}: {error}"))
+}
+
 pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
     context
         .eval(Source::from_bytes(
@@ -10,9 +36,11 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
     context
         .install_worker_packets()
         .map_err(|error| format!("initialize Worker clone bindings: {error}"))?;
-    context
-        .capture_hook("__moduleCompletionHandlers")
-        .map_err(|error| format!("capture private module completion hook: {error}"))?;
+    capture(
+        context,
+        "__moduleCompletionHandlers",
+        format_args!("private module completion hook"),
+    )?;
     for name in [
         "__parserDomChanged",
         "__fontEnvironmentChanged",
@@ -28,9 +56,7 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
         "__completeWorkerEvent",
         "__flushAudioRender",
     ] {
-        context
-            .capture_hook(name)
-            .map_err(|error| format!("capture private {name} hook: {error}"))?;
+        capture(context, name, format_args!("private {name} hook"))?;
     }
     context
         .install_window_bindings()
@@ -40,37 +66,7 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
             "for (const frame of document.querySelectorAll('iframe')) void frame.contentWindow;",
         ))
         .map_err(|error| format!("initialize child documents: {error}"))?;
-    context
-        .capture_hook("__dispatchStorageEvent")
-        .map_err(|error| format!("capture storage event dispatcher: {error}"))?;
-    context
-        .capture_hook("__dispatchBroadcastChannel")
-        .map_err(|error| format!("capture BroadcastChannel dispatcher: {error}"))?;
-    context
-        .capture_hook("__receiveClipboardUpdate")
-        .map_err(|error| format!("capture Clipboard completion hook: {error}"))?;
-    context
-        .capture_hook("__receiveDeviceUpdate")
-        .map_err(|error| format!("capture device completion hook: {error}"))?;
-    context
-        .capture_hook("__receiveCredentialUpdate")
-        .map_err(|error| format!("capture credential completion hook: {error}"))?;
-    context
-        .capture_hook("__receiveWorkerService")
-        .map_err(|error| format!("capture worker service hook: {error}"))?;
-    context
-        .capture_hook("__receiveFilePickerUpdate")
-        .map_err(|error| format!("capture file picker completion hook: {error}"))?;
-    context
-        .capture_hook("__receivePermissionUpdate")
-        .map_err(|error| format!("capture permission update dispatcher: {error}"))?;
-    context
-        .capture_hook("__takeCanvasPresentation")
-        .map_err(|error| format!("capture Canvas presentation snapshot: {error}"))?;
-    context
-        .capture_hook("__setHistoryMetrics")
-        .map_err(|error| format!("capture history context updater: {error}"))?;
-    context
-        .capture_hook("__applyHistoryTraversal")
-        .map_err(|error| format!("capture history traversal dispatcher: {error}"))
+    HOOKS
+        .iter()
+        .try_for_each(|(name, description)| capture(context, name, format_args!("{description}")))
 }

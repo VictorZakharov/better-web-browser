@@ -5,62 +5,54 @@ use super::*;
 mod tests;
 
 pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, offset_y: f32) {
+    let shift = |rect: &mut RectF| shift(rect, offset_x, offset_y);
     for item in items {
-        let rect = match item {
-            DisplayItem::NodeBoundary { .. } | DisplayItem::PaintBoundary { .. } => continue,
-            DisplayItem::BeginClip { bounds }
-            | DisplayItem::EndClip { bounds }
-            | DisplayItem::BeginOpacity { bounds, .. }
-            | DisplayItem::BeginMask { bounds, .. }
-            | DisplayItem::EndMask { bounds }
-            | DisplayItem::EndOpacity { bounds } => bounds,
+        match item {
+            DisplayItem::NodeBoundary { .. } | DisplayItem::PaintBoundary { .. } => {}
+            DisplayItem::BeginClip { bounds: rect }
+            | DisplayItem::EndClip { bounds: rect }
+            | DisplayItem::BeginOpacity { bounds: rect, .. }
+            | DisplayItem::BeginMask { bounds: rect, .. }
+            | DisplayItem::EndMask { bounds: rect }
+            | DisplayItem::EndOpacity { bounds: rect }
+            | DisplayItem::EndTransform { bounds: rect }
+            | DisplayItem::SolidRect { rect, .. }
+            | DisplayItem::BorderRect { rect, .. }
+            | DisplayItem::Text { rect, .. }
+            | DisplayItem::EmbeddedFrame { rect, .. } => shift(rect),
             DisplayItem::BeginTransform {
                 bounds,
                 matrix,
                 motion,
             } => {
-                use crate::engine::affine::Affine2D;
-                // Moving an already transformed range also moves its coordinate origin.
-                *matrix = Affine2D::translate(f64::from(offset_x), f64::from(offset_y))
-                    .then_local(*matrix)
-                    .then_local(Affine2D::translate(
-                        -f64::from(offset_x),
-                        -f64::from(offset_y),
-                    ));
-                if let Some(motion) = motion {
-                    motion.translate(offset_x.into(), offset_y.into());
-                }
-                bounds
+                translate_transform(matrix, motion.as_deref_mut(), offset_x, offset_y);
+                shift(bounds);
             }
-            DisplayItem::EndTransform { bounds } => bounds,
-            DisplayItem::SolidRect { rect, .. }
-            | DisplayItem::BorderRect { rect, .. }
-            | DisplayItem::Text { rect, .. }
-            | DisplayItem::EmbeddedFrame { rect, .. } => rect,
             DisplayItem::Image { rect, clip, .. } => {
                 if let Some(clip) = clip {
-                    clip.x += offset_x;
-                    clip.y += offset_y;
+                    shift(clip);
                 }
-                rect
+                shift(rect);
             }
             DisplayItem::BackgroundImage {
-                clip_rect,
-                tile_rect,
+                clip_rect: outer,
+                tile_rect: inner,
                 ..
             }
             | DisplayItem::CssGradient {
-                clip_rect,
-                tile_rect,
+                clip_rect: outer,
+                tile_rect: inner,
+                ..
+            }
+            | DisplayItem::CssBoxShadow {
+                bounds: outer,
+                edge: inner,
                 ..
             } => {
-                clip_rect.x += offset_x;
-                clip_rect.y += offset_y;
-                tile_rect.x += offset_x;
-                tile_rect.y += offset_y;
-                continue;
+                shift(outer);
+                shift(inner);
             }
-            DisplayItem::Control(spec) => &mut spec.rect,
+            DisplayItem::Control(spec) => shift(&mut spec.rect),
             DisplayItem::BeginCssMask {
                 bounds,
                 layers,
@@ -72,18 +64,34 @@ pub(crate) fn translate_display_items(items: &mut [DisplayItem], offset_x: f32, 
                     point[0] += offset_x;
                     point[1] += offset_y;
                 }
-                bounds
+                shift(bounds);
             }
-            DisplayItem::CssBoxShadow { bounds, edge, .. } => {
-                bounds.x += offset_x;
-                bounds.y += offset_y;
-                edge.x += offset_x;
-                edge.y += offset_y;
-                continue;
-            }
-        };
-        rect.x += offset_x;
-        rect.y += offset_y;
+        }
+    }
+}
+
+#[inline]
+fn shift(rect: &mut RectF, offset_x: f32, offset_y: f32) {
+    rect.x += offset_x;
+    rect.y += offset_y;
+}
+
+/// Moving an already transformed range also moves its coordinate origin.
+fn translate_transform(
+    matrix: &mut crate::engine::affine::Affine2D,
+    motion: Option<&mut crate::engine::motion::TransformMotion>,
+    offset_x: f32,
+    offset_y: f32,
+) {
+    use crate::engine::affine::Affine2D;
+    *matrix = Affine2D::translate(f64::from(offset_x), f64::from(offset_y))
+        .then_local(*matrix)
+        .then_local(Affine2D::translate(
+            -f64::from(offset_x),
+            -f64::from(offset_y),
+        ));
+    if let Some(motion) = motion {
+        motion.translate(offset_x.into(), offset_y.into());
     }
 }
 

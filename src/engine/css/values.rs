@@ -9,6 +9,7 @@ pub(crate) mod calculated_times;
 mod content_alignment;
 mod edges;
 pub use content_alignment::ContentAlignment;
+mod item_timing;
 mod length;
 mod line_height;
 pub(crate) mod math;
@@ -95,6 +96,7 @@ impl ResolvedEdges {
 
 mod display;
 pub use display::Display;
+pub(super) use display::DisplayKeyword;
 mod truncation;
 pub use truncation::{BoxOrient, LineClamp, TextOverflow};
 

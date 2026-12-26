@@ -44,64 +44,16 @@ impl BrowserState {
         // opaque. Permission must use the registered client's effective origin,
         // not recover a tuple origin from the URL string.
         if !owner.origin.is_potentially_trustworthy() {
-            let event = match request.action {
-                NotificationAction::RequestPermission => {
-                    NotificationEvent::Permission(NotificationPermission::Denied)
-                }
-                _ => NotificationEvent::Error,
-            };
-            emit(&sink, &request, event);
+            emit(&sink, &request, rejection(&request));
             return;
         }
-        let origin = owner.origin.serialize();
         match &request.action {
             NotificationAction::RequestPermission => {
-                let mut permission = self
-                    .app
-                    .notifications
-                    .borrow()
-                    .permission_for_origin(&owner.origin);
-                if permission == NotificationPermission::Default
-                    && top_level_permission_prompt_eligible(request.client.id)
-                    && self.benchmark.is_none()
-                    && self.tabs.active_id() == tab_id
-                    && self.has_transient_activation(tab_id, request.document)
-                    && unsafe { IsWindowVisible(self.window) } != 0
-                {
-                    let question = wide(&format!(
-                        "Allow {origin} to show Windows notifications for this browser session?"
-                    ));
-                    let title = wide("Breeze notification permission");
-                    // Win32 MB_YESNO | MB_ICONQUESTION. No background or headless prompt.
-                    permission = if unsafe {
-                        MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24)
-                    } == 6
-                    {
-                        NotificationPermission::Granted
-                    } else {
-                        NotificationPermission::Denied
-                    };
-                    self.app
-                        .notifications
-                        .borrow_mut()
-                        .decide(origin.clone(), permission);
-                    self.broadcast_permission_changes(&origin);
-                }
+                let permission =
+                    self.resolve_notification_permission(tab_id, &request, &owner.origin);
                 emit(&sink, &request, NotificationEvent::Permission(permission));
             }
             NotificationAction::Show { title, body, tag } => {
-                if self.benchmark.is_some()
-                    || unsafe { IsWindowVisible(self.window) } == 0
-                    || self
-                        .app
-                        .notifications
-                        .borrow()
-                        .permission_for_origin(&owner.origin)
-                        != NotificationPermission::Granted
-                {
-                    emit(&sink, &request, NotificationEvent::Error);
-                    return;
-                }
                 let active = ActiveNotification {
                     window: self.window as usize,
                     tab: tab_id,
@@ -109,16 +61,17 @@ impl BrowserState {
                     session_id,
                     request_id: request.request_id,
                     client_id: request.client.id,
-                    origin,
+                    origin: owner.origin.serialize(),
                     tag: tag.clone(),
                     sink: sink.clone(),
                 };
-                if self
-                    .app
-                    .notifications
-                    .borrow_mut()
-                    .show(active, title, body)
-                    .is_err()
+                if !self.may_show_notifications(&owner.origin)
+                    || self
+                        .app
+                        .notifications
+                        .borrow_mut()
+                        .show(active, title, body)
+                        .is_err()
                 {
                     emit(&sink, &request, NotificationEvent::Error);
                 }
@@ -133,6 +86,58 @@ impl BrowserState {
                 );
             }
         }
+    }
+
+    fn may_show_notifications(&self, origin: &Origin) -> bool {
+        self.benchmark.is_none()
+            && unsafe { IsWindowVisible(self.window) } != 0
+            && self
+                .app
+                .notifications
+                .borrow()
+                .permission_for_origin(origin)
+                == NotificationPermission::Granted
+    }
+
+    /// Returns the recorded decision, asking the user first when there is none yet.
+    fn resolve_notification_permission(
+        &mut self,
+        tab_id: TabId,
+        request: &NotificationRequest,
+        requesting_origin: &Origin,
+    ) -> NotificationPermission {
+        let permission = self
+            .app
+            .notifications
+            .borrow()
+            .permission_for_origin(requesting_origin);
+        let may_prompt = permission == NotificationPermission::Default
+            && top_level_permission_prompt_eligible(request.client.id)
+            && self.benchmark.is_none()
+            && self.tabs.active_id() == tab_id
+            && self.has_transient_activation(tab_id, request.document)
+            && unsafe { IsWindowVisible(self.window) } != 0;
+        if !may_prompt {
+            return permission;
+        }
+        let origin = requesting_origin.serialize();
+        let question = wide(&format!(
+            "Allow {origin} to show Windows notifications for this browser session?"
+        ));
+        let title = wide("Breeze notification permission");
+        // Win32 MB_YESNO | MB_ICONQUESTION. No background or headless prompt.
+        let permission =
+            if unsafe { MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24) } == 6 {
+                NotificationPermission::Granted
+            } else {
+                NotificationPermission::Denied
+            };
+        self.app
+            .notifications
+            .borrow_mut()
+            .decide(origin.clone(), permission);
+        self.broadcast_permission_changes(&origin);
+        permission
     }
 
     pub(in crate::windows_app) fn handle_notification_shell_event(&mut self, id: u32, event: u32) {

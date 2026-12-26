@@ -13,29 +13,7 @@ pub(crate) fn parse(value: &str) -> Option<(String, [f32; 7])> {
         return None;
     }
     let length = parse_length(value)?;
-    let mut terms = [0.0; 7];
-    match length {
-        Length::Px(value) => terms[0] = value,
-        Length::Em(value) => terms[1] = value,
-        Length::Rem(value) => terms[2] = value,
-        Length::Vw(value) => terms[3] = value,
-        Length::Vh(value) => terms[4] = value,
-        Length::Vmin(value) => terms[5] = value,
-        Length::Vmax(value) => terms[6] = value,
-        Length::Calc {
-            px,
-            percent: 0.0,
-            em,
-            rem,
-            vw,
-            vh,
-            vmin,
-            vmax,
-        } => {
-            terms = [px, em, rem, vw, vh, vmin, vmax];
-        }
-        _ => return None,
-    }
+    let terms = absolute_terms(&length)?;
     if terms.iter().any(|term| !term.is_finite()) {
         return None;
     }
@@ -43,6 +21,19 @@ pub(crate) fn parse(value: &str) -> Option<(String, [f32; 7])> {
         super::super::cssom::lengths::serialize_length(length),
         terms,
     ))
+}
+
+/// The terms in px, em, rem, vw, vh, vmin and vmax of a length without percentages.
+fn absolute_terms(length: &Length) -> Option<[f32; 7]> {
+    const UNITS: [&str; 7] = ["px", "em", "rem", "vw", "vh", "vmin", "vmax"];
+    if let Some([px, (percent, _), rest @ ..]) = length.calculation_terms() {
+        let [em, rem, vw, vh, vmin, vmax] = rest.map(|(value, _)| value);
+        return (percent == 0.0).then_some([px.0, em, rem, vw, vh, vmin, vmax]);
+    }
+    let (value, unit) = length.single_term()?;
+    let mut terms = [0.0; 7];
+    terms[UNITS.iter().position(|known| *known == unit)?] = value;
+    Some(terms)
 }
 
 fn length_tokens(input: &mut Parser<'_, '_>) -> bool {

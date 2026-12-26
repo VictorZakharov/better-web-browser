@@ -68,59 +68,51 @@ impl StorageProjection {
         Ok(Some(write))
     }
 
-    pub fn apply(&mut self, update: &StorageUpdate) -> Result<(), StorageError> {
-        update.validate()?;
-        if update.acknowledgement != 0
-            && (update.acknowledgement != self.acknowledged + 1
-                || self.pending.front().map(|write| write.sequence) != Some(update.acknowledgement))
-        {
-            return Err(StorageError::Invalid("storage acknowledgement order"));
-        }
-        // Moving the oldest intent into the base is algebraically neutral when
-        // the authority accepted that same operation (or it was already a no-op).
-        // Do not clone/replay the entire remaining journal for each such receipt.
-        let preserves_projection = update.acknowledgement != 0
+    /// Whether the oldest pending write is exactly what the authority accepted. Moving it into the
+    /// base is then algebraically neutral, as it is when the operation was already a no-op.
+    fn receipt_keeps_projection(&self, update: &StorageUpdate) -> bool {
+        update.acknowledgement != 0
             && self.pending.front().is_some_and(|write| {
                 update.change.as_ref().map_or_else(
                     || !self.base.operation_changes(&write.mutation.operation),
                     |change| change.operation() == write.mutation.operation,
                 )
-            });
-        if let Some(change) = &update.change {
-            if change.version
-                != self
-                    .base
-                    .version()
-                    .checked_add(1)
-                    .ok_or(StorageError::Invalid("storage version exhausted"))?
-            {
-                return Err(StorageError::Invalid("storage update order"));
-            }
-            if let Some(key) = &change.key
-                && self.base.get(key) != change.old_value.as_ref()
-            {
-                return Err(StorageError::Invalid("storage change old value"));
-            }
-            let mutation = StorageMutation {
-                area: update.area,
-                expected_version: self.base.version(),
-                operation: change.operation(),
-            };
-            if !self.base.apply(&mutation)? {
-                return Err(StorageError::Invalid("redundant storage change"));
-            }
-        } else if update.version != self.base.version() {
-            return Err(StorageError::Invalid("storage acknowledgement version"));
+            })
+    }
+
+    /// Applies the authority's change to the base after checking that it follows the base.
+    fn accept_change(
+        &mut self,
+        area: StorageAreaKind,
+        change: &StorageChange,
+    ) -> Result<(), StorageError> {
+        if change.version
+            != self
+                .base
+                .version()
+                .checked_add(1)
+                .ok_or(StorageError::Invalid("storage version exhausted"))?
+        {
+            return Err(StorageError::Invalid("storage update order"));
         }
-        if update.acknowledgement != 0 {
-            let write = self.pending.pop_front().expect("validated acknowledgement");
-            self.pending_bytes -= write.mutation.byte_len() + write.source_url.len();
-            self.acknowledged = update.acknowledgement;
+        if let Some(key) = &change.key
+            && self.base.get(key) != change.old_value.as_ref()
+        {
+            return Err(StorageError::Invalid("storage change old value"));
         }
-        if preserves_projection {
-            self.visible.version = self.base.version();
-            return Ok(());
+        let mutation = StorageMutation {
+            area,
+            expected_version: self.base.version(),
+            operation: change.operation(),
+        };
+        if !self.base.apply(&mutation)? {
+            return Err(StorageError::Invalid("redundant storage change"));
         }
+        Ok(())
+    }
+
+    /// Shows the pending writes on top of the base.
+    fn overlay_pending(&mut self) {
         self.visible = self.base.clone();
         // Concurrent accepted operations can temporarily exceed a local quota when
         // overlaid. Retain the intents (bounded above); authority will accept or reject
@@ -136,6 +128,33 @@ impl StorageProjection {
                 StorageOperation::Clear => self.visible.entries.clear(),
             }
         }
+    }
+
+    pub fn apply(&mut self, update: &StorageUpdate) -> Result<(), StorageError> {
+        update.validate()?;
+        if update.acknowledgement != 0
+            && (update.acknowledgement != self.acknowledged + 1
+                || self.pending.front().map(|write| write.sequence) != Some(update.acknowledgement))
+        {
+            return Err(StorageError::Invalid("storage acknowledgement order"));
+        }
+        // Do not clone/replay the entire remaining journal for each neutral receipt.
+        let preserves_projection = self.receipt_keeps_projection(update);
+        if let Some(change) = &update.change {
+            self.accept_change(update.area, change)?;
+        } else if update.version != self.base.version() {
+            return Err(StorageError::Invalid("storage acknowledgement version"));
+        }
+        if update.acknowledgement != 0 {
+            let write = self.pending.pop_front().expect("validated acknowledgement");
+            self.pending_bytes -= write.mutation.byte_len() + write.source_url.len();
+            self.acknowledged = update.acknowledgement;
+        }
+        if preserves_projection {
+            self.visible.version = self.base.version();
+            return Ok(());
+        }
+        self.overlay_pending();
         Ok(())
     }
 }

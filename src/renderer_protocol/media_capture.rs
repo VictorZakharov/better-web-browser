@@ -124,60 +124,63 @@ impl MediaCaptureFrame {
             return Err(ProtocolError::InvalidPayload("capture frame size"));
         }
         let expected = match self.kind {
-            MediaCaptureFrameKind::VideoNv12 => {
-                let (width, height, stride) = (
-                    self.width_or_rate,
-                    self.height_or_frames,
-                    self.stride_or_channels,
-                );
-                if self.track_id != 1
-                    || width == 0
-                    || height == 0
-                    || width > MAX_WIDTH
-                    || height > MAX_HEIGHT
-                    || !width.is_multiple_of(2)
-                    || !height.is_multiple_of(2)
-                    || stride < width
-                    || stride > MAX_WIDTH * 4
-                    || !stride.is_multiple_of(2)
-                {
-                    return Err(ProtocolError::InvalidPayload("capture NV12 shape"));
-                }
-                let numerator = self.bytes.len() as u64 * 2;
-                let denominator = u64::from(stride) * 3;
-                if !numerator.is_multiple_of(denominator) {
-                    return Err(ProtocolError::InvalidPayload("capture NV12 allocation"));
-                }
-                let storage_height = numerator / denominator;
-                if storage_height < u64::from(height)
-                    || storage_height > u64::from(MAX_HEIGHT) + 64
-                    || !storage_height.is_multiple_of(2)
-                {
-                    return Err(ProtocolError::InvalidPayload("capture NV12 storage height"));
-                }
-                self.bytes.len() as u64
-            }
-            MediaCaptureFrameKind::AudioPcm16 => {
-                let (rate, frames, channels) = (
-                    self.width_or_rate,
-                    self.height_or_frames,
-                    self.stride_or_channels,
-                );
-                if self.track_id != 2
-                    || !(8_000..=48_000).contains(&rate)
-                    || frames == 0
-                    || frames > 960
-                    || !(1..=2).contains(&channels)
-                    || u64::from(frames) * 1_000 > u64::from(rate) * 20
-                {
-                    return Err(ProtocolError::InvalidPayload("capture PCM shape"));
-                }
-                u64::from(frames) * u64::from(channels) * 2
-            }
+            MediaCaptureFrameKind::VideoNv12 => self.nv12_length()?,
+            MediaCaptureFrameKind::AudioPcm16 => self.pcm16_length()?,
         };
         if self.bytes.len() as u64 != expected {
             return Err(ProtocolError::InvalidPayload("capture frame byte count"));
         }
         Ok(())
+    }
+
+    fn nv12_length(&self) -> Result<u64, ProtocolError> {
+        if self.track_id != 1 || !self.has_nv12_shape() {
+            return Err(ProtocolError::InvalidPayload("capture NV12 shape"));
+        }
+        let numerator = self.bytes.len() as u64 * 2;
+        let denominator = u64::from(self.stride_or_channels) * 3;
+        if !numerator.is_multiple_of(denominator) {
+            return Err(ProtocolError::InvalidPayload("capture NV12 allocation"));
+        }
+        let storage_height = numerator / denominator;
+        if storage_height < u64::from(self.height_or_frames)
+            || storage_height > u64::from(MAX_HEIGHT) + 64
+            || !storage_height.is_multiple_of(2)
+        {
+            return Err(ProtocolError::InvalidPayload("capture NV12 storage height"));
+        }
+        Ok(self.bytes.len() as u64)
+    }
+
+    fn has_nv12_shape(&self) -> bool {
+        let (width, height, stride) = (
+            self.width_or_rate,
+            self.height_or_frames,
+            self.stride_or_channels,
+        );
+        (1..=MAX_WIDTH).contains(&width)
+            && (1..=MAX_HEIGHT).contains(&height)
+            && (width..=MAX_WIDTH * 4).contains(&stride)
+            && [width, height, stride]
+                .iter()
+                .all(|length| length.is_multiple_of(2))
+    }
+
+    fn pcm16_length(&self) -> Result<u64, ProtocolError> {
+        let (rate, frames, channels) = (
+            self.width_or_rate,
+            self.height_or_frames,
+            self.stride_or_channels,
+        );
+        if self.track_id != 2
+            || !(8_000..=48_000).contains(&rate)
+            || frames == 0
+            || frames > 960
+            || !(1..=2).contains(&channels)
+            || u64::from(frames) * 1_000 > u64::from(rate) * 20
+        {
+            return Err(ProtocolError::InvalidPayload("capture PCM shape"));
+        }
+        Ok(u64::from(frames) * u64::from(channels) * 2)
     }
 }

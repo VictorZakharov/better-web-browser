@@ -25,9 +25,7 @@ pub(in crate::engine::script::engine) fn intersection_geometry(
         return None;
     }
     let children = tree.children.borrow();
-    let owner = children
-        .values()
-        .find(|child| child.active.get() && child.host.borrow().document.id() == target_document)?;
+    let owner = active_child(&children, target_document)?;
     let root_document = root
         .as_ref()
         .and_then(|root| observer.borrow().document_for(root))
@@ -45,43 +43,17 @@ pub(in crate::engine::script::engine) fn intersection_geometry(
         result.root = RectF::default();
         return Some(result.value());
     }
-    let mut document = target_document;
-    let mut outer_frame = None;
-    for _ in 0..8 {
-        if document == observer_document {
-            break;
-        }
-        let child = children
-            .values()
-            .find(|child| child.active.get() && child.host.borrow().document.id() == document)?;
-        let embedding = child.host.borrow().embedding_rect?;
-        let parent = child.parent_host.upgrade()?;
-        let mut parent = parent.borrow_mut();
-        parent.flush_layout_if_needed();
-        let frame = intersection::viewport_rect(&mut parent, &child.element, embedding);
-        translate_geometry(&mut result, frame.x, frame.y);
-        result.clips.push(Clip {
-            rect: frame,
-            x: true,
-            y: true,
-            scroll: true,
-        });
-        document = child.parent_document;
-        outer_frame = Some(child.element.clone());
-    }
-    if document != observer_document {
-        return None;
-    }
-    if let Some(root) = root {
-        if root.element().is_some() {
-            let frame = outer_frame?;
+    let frame = map_to_observer(&children, observer_document, target_document, &mut result)?;
+    match root {
+        Some(root) if root.element().is_some() => {
             let outer =
                 intersection::calculate(&mut observer.borrow_mut(), Some(frame), Some(root));
             result.valid &= outer.valid;
             result.root = outer.root;
             result.root_scroll = outer.root_scroll;
             result.clips.extend(outer.clips);
-        } else {
+        }
+        _ => {
             let state = observer.borrow();
             result.root = RectF {
                 x: 0.0,
@@ -91,17 +63,47 @@ pub(in crate::engine::script::engine) fn intersection_geometry(
             };
             result.root_scroll = true;
         }
-    } else {
-        let state = observer.borrow();
-        result.root = RectF {
-            x: 0.0,
-            y: 0.0,
-            width: state.media_environment.viewport_width,
-            height: state.media_environment.viewport_height,
-        };
-        result.root_scroll = true;
     }
     Some(result.value())
+}
+
+fn active_child(children: &HashMap<NodeId, ChildRealm>, document: NodeId) -> Option<&ChildRealm> {
+    children
+        .values()
+        .find(|child| child.active.get() && child.host.borrow().document.id() == document)
+}
+
+/// Moves the geometry through the embedding frames into the observer's viewport, adding their
+/// clips. Returns the outermost of those frames.
+fn map_to_observer(
+    children: &HashMap<NodeId, ChildRealm>,
+    observer_document: NodeId,
+    target_document: NodeId,
+    result: &mut Geometry,
+) -> Option<NodeRef> {
+    let mut document = target_document;
+    let mut outer_frame = None;
+    for _ in 0..8 {
+        if document == observer_document {
+            break;
+        }
+        let child = active_child(children, document)?;
+        let embedding = child.host.borrow().embedding_rect?;
+        let parent = child.parent_host.upgrade()?;
+        let mut parent = parent.borrow_mut();
+        parent.flush_layout_if_needed();
+        let frame = intersection::viewport_rect(&mut parent, &child.element, embedding);
+        translate_geometry(result, frame.x, frame.y);
+        result.clips.push(Clip {
+            rect: frame,
+            x: true,
+            y: true,
+            scroll: true,
+        });
+        document = child.parent_document;
+        outer_frame = Some(child.element.clone());
+    }
+    outer_frame.filter(|_| document == observer_document)
 }
 
 fn translate_geometry(geometry: &mut Geometry, x: f32, y: f32) {

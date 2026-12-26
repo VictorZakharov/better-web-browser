@@ -67,7 +67,8 @@ fn is_app_container(token: &OwnedHandle) -> Result<bool, String> {
     Ok(value != 0)
 }
 
-fn token_capabilities(token: &OwnedHandle) -> Result<(bool, bool), String> {
+/// The token's capability list in aligned storage, and the length that Windows wrote.
+fn capability_groups(token: &OwnedHandle) -> Result<(Vec<usize>, usize), String> {
     let mut bytes = 0_u32;
     unsafe {
         GetTokenInformation(
@@ -100,28 +101,16 @@ fn token_capabilities(token: &OwnedHandle) -> Result<(bool, bool), String> {
             std::io::Error::last_os_error()
         ));
     }
-    let groups = unsafe { &*(storage.as_ptr().cast::<TOKEN_GROUPS>()) };
-    let count = groups.GroupCount as usize;
-    let extent = minimum
-        .checked_add(
-            count
-                .checked_mul(size_of::<SID_AND_ATTRIBUTES>())
-                .ok_or("capture capability count overflow")?,
-        )
-        .ok_or("capture capability extent overflow")?;
-    if count > 2 || extent > returned as usize {
-        return Err("capture token has unexpected capability SIDs".into());
-    }
-    let webcam = CapabilitySid::derive("webcam")?;
-    let microphone = CapabilitySid::derive("microphone")?;
-    let entries = unsafe {
-        std::slice::from_raw_parts(
-            (storage.as_ptr() as *const u8)
-                .add(minimum)
-                .cast::<SID_AND_ATTRIBUTES>(),
-            count,
-        )
-    };
+    Ok((storage, returned as usize))
+}
+
+/// Whether the camera and the microphone capability are present. Any other or repeated entry is
+/// an error.
+fn match_capabilities(
+    entries: &[SID_AND_ATTRIBUTES],
+    webcam: &CapabilitySid,
+    microphone: &CapabilitySid,
+) -> Result<(bool, bool), String> {
     let mut camera_present = false;
     let mut microphone_present = false;
     for entry in entries {
@@ -140,6 +129,34 @@ fn token_capabilities(token: &OwnedHandle) -> Result<(bool, bool), String> {
         }
     }
     Ok((camera_present, microphone_present))
+}
+
+fn token_capabilities(token: &OwnedHandle) -> Result<(bool, bool), String> {
+    let (storage, returned) = capability_groups(token)?;
+    let minimum = offset_of!(TOKEN_GROUPS, Groups);
+    let groups = unsafe { &*(storage.as_ptr().cast::<TOKEN_GROUPS>()) };
+    let count = groups.GroupCount as usize;
+    let extent = minimum
+        .checked_add(
+            count
+                .checked_mul(size_of::<SID_AND_ATTRIBUTES>())
+                .ok_or("capture capability count overflow")?,
+        )
+        .ok_or("capture capability extent overflow")?;
+    if count > 2 || extent > returned {
+        return Err("capture token has unexpected capability SIDs".into());
+    }
+    let webcam = CapabilitySid::derive("webcam")?;
+    let microphone = CapabilitySid::derive("microphone")?;
+    let entries = unsafe {
+        std::slice::from_raw_parts(
+            (storage.as_ptr() as *const u8)
+                .add(minimum)
+                .cast::<SID_AND_ATTRIBUTES>(),
+            count,
+        )
+    };
+    match_capabilities(entries, &webcam, &microphone)
 }
 
 fn has_minimal_environment() -> bool {

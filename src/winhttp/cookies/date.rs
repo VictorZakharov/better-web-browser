@@ -4,58 +4,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use time::{Date, Month};
 
 pub(super) fn parse_cookie_date(input: &str) -> Option<SystemTime> {
-    let mut hour = None;
-    let mut minute = None;
-    let mut second = None;
-    let mut day = None;
-    let mut month = None;
-    let mut year = None;
-
+    let mut fields = Fields::default();
     for token in input
         .split(is_date_delimiter)
         .filter(|token| !token.is_empty())
     {
-        if hour.is_none()
-            && let Some((parsed_hour, parsed_minute, parsed_second)) = parse_time(token)
-        {
-            hour = Some(parsed_hour);
-            minute = Some(parsed_minute);
-            second = Some(parsed_second);
-            continue;
-        }
-        if day.is_none()
-            && token.len() <= 2
-            && let Ok(value) = token.parse::<u8>()
-        {
-            day = Some(value);
-            continue;
-        }
-        if month.is_none()
-            && let Some(value) = parse_month(token)
-        {
-            month = Some(value);
-            continue;
-        }
-        if year.is_none()
-            && (2..=4).contains(&token.len())
-            && token.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            year = token.parse::<i32>().ok();
-        }
+        fields.accept(token);
     }
 
-    let mut year = year?;
-    if (70..=99).contains(&year) {
-        year += 1900;
-    } else if (0..=69).contains(&year) {
-        year += 2000;
-    }
-    if year < 1601 || hour? > 23 || minute? > 59 || second? > 59 {
+    let year = full_year(fields.year?);
+    let (hour, minute, second) = fields.time?;
+    if year < 1601 || !is_clock_time(hour, minute, second) {
         return None;
     }
-    let timestamp = Date::from_calendar_date(year, month?, day?)
+    let timestamp = Date::from_calendar_date(year, fields.month?, fields.day?)
         .ok()?
-        .with_hms(hour?, minute?, second?)
+        .with_hms(hour, minute, second)
         .ok()?
         .assume_utc()
         .unix_timestamp();
@@ -64,6 +28,58 @@ pub(super) fn parse_cookie_date(input: &str) -> Option<SystemTime> {
     } else {
         UNIX_EPOCH.checked_sub(Duration::from_secs(timestamp.unsigned_abs()))
     }
+}
+
+/// The first token of each kind, as RFC 6265 section 5.1.1 collects them.
+#[derive(Default)]
+struct Fields {
+    time: Option<(u8, u8, u8)>,
+    day: Option<u8>,
+    month: Option<Month>,
+    year: Option<i32>,
+}
+
+impl Fields {
+    fn accept(&mut self, token: &str) {
+        if self.time.is_none()
+            && let Some(time) = parse_time(token)
+        {
+            self.time = Some(time);
+            return;
+        }
+        if self.day.is_none()
+            && token.len() <= 2
+            && let Ok(value) = token.parse::<u8>()
+        {
+            self.day = Some(value);
+            return;
+        }
+        if self.month.is_none()
+            && let Some(value) = parse_month(token)
+        {
+            self.month = Some(value);
+            return;
+        }
+        if self.year.is_none() && is_year(token) {
+            self.year = token.parse::<i32>().ok();
+        }
+    }
+}
+
+fn is_year(token: &str) -> bool {
+    (2..=4).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn full_year(year: i32) -> i32 {
+    match year {
+        70..=99 => year + 1900,
+        0..=69 => year + 2000,
+        _ => year,
+    }
+}
+
+fn is_clock_time(hour: u8, minute: u8, second: u8) -> bool {
+    hour <= 23 && minute <= 59 && second <= 59
 }
 
 fn parse_time(token: &str) -> Option<(u8, u8, u8)> {

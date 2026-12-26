@@ -37,9 +37,6 @@ enum Kind {
 }
 
 impl Value {
-    fn is_number(&self) -> bool {
-        matches!(self, Self::Number(_))
-    }
     fn kind(&self) -> Kind {
         match self {
             Self::Number(_) => Kind::Number,
@@ -122,24 +119,7 @@ impl Budget {
 
     fn sum<'i>(&mut self, input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, Value> {
         let mut value = self.product(input, depth)?;
-        loop {
-            let checkpoint = input.state();
-            if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
-                input.reset(&checkpoint);
-                break;
-            }
-            let sign = match input.next() {
-                Ok(Token::Delim('+')) => 1.0,
-                Ok(Token::Delim('-')) => -1.0,
-                _ => {
-                    input.reset(&checkpoint);
-                    break;
-                }
-            };
-            // Comments do not substitute for required CSS + / - whitespace.
-            if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
-                return Err(input.new_custom_error(()));
-            }
+        while let Some(sign) = sum_operator(input)? {
             let right = self.product(input, depth)?;
             let kind = value.kind();
             if kind != right.kind() {
@@ -161,30 +141,10 @@ impl Budget {
 
     fn product<'i>(&mut self, input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, Value> {
         let mut value = self.value(input, depth)?;
-        loop {
-            let multiply = if input.try_parse(|p| p.expect_delim('*')).is_ok() {
-                true
-            } else if input.try_parse(|p| p.expect_delim('/')).is_ok() {
-                false
-            } else {
-                break;
-            };
+        while let Some(multiply) = product_operator(input) {
             let right = self.value(input, depth)?;
-            let kind = if multiply {
-                if value.is_number() {
-                    right.kind()
-                } else if right.is_number() {
-                    value.kind()
-                } else {
-                    return Err(input.new_custom_error(()));
-                }
-            } else if right.is_number() {
-                value.kind()
-            } else if value.kind() == right.kind() {
-                Kind::Number
-            } else {
-                return Err(input.new_custom_error(()));
-            };
+            let kind = product_kind(multiply, value.kind(), right.kind())
+                .ok_or_else(|| input.new_custom_error(()))?;
             let right = right.expression();
             let expression = if multiply {
                 Expression::Product(value.expression(), right)
@@ -205,85 +165,23 @@ impl Budget {
         let start = input.position();
         let token = input.next()?.clone();
         let raw = input.slice_from(start);
-        let length = match token {
-            Token::Number { .. } => {
-                let value = numeric_source::value(raw).ok_or_else(|| input.new_custom_error(()))?;
-                return Ok(Value::Number(self.node(input, Expression::Number(value))?));
+        match token {
+            Token::ParenthesisBlock => input.parse_nested_block(|p| {
+                let value = self.sum(p, depth + 1)?;
+                p.expect_exhausted()?;
+                Ok(value)
+            }),
+            Token::Function(name) => input.parse_nested_block(|p| {
+                let value = self.function(p, &name.to_ascii_lowercase(), depth + 1)?;
+                p.expect_exhausted()?;
+                Ok(value)
+            }),
+            token => {
+                let (kind, expression) =
+                    leaf(&token, raw).ok_or_else(|| input.new_custom_error(()))?;
+                Ok(Value::typed(kind, self.node(input, expression)?))
             }
-            Token::Ident(name)
-                if ["pi", "e", "infinity", "-infinity", "nan"]
-                    .iter()
-                    .any(|keyword| name.eq_ignore_ascii_case(keyword)) =>
-            {
-                let value = match name.to_ascii_lowercase().as_str() {
-                    "pi" => std::f64::consts::PI,
-                    "e" => std::f64::consts::E,
-                    "infinity" => f64::INFINITY,
-                    "-infinity" => f64::NEG_INFINITY,
-                    _ => f64::NAN,
-                };
-                return Ok(Value::Number(self.node(input, Expression::Number(value))?));
-            }
-            Token::Percentage { unit_value, .. } if unit_value.is_finite() => {
-                Length::Percent(unit_value * 100.0)
-            }
-            Token::Dimension { unit, .. } => {
-                let value = numeric_source::value(raw).ok_or_else(|| input.new_custom_error(()))?;
-                let seconds = match unit.to_ascii_lowercase().as_str() {
-                    "s" => Some(value),
-                    "ms" => Some(value / 1000.0),
-                    _ => None,
-                };
-                if let Some(value) = seconds {
-                    return Ok(Value::Time(self.node(input, Expression::Time(value))?));
-                }
-                let radians = match unit.to_ascii_lowercase().as_str() {
-                    "rad" => Some(value),
-                    "deg" => Some(value.to_radians()),
-                    "grad" => Some(value * std::f64::consts::PI / 200.0),
-                    "turn" => Some(value * std::f64::consts::TAU),
-                    _ => None,
-                };
-                if let Some(value) = radians {
-                    return Ok(Value::Angle(self.node(input, Expression::Angle(value))?));
-                }
-                // Length storage is the existing f32 layout representation.
-                // Scalars, angles and times retain f64 throughout evaluation.
-                let value = value as f32;
-                if !value.is_finite() {
-                    return Err(input.new_custom_error(()));
-                }
-                match unit.to_ascii_lowercase().as_str() {
-                    "px" => Length::Px(value),
-                    unit if absolute_length_scale(unit).is_some() => {
-                        Length::Px(value * absolute_length_scale(unit).unwrap())
-                    }
-                    "em" => Length::Em(value),
-                    "rem" => Length::Rem(value),
-                    "vw" | "svw" | "lvw" | "dvw" => Length::Vw(value),
-                    "vh" | "svh" | "lvh" | "dvh" => Length::Vh(value),
-                    "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(value),
-                    "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(value),
-                    _ => return Err(input.new_custom_error(())),
-                }
-            }
-            Token::ParenthesisBlock => {
-                return input.parse_nested_block(|p| {
-                    let value = self.sum(p, depth + 1)?;
-                    p.expect_exhausted()?;
-                    Ok(value)
-                });
-            }
-            Token::Function(name) => {
-                return input.parse_nested_block(|p| {
-                    let value = self.function(p, &name.to_ascii_lowercase(), depth + 1)?;
-                    p.expect_exhausted()?;
-                    Ok(value)
-                });
-            }
-            _ => return Err(input.new_custom_error(())),
-        };
-        Ok(Value::Length(self.node(input, Expression::Value(length))?))
+        }
     }
 
     fn function<'i>(
@@ -297,44 +195,42 @@ impl Budget {
         }
         match name {
             "calc" => self.sum(input, depth),
-            "min" | "max" => {
-                let values = input.parse_comma_separated(|p| self.sum(p, depth))?;
-                let kind = values
-                    .first()
-                    .ok_or_else(|| input.new_custom_error(()))?
-                    .kind();
-                if values.iter().any(|v| v.kind() != kind) {
-                    return Err(input.new_custom_error(()));
-                }
-                let values = values.into_iter().map(Value::expression).collect();
-                let expression = if name == "min" {
-                    Expression::Min(values)
-                } else {
-                    Expression::Max(values)
-                };
-                Ok(Value::typed(kind, self.node(input, expression)?))
-            }
-            "clamp" => {
-                let min = self.bound(input, depth)?;
-                input.expect_comma()?;
-                let value = self.sum(input, depth)?;
-                input.expect_comma()?;
-                let max = self.bound(input, depth)?;
-                let kind = value.kind();
-                if min.as_ref().is_some_and(|v| v.kind() != kind)
-                    || max.as_ref().is_some_and(|v| v.kind() != kind)
-                {
-                    return Err(input.new_custom_error(()));
-                }
-                let expression = Expression::Clamp(
-                    min.map(Value::expression),
-                    value.expression(),
-                    max.map(Value::expression),
-                );
-                Ok(Value::typed(kind, self.node(input, expression)?))
-            }
+            "min" => self.comparison(input, Expression::Min, depth),
+            "max" => self.comparison(input, Expression::Max, depth),
+            "clamp" => self.clamp(input, depth),
             _ => self.extended_function(input, name, depth),
         }
+    }
+
+    fn comparison<'i>(
+        &mut self,
+        input: &mut Parser<'i, '_>,
+        expression: fn(Vec<Arc<Expression>>) -> Expression,
+        depth: usize,
+    ) -> Result<'i, Value> {
+        let values = input.parse_comma_separated(|p| self.sum(p, depth))?;
+        let kind = common_kind(&values).ok_or_else(|| input.new_custom_error(()))?;
+        let values = values.into_iter().map(Value::expression).collect();
+        Ok(Value::typed(kind, self.node(input, expression(values))?))
+    }
+
+    fn clamp<'i>(&mut self, input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, Value> {
+        let min = self.bound(input, depth)?;
+        input.expect_comma()?;
+        let value = self.sum(input, depth)?;
+        input.expect_comma()?;
+        let max = self.bound(input, depth)?;
+        let kind = value.kind();
+        let mut bounds = min.iter().chain(&max);
+        if bounds.any(|bound| bound.kind() != kind) {
+            return Err(input.new_custom_error(()));
+        }
+        let expression = Expression::Clamp(
+            min.map(Value::expression),
+            value.expression(),
+            max.map(Value::expression),
+        );
+        Ok(Value::typed(kind, self.node(input, expression)?))
     }
 
     fn bound<'i>(&mut self, input: &mut Parser<'i, '_>, depth: usize) -> Result<'i, Option<Value>> {
@@ -342,6 +238,99 @@ impl Budget {
             Ok(None)
         } else {
             self.sum(input, depth).map(Some)
+        }
+    }
+}
+
+/// The sign of the next term, or `None` when the sum ends before it.
+fn sum_operator<'i>(input: &mut Parser<'i, '_>) -> Result<'i, Option<f32>> {
+    let checkpoint = input.state();
+    if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
+        input.reset(&checkpoint);
+        return Ok(None);
+    }
+    let sign = match input.next() {
+        Ok(Token::Delim('+')) => 1.0,
+        Ok(Token::Delim('-')) => -1.0,
+        _ => {
+            input.reset(&checkpoint);
+            return Ok(None);
+        }
+    };
+    // Comments do not substitute for required CSS + / - whitespace.
+    if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
+        return Err(input.new_custom_error(()));
+    }
+    Ok(Some(sign))
+}
+
+fn product_kind(multiply: bool, left: Kind, right: Kind) -> Option<Kind> {
+    if right == Kind::Number {
+        Some(left)
+    } else if multiply {
+        (left == Kind::Number).then_some(right)
+    } else {
+        (left == right).then_some(Kind::Number)
+    }
+}
+
+/// The type shared by all arguments of a function that has some.
+fn common_kind(values: &[Value]) -> Option<Kind> {
+    let kind = values.first()?.kind();
+    values
+        .iter()
+        .all(|value| value.kind() == kind)
+        .then_some(kind)
+}
+
+/// The type and expression of a token that holds a whole value; `raw` is its source.
+fn leaf(token: &Token<'_>, raw: &str) -> Option<(Kind, Expression)> {
+    match token {
+        Token::Number { .. } => {
+            numeric_source::value(raw).map(|value| (Kind::Number, Expression::Number(value)))
+        }
+        Token::Ident(name) => constant(name).map(|value| (Kind::Number, Expression::Number(value))),
+        Token::Percentage { unit_value, .. } if unit_value.is_finite() => {
+            let length = Length::Percent(unit_value * 100.0);
+            Some((Kind::Length, Expression::Value(length)))
+        }
+        Token::Dimension { unit, .. } => {
+            dimension(&unit.to_ascii_lowercase(), numeric_source::value(raw)?)
+        }
+        _ => None,
+    }
+}
+
+fn constant(name: &str) -> Option<f64> {
+    const CONSTANTS: [(&str, f64); 5] = [
+        ("pi", std::f64::consts::PI),
+        ("e", std::f64::consts::E),
+        ("infinity", f64::INFINITY),
+        ("-infinity", f64::NEG_INFINITY),
+        ("nan", f64::NAN),
+    ];
+    let mut constants = CONSTANTS.iter();
+    constants
+        .find(|(keyword, _)| name.eq_ignore_ascii_case(keyword))
+        .map(|(_, value)| *value)
+}
+
+/// `unit` is in lower case.
+fn dimension(unit: &str, value: f64) -> Option<(Kind, Expression)> {
+    let angle = |radians| Some((Kind::Angle, Expression::Angle(radians)));
+    match unit {
+        "s" => Some((Kind::Time, Expression::Time(value))),
+        "ms" => Some((Kind::Time, Expression::Time(value / 1000.0))),
+        "rad" => angle(value),
+        "deg" => angle(value.to_radians()),
+        "grad" => angle(value * std::f64::consts::PI / 200.0),
+        "turn" => angle(value * std::f64::consts::TAU),
+        _ => {
+            // Length storage is the existing f32 layout representation.
+            // Scalars, angles and times retain f64 throughout evaluation.
+            let value = value as f32;
+            let length = value.is_finite().then(|| dimension_length(unit, value))??;
+            Some((Kind::Length, Expression::Value(length)))
         }
     }
 }

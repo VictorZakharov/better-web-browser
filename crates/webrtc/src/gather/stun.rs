@@ -160,25 +160,10 @@ pub(super) struct Message<'a> {
 
 impl<'a> Message<'a> {
     pub(super) fn parse(bytes: &'a [u8]) -> Option<Self> {
-        let header = bytes.first_chunk::<20>()?;
-        let kind = u16::from_be_bytes([header[0], header[1]]);
-        let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
-        if kind & 0xc000 != 0
-            || header[4..8] != COOKIE.to_be_bytes()
-            || length != bytes.len() - 20
-            || !length.is_multiple_of(4)
-        {
-            return None;
-        }
-        let transaction: Transaction = header[8..].try_into().ok()?;
+        let (kind, transaction) = header(bytes)?;
         let mut message = Self {
             method: (kind & 0xf) | (kind >> 1) & 0x70 | (kind >> 2) & 0xf80,
-            class: match (kind >> 4) & 1 | (kind >> 7) & 2 {
-                0 => Class::Request,
-                1 => Class::Indication,
-                2 => Class::Success,
-                _ => Class::Failure,
-            },
+            class: class(kind),
             transaction,
             error: None,
             realm: None,
@@ -195,23 +180,52 @@ impl<'a> Message<'a> {
             let length = usize::from(u16::from_be_bytes([head[2], head[3]]));
             let value = tail.get(..length)?;
             rest = tail.get(length.next_multiple_of(4)..)?;
-            let address = || read_address(value, &transaction);
-            match kind {
-                ERROR_CODE => {
-                    let code = value.get(2..4)?;
-                    message.error = Some(u16::from(code[0] & 7) * 100 + u16::from(code[1]));
-                }
-                REALM => message.realm = std::str::from_utf8(value).ok(),
-                NONCE => message.nonce = std::str::from_utf8(value).ok(),
-                LIFETIME => message.lifetime = Some(u32::from_be_bytes(value.try_into().ok()?)),
-                XOR_MAPPED_ADDRESS => message.mapped = address(),
-                XOR_RELAYED_ADDRESS => message.relayed = address(),
-                XOR_PEER_ADDRESS => message.peer = address(),
-                DATA => message.data = Some(value),
-                _ => {}
-            }
+            message.attribute(kind, value)?;
         }
         Some(message)
+    }
+
+    fn attribute(&mut self, kind: u16, value: &'a [u8]) -> Option<()> {
+        let address = || read_address(value, &self.transaction);
+        match kind {
+            ERROR_CODE => {
+                let code = value.get(2..4)?;
+                self.error = Some(u16::from(code[0] & 7) * 100 + u16::from(code[1]));
+            }
+            REALM => self.realm = std::str::from_utf8(value).ok(),
+            NONCE => self.nonce = std::str::from_utf8(value).ok(),
+            LIFETIME => self.lifetime = Some(u32::from_be_bytes(value.try_into().ok()?)),
+            XOR_MAPPED_ADDRESS => self.mapped = address(),
+            XOR_RELAYED_ADDRESS => self.relayed = address(),
+            XOR_PEER_ADDRESS => self.peer = address(),
+            DATA => self.data = Some(value),
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+/// The message type and transaction, when the header is that of STUN and fits the length.
+fn header(bytes: &[u8]) -> Option<(u16, Transaction)> {
+    let header = bytes.first_chunk::<20>()?;
+    let kind = u16::from_be_bytes([header[0], header[1]]);
+    let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    if kind & 0xc000 != 0
+        || header[4..8] != COOKIE.to_be_bytes()
+        || length != bytes.len() - 20
+        || !length.is_multiple_of(4)
+    {
+        return None;
+    }
+    Some((kind, header[8..].try_into().ok()?))
+}
+
+fn class(kind: u16) -> Class {
+    match (kind >> 4) & 1 | (kind >> 7) & 2 {
+        0 => Class::Request,
+        1 => Class::Indication,
+        2 => Class::Success,
+        _ => Class::Failure,
     }
 }
 

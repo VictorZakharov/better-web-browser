@@ -24,27 +24,41 @@ fn media_length(value: &str, environment: MediaEnvironment) -> Option<f32> {
     if value.contains("!important") {
         return None;
     }
-    for (suffix, factor) in [
+    if let Some(length) = absolute_length(value) {
+        return Some(length);
+    }
+    let result = match parse_length(value)? {
+        Length::Math(value) => value
+            .map_lengths(&|length| {
+                length
+                    .clone()
+                    .resolve_viewport_units(environment.viewport_width, environment.viewport_height)
+            })
+            .resolve(None, 16.0),
+        length => resolve(length, environment),
+    }?;
+    result.is_finite().then_some(result)
+}
+
+fn absolute_length(value: &str) -> Option<f32> {
+    [
         ("in", 96.0),
         ("cm", 96.0 / 2.54),
         ("mm", 96.0 / 25.4),
         ("q", 96.0 / 101.6),
         ("pc", 16.0),
-    ] {
-        if let Some(number) = value.strip_suffix(suffix)
-            && let Some(number) = number.parse::<f32>().ok().filter(|n| n.is_finite())
-        {
-            return Some(number * factor);
-        }
-    }
-    let length = parse_length(value)?;
+    ]
+    .into_iter()
+    .find_map(|(suffix, factor)| {
+        let number = value.strip_suffix(suffix)?.parse::<f32>().ok()?;
+        number.is_finite().then_some(number * factor)
+    })
+}
+
+fn resolve(length: Length, environment: MediaEnvironment) -> Option<f32> {
     let width = environment.viewport_width;
     let height = environment.viewport_height;
-    let result = match length {
-        Length::Math(value) => value
-            .map_lengths(&|length| length.clone().resolve_viewport_units(width, height))
-            .resolve(None, 16.0)?,
-        Length::Auto | Length::Percent(_) => return None,
+    Some(match length {
         Length::Px(n) => n,
         Length::Em(n) | Length::Rem(n) => 16.0 * n,
         Length::Vw(n) => width * n / 100.0,
@@ -53,7 +67,7 @@ fn media_length(value: &str, environment: MediaEnvironment) -> Option<f32> {
         Length::Vmax(n) => width.max(height) * n / 100.0,
         Length::Calc {
             px,
-            percent,
+            percent: 0.0,
             em,
             rem,
             vw,
@@ -61,17 +75,14 @@ fn media_length(value: &str, environment: MediaEnvironment) -> Option<f32> {
             vmin,
             vmax,
         } => {
-            if percent != 0.0 {
-                return None;
-            }
             px + 16.0 * (em + rem)
                 + width * vw / 100.0
                 + height * vh / 100.0
                 + width.min(height) * vmin / 100.0
                 + width.max(height) * vmax / 100.0
         }
-    };
-    result.is_finite().then_some(result)
+        _ => return None,
+    })
 }
 
 fn resolution(value: &str) -> Option<f32> {

@@ -34,22 +34,11 @@ pub(super) fn parse_functional_pseudo(
             specificity,
         )?,
         "lang" => {
-            let ranges = split_css_top_level(argument, ',')
-                .map(parse_language_range)
-                .collect::<Option<Vec<_>>>()?;
-            if ranges.is_empty() {
-                return None;
-            }
-            compound.languages.push(ranges);
+            compound.languages.push(parse_language_ranges(argument)?);
             specificity.classes = specificity.classes.saturating_add(1);
         }
         "dir" => {
-            let direction = match argument.to_ascii_lowercase().as_str() {
-                "ltr" => TextDirection::Ltr,
-                "rtl" => TextDirection::Rtl,
-                _ => return None,
-            };
-            compound.directions.push(direction);
+            compound.directions.push(parse_text_direction(argument)?);
             specificity.classes = specificity.classes.saturating_add(1);
         }
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
@@ -61,12 +50,8 @@ pub(super) fn parse_functional_pseudo(
                 parent_specificity,
                 inside_has,
             )?;
-            specificity.classes = specificity
-                .classes
-                .saturating_add(1)
-                .saturating_add(filter_specificity.classes);
-            specificity.ids = specificity.ids.saturating_add(filter_specificity.ids);
-            specificity.tags = specificity.tags.saturating_add(filter_specificity.tags);
+            specificity.classes = specificity.classes.saturating_add(1);
+            add_specificity(specificity, filter_specificity);
             compound.nth.push(nth);
         }
         // Unknown functions are invalid selectors, not merely nonmatching ones.
@@ -146,57 +131,13 @@ fn parse_has(
     compound: &mut CompoundSelector,
     specificity: &mut Specificity,
 ) -> Option<()> {
-    let parts = split_css_top_level(argument, ',')
-        .map(str::trim)
-        .collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
     let mut relatives = Vec::new();
     let mut argument_specificity = Specificity::default();
-    for part in parts {
-        let explicit_scope = part.strip_prefix(":scope").filter(|tail| {
-            tail.is_empty()
-                || tail.starts_with(char::is_whitespace)
-                || tail.starts_with(['>', '+', '~', ':', '.', '#', '['])
-        });
-        let relative = explicit_scope.unwrap_or(part).trim_start();
-        let source = if explicit_scope.is_some() {
-            part.to_string()
-        } else {
-            format!(":scope {part}")
-        };
-        let selector =
-            parse_selector_with_depth(&source, depth + 1, parent, parent_specificity, true)?;
-        if !selector_is_supported(&selector) {
-            return None;
-        }
-        let mut member_specificity = selector.specificity;
-        if explicit_scope.is_none() {
-            member_specificity.classes = member_specificity.classes.saturating_sub(1);
-        }
+    for part in split_css_top_level(argument, ',') {
+        let (relative, member_specificity) =
+            parse_relative_selector(part.trim(), depth, parent, parent_specificity)?;
         argument_specificity = argument_specificity.max(member_specificity);
-        let simple = selector.compounds.len() == 2;
-        // A chain of sibling combinators only reaches siblings, and a chain of `+` only the
-        // sibling at its length, so neither search needs to visit descendants.
-        let combinators = selector.combinators.iter();
-        let adjacent_only = combinators
-            .clone()
-            .all(|combinator| matches!(combinator, Combinator::AdjacentSibling));
-        let siblings_only = combinators.clone().all(|combinator| {
-            matches!(
-                combinator,
-                Combinator::AdjacentSibling | Combinator::GeneralSibling
-            )
-        });
-        let search = match relative.as_bytes().first() {
-            Some(b'>') if simple => RelativeSearch::Children,
-            Some(b'+') if adjacent_only => RelativeSearch::SiblingAt(selector.combinators.len()),
-            Some(b'+' | b'~') if siblings_only => RelativeSearch::LaterSiblings,
-            Some(b'+' | b'~') => RelativeSearch::FollowingSiblings,
-            _ => RelativeSearch::Descendants,
-        };
-        relatives.push(RelativeSelector { selector, search });
+        relatives.push(relative);
     }
     if relatives.is_empty() {
         return None;
@@ -207,8 +148,71 @@ fn parse_has(
     Some(())
 }
 
+fn parse_relative_selector(
+    part: &str,
+    depth: usize,
+    parent: Option<&[Selector]>,
+    parent_specificity: Option<Specificity>,
+) -> Option<(RelativeSelector, Specificity)> {
+    if part.is_empty() {
+        return None;
+    }
+    let explicit_scope = part.strip_prefix(":scope").filter(|tail| {
+        tail.is_empty()
+            || tail.starts_with(char::is_whitespace)
+            || tail.starts_with(['>', '+', '~', ':', '.', '#', '['])
+    });
+    let source = if explicit_scope.is_some() {
+        part.to_string()
+    } else {
+        format!(":scope {part}")
+    };
+    let selector = parse_selector_with_depth(&source, depth + 1, parent, parent_specificity, true)
+        .filter(selector_is_supported)?;
+    let mut specificity = selector.specificity;
+    if explicit_scope.is_none() {
+        specificity.classes = specificity.classes.saturating_sub(1);
+    }
+    let search = relative_search(explicit_scope.unwrap_or(part).trim_start(), &selector);
+    Some((RelativeSelector { selector, search }, specificity))
+}
+
+/// Where the subject of a relative selector can be. A chain of sibling combinators only reaches
+/// siblings, and a chain of `+` only the sibling at its length, so neither search needs to visit
+/// descendants.
+fn relative_search(relative: &str, selector: &Selector) -> RelativeSearch {
+    let combinators = &*selector.combinators;
+    let is_adjacent = |combinator: &Combinator| matches!(combinator, Combinator::AdjacentSibling);
+    let is_sibling = |combinator: &Combinator| {
+        is_adjacent(combinator) || matches!(combinator, Combinator::GeneralSibling)
+    };
+    match relative.as_bytes().first() {
+        Some(b'>') if selector.compounds.len() == 2 => RelativeSearch::Children,
+        Some(b'+') if combinators.iter().all(is_adjacent) => {
+            RelativeSearch::SiblingAt(combinators.len())
+        }
+        Some(b'+' | b'~') if combinators.iter().all(is_sibling) => RelativeSearch::LaterSiblings,
+        Some(b'+' | b'~') => RelativeSearch::FollowingSiblings,
+        _ => RelativeSearch::Descendants,
+    }
+}
+
 fn add_specificity(into: &mut Specificity, argument: Specificity) {
     into.ids = into.ids.saturating_add(argument.ids);
     into.classes = into.classes.saturating_add(argument.classes);
     into.tags = into.tags.saturating_add(argument.tags);
+}
+
+fn parse_language_ranges(argument: &str) -> Option<Vec<String>> {
+    let ranges = split_css_top_level(argument, ',').map(parse_language_range);
+    let ranges = ranges.collect::<Option<Vec<_>>>()?;
+    (!ranges.is_empty()).then_some(ranges)
+}
+
+fn parse_text_direction(argument: &str) -> Option<TextDirection> {
+    match argument.to_ascii_lowercase().as_str() {
+        "ltr" => Some(TextDirection::Ltr),
+        "rtl" => Some(TextDirection::Rtl),
+        _ => None,
+    }
 }

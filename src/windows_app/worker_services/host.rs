@@ -4,6 +4,7 @@
 //! tab plays for a page: it serves the process's requests and advances its clock.
 
 use super::super::renderer_fetch::{self, RendererFetchRegistry, RendererWebSocketRegistry};
+
 use super::super::tabs::TabId;
 use super::WorkerServices;
 use super::messages::FromWorker;
@@ -13,7 +14,7 @@ use better_web_browser::renderer_process::{
 };
 use better_web_browser::renderer_protocol::{
     BrowsingContextId, DocumentId, DocumentStart, DocumentState, PresentedViewport,
-    WORKER_THREAD_TARGET,
+    WORKER_THREAD_TARGET, WorkerServiceRequest,
 };
 use better_web_browser::storage::StorageAreaSnapshot;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,13 +160,18 @@ impl Turn<'_> {
                 advance |= self.handle(event)?;
             }
             self.session.finish_event_drain();
-            if self.ready && !self.advancing && (advance || self.advanced.elapsed() >= wait) {
-                let elapsed = self.advanced.elapsed();
-                self.advanced = Instant::now();
-                self.advancing = true;
-                self.session.advance_time(self.document, elapsed, 1)?;
-            }
+            self.advance_clock(advance, wait)?;
         }
+    }
+
+    fn advance_clock(&mut self, advance: bool, wait: Duration) -> Result<(), String> {
+        if self.ready && !self.advancing && (advance || self.advanced.elapsed() >= wait) {
+            let elapsed = self.advanced.elapsed();
+            self.advanced = Instant::now();
+            self.advancing = true;
+            self.session.advance_time(self.document, elapsed, 1)?;
+        }
+        Ok(())
     }
 
     /// Returns whether the process should take another turn at once.
@@ -179,21 +185,7 @@ impl Turn<'_> {
                 self.advancing &= !presentation.clock_advanced;
                 self.open();
             }
-            RendererEvent::FetchBatch { requests, .. } => {
-                self.active = Instant::now();
-                renderer_fetch::spawn_fetch_batch(renderer_fetch::RendererFetchBatch {
-                    tab_id: self.host.tab,
-                    document: self.document,
-                    document_url: self.url.into(),
-                    requests,
-                    client: Arc::clone(&self.services.http),
-                    signal: self.network.signal(),
-                    registry: self.fetches.clone(),
-                    sink: self.session.fetch_response_sink(self.document),
-                    tab_router: self.services.router.clone(),
-                    services: self.services.clone(),
-                })?;
-            }
+            RendererEvent::FetchBatch { requests, .. } => self.fetch(requests)?,
             RendererEvent::FetchAbort { request_id, .. } => {
                 self.fetches.abort(self.document, request_id);
             }
@@ -219,19 +211,7 @@ impl Turn<'_> {
                     command,
                 );
             }
-            RendererEvent::WorkerServiceRequest(request) => {
-                self.active = Instant::now();
-                let Ok(message) = serde_json::from_str::<FromWorker>(&request.payload) else {
-                    return Ok(false);
-                };
-                if matches!(message, FromWorker::Wake) {
-                    return Ok(true);
-                }
-                if request.source & WORKER_THREAD_TARGET != 0 {
-                    let run = request.source & !WORKER_THREAD_TARGET;
-                    self.services.worker_message(self.host, run, message);
-                }
-            }
+            RendererEvent::WorkerServiceRequest(request) => return Ok(self.worker_request(request)),
             RendererEvent::DocumentFailed { detail, .. } => return Err(detail),
             RendererEvent::Unresponsive => {
                 return Err("the worker process stopped responding".into());
@@ -243,6 +223,41 @@ impl Turn<'_> {
             _ => {}
         }
         Ok(false)
+    }
+
+    fn fetch(
+        &mut self,
+        requests: Vec<better_web_browser::renderer_protocol::RendererFetchRequest>,
+    ) -> Result<(), String> {
+        self.active = Instant::now();
+        renderer_fetch::spawn_fetch_batch(renderer_fetch::RendererFetchBatch {
+            tab_id: self.host.tab,
+            document: self.document,
+            document_url: self.url.into(),
+            requests,
+            client: Arc::clone(&self.services.http),
+            signal: self.network.signal(),
+            registry: self.fetches.clone(),
+            sink: self.session.fetch_response_sink(self.document),
+            tab_router: self.services.router.clone(),
+            services: self.services.clone(),
+        })?;
+        Ok(())
+    }
+
+    fn worker_request(&mut self, request: WorkerServiceRequest) -> bool {
+        self.active = Instant::now();
+        let Ok(message) = serde_json::from_str::<FromWorker>(&request.payload) else {
+            return false;
+        };
+        if matches!(message, FromWorker::Wake) {
+            return true;
+        }
+        if request.source & WORKER_THREAD_TARGET != 0 {
+            let run = request.source & !WORKER_THREAD_TARGET;
+            self.services.worker_message(self.host, run, message);
+        }
+        false
     }
 
     /// The document exists, so messages for it are delivered from now on.

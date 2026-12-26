@@ -1,5 +1,8 @@
 //! Fetch policy orchestration whose final response body remains incremental.
 
+mod filter;
+
+use self::filter::{filtered, filtered_cached, manual_redirect};
 use super::cache::{CacheCandidate, CachedResponse, cacheable_request, request_forces_validation};
 use super::{
     HttpClient, fetch_data_url, is_redirect_status, needs_cors_check, needs_preflight,
@@ -8,8 +11,7 @@ use super::{
 use crate::fetch::RequestCache;
 use crate::fetch::{
     Body, FetchError, FetchErrorKind, FetchRequest, FetchResponse, FetchUrl, HeaderList,
-    RedirectMode, RequestContext, RequestMode, ResponseType, cors_filtered_headers,
-    validate_cors_response,
+    RedirectMode, RequestContext, RequestMode, ResponseType, validate_cors_response,
 };
 use crate::limits::{MAX_FETCH_STREAM_CHUNK_BYTES, MAX_REDIRECTS};
 use crate::winhttp::client::{TransportBodyStream, TransportRequest, TransportStreamResponse};
@@ -141,105 +143,40 @@ impl HttpClient {
                 .map(|response| StreamingFetchResponse::from_buffered(response, body_limit));
         }
 
+        self.fetch_network_stream(request)
+    }
+
+    fn fetch_network_stream(
+        &self,
+        mut request: FetchRequest,
+    ) -> Result<StreamingFetchResponse, FetchError> {
         let mut url_list = vec![request.url.clone()];
         for redirect_count in 0..=MAX_REDIRECTS {
-            request.signal.check()?;
-            check_request_policy(&request, redirect_count)?;
-            if needs_cors_check(&request) && request.mode == RequestMode::SameOrigin {
-                return Err(FetchError::new(
-                    FetchErrorKind::Cors,
-                    "cross-origin request blocked by same-origin mode",
-                ));
-            }
-            if needs_preflight(&request) {
-                self.run_preflight(&request)?;
-            }
-
+            self.admit_hop(&request, redirect_count)?;
             let mut outbound_headers = self.outbound_headers(&request, &url_list)?;
-            let eligible = cacheable_request(&request, &outbound_headers);
-            let cached = if eligible && request.cache != RequestCache::Reload {
-                self.response_cache
-                    .lock()
-                    .map_err(|_| FetchError::network("response cache lock failed"))?
-                    .lookup(&request, &outbound_headers)
-            } else {
-                None
-            };
+            let cached = self.lookup_cached(&request, &outbound_headers)?;
             if let Some(response) = cached.as_ref() {
-                let reuse = match request.cache {
-                    RequestCache::Default => {
-                        response.fresh() && !request_forces_validation(&request)
-                    }
-                    RequestCache::ForceCache | RequestCache::OnlyIfCached => {
-                        response.fresh() || response.can_serve_stale()
-                    }
-                    _ => false,
-                };
-                if reuse {
+                if can_reuse(&request, response) {
                     validate_cors_response(&request, &response.headers)?;
                     return Ok(filtered_cached(request, url_list, response.clone()));
                 }
                 response.add_validator(&mut outbound_headers);
             }
-            if request.cache == RequestCache::OnlyIfCached {
-                return Err(FetchError::new(
-                    FetchErrorKind::Network,
-                    "only-if-cached request has no reusable HTTP cache entry",
-                ));
-            }
             let requested_at = Instant::now();
-            let transport = self.send_once_stream(TransportRequest {
-                url: &request.url,
-                method: &request.method,
-                headers: &outbound_headers,
-                body: request.body.as_ref(),
-                response_body_limit: request.response_body_limit,
-                signal: &request.signal,
-                cache: request.cache,
-            })?;
-            self.store_response_cookies(&request, &transport.headers)?;
+            let transport = self.send_hop(&request, &outbound_headers)?;
             if transport.status == 304
-                && let Some(previous) = cached
-                && previous.has_validator()
-                && let Some(revalidated) = previous.revalidated(&transport.headers)
+                && let Some(revalidated) = self.revalidate(&request, cached, &transport.headers)?
             {
-                validate_cors_response(&request, &revalidated.headers)?;
-                self.response_cache
-                    .lock()
-                    .map_err(|_| FetchError::network("response cache lock failed"))?
-                    .insert(revalidated.clone());
                 return Ok(filtered_cached(request, url_list, revalidated));
             }
             validate_cors_response(&request, &transport.headers)?;
 
-            if is_redirect_status(transport.status)
-                && let Some(location) = transport.headers.get("location")
-            {
-                match request.redirect {
-                    RedirectMode::Error => {
-                        return Err(FetchError::new(
-                            FetchErrorKind::Redirect,
-                            "redirect blocked by request redirect mode",
-                        ));
-                    }
-                    RedirectMode::Manual => {
-                        return Ok(manual_redirect(request, url_list, transport));
-                    }
-                    RedirectMode::Follow => {}
+            if let Some(location) = redirect_location(&request, &transport)? {
+                if request.redirect == RedirectMode::Manual {
+                    return Ok(manual_redirect(request, url_list, transport));
                 }
-                if redirect_count == MAX_REDIRECTS {
-                    return Err(FetchError::new(
-                        FetchErrorKind::Redirect,
-                        format!("redirect limit of {MAX_REDIRECTS} was exceeded"),
-                    ));
-                }
-                let next_url = request.url.resolve(location)?;
-                if !request.url.origin().is_same_origin(&next_url.origin()) {
-                    request.headers.remove("authorization");
-                }
-                rewrite_redirect_method(&mut request, transport.status);
-                request.url = next_url.clone();
-                url_list.push(next_url);
+                follow_redirect(&mut request, location, transport.status, redirect_count)?;
+                url_list.push(request.url.clone());
                 continue;
             }
 
@@ -255,6 +192,131 @@ impl HttpClient {
         }
         unreachable!("the bounded redirect loop always returns")
     }
+
+    fn send_hop(
+        &self,
+        request: &FetchRequest,
+        headers: &HeaderList,
+    ) -> Result<TransportStreamResponse, FetchError> {
+        if request.cache == RequestCache::OnlyIfCached {
+            return Err(FetchError::new(
+                FetchErrorKind::Network,
+                "only-if-cached request has no reusable HTTP cache entry",
+            ));
+        }
+        let transport = self.send_once_stream(TransportRequest {
+            url: &request.url,
+            method: &request.method,
+            headers,
+            body: request.body.as_ref(),
+            response_body_limit: request.response_body_limit,
+            signal: &request.signal,
+            cache: request.cache,
+        })?;
+        self.store_response_cookies(request, &transport.headers)?;
+        Ok(transport)
+    }
+
+    /// Checks one request of a redirect chain before anything is sent for it.
+    fn admit_hop(&self, request: &FetchRequest, redirect_count: usize) -> Result<(), FetchError> {
+        request.signal.check()?;
+        check_request_policy(request, redirect_count)?;
+        if needs_cors_check(request) && request.mode == RequestMode::SameOrigin {
+            return Err(FetchError::new(
+                FetchErrorKind::Cors,
+                "cross-origin request blocked by same-origin mode",
+            ));
+        }
+        if needs_preflight(request) {
+            self.run_preflight(request)?;
+        }
+        Ok(())
+    }
+
+    fn lookup_cached(
+        &self,
+        request: &FetchRequest,
+        headers: &HeaderList,
+    ) -> Result<Option<CachedResponse>, FetchError> {
+        if !cacheable_request(request, headers) || request.cache == RequestCache::Reload {
+            return Ok(None);
+        }
+        Ok(self
+            .response_cache
+            .lock()
+            .map_err(|_| FetchError::network("response cache lock failed"))?
+            .lookup(request, headers))
+    }
+
+    /// Refreshes a cached response with the headers of a 304 answer.
+    fn revalidate(
+        &self,
+        request: &FetchRequest,
+        cached: Option<CachedResponse>,
+        headers: &HeaderList,
+    ) -> Result<Option<CachedResponse>, FetchError> {
+        let Some(revalidated) = cached
+            .filter(CachedResponse::has_validator)
+            .and_then(|previous| previous.revalidated(headers))
+        else {
+            return Ok(None);
+        };
+        validate_cors_response(request, &revalidated.headers)?;
+        self.response_cache
+            .lock()
+            .map_err(|_| FetchError::network("response cache lock failed"))?
+            .insert(revalidated.clone());
+        Ok(Some(revalidated))
+    }
+}
+
+fn can_reuse(request: &FetchRequest, response: &CachedResponse) -> bool {
+    match request.cache {
+        RequestCache::Default => response.fresh() && !request_forces_validation(request),
+        RequestCache::ForceCache | RequestCache::OnlyIfCached => {
+            response.fresh() || response.can_serve_stale()
+        }
+        _ => false,
+    }
+}
+
+/// Returns where a redirect response leads, unless the request forbids redirects.
+fn redirect_location<'a>(
+    request: &FetchRequest,
+    transport: &'a TransportStreamResponse,
+) -> Result<Option<&'a str>, FetchError> {
+    if !is_redirect_status(transport.status) {
+        return Ok(None);
+    }
+    let location = transport.headers.get("location");
+    if location.is_some() && request.redirect == RedirectMode::Error {
+        return Err(FetchError::new(
+            FetchErrorKind::Redirect,
+            "redirect blocked by request redirect mode",
+        ));
+    }
+    Ok(location)
+}
+
+fn follow_redirect(
+    request: &mut FetchRequest,
+    location: &str,
+    status: u16,
+    redirect_count: usize,
+) -> Result<(), FetchError> {
+    if redirect_count == MAX_REDIRECTS {
+        return Err(FetchError::new(
+            FetchErrorKind::Redirect,
+            format!("redirect limit of {MAX_REDIRECTS} was exceeded"),
+        ));
+    }
+    let next_url = request.url.resolve(location)?;
+    if !request.url.origin().is_same_origin(&next_url.origin()) {
+        request.headers.remove("authorization");
+    }
+    rewrite_redirect_method(request, status);
+    request.url = next_url;
+    Ok(())
 }
 
 fn check_request_policy(request: &FetchRequest, redirects: usize) -> Result<(), FetchError> {
@@ -290,118 +352,4 @@ fn check_request_policy(request: &FetchRequest, redirects: usize) -> Result<(), 
         redirects,
         request.script_source.as_ref(),
     )
-}
-
-fn manual_redirect(
-    request: FetchRequest,
-    url_list: Vec<FetchUrl>,
-    transport: TransportStreamResponse,
-) -> StreamingFetchResponse {
-    if request.context == RequestContext::Script {
-        return StreamingFetchResponse {
-            response_type: ResponseType::OpaqueRedirect,
-            url_list,
-            status: 0,
-            headers: HeaderList::new(),
-            body: StreamingBody::Empty,
-            body_limit: request.response_body_limit,
-        };
-    }
-    StreamingFetchResponse {
-        response_type: ResponseType::Basic,
-        url_list,
-        status: transport.status,
-        headers: transport.headers,
-        body: StreamingBody::Network(Box::new(NetworkBodyState {
-            body: transport.body,
-            candidate: None,
-        })),
-        body_limit: request.response_body_limit,
-    }
-}
-
-fn filtered(
-    request: FetchRequest,
-    url_list: Vec<FetchUrl>,
-    transport: TransportStreamResponse,
-    candidate: Option<CacheCandidate>,
-) -> StreamingFetchResponse {
-    let cross_origin = needs_cors_check(&request);
-    if request.context == RequestContext::Script
-        && cross_origin
-        && request.mode == RequestMode::NoCors
-    {
-        return StreamingFetchResponse {
-            response_type: ResponseType::Opaque,
-            url_list,
-            status: 0,
-            headers: HeaderList::new(),
-            body: StreamingBody::Empty,
-            body_limit: request.response_body_limit,
-        };
-    }
-    let response_type = if request.context == RequestContext::Script && cross_origin {
-        ResponseType::Cors
-    } else {
-        ResponseType::Basic
-    };
-    let headers = if request.context == RequestContext::Script {
-        cors_filtered_headers(&transport.headers, &request)
-    } else {
-        transport.headers
-    };
-    StreamingFetchResponse {
-        response_type,
-        url_list,
-        status: transport.status,
-        headers,
-        body: StreamingBody::Network(Box::new(NetworkBodyState {
-            body: transport.body,
-            candidate,
-        })),
-        body_limit: request.response_body_limit,
-    }
-}
-
-fn filtered_cached(
-    request: FetchRequest,
-    url_list: Vec<FetchUrl>,
-    response: CachedResponse,
-) -> StreamingFetchResponse {
-    let cross_origin = needs_cors_check(&request);
-    if request.context == RequestContext::Script
-        && cross_origin
-        && request.mode == RequestMode::NoCors
-    {
-        return StreamingFetchResponse {
-            response_type: ResponseType::Opaque,
-            url_list,
-            status: 0,
-            headers: HeaderList::new(),
-            body: StreamingBody::Empty,
-            body_limit: request.response_body_limit,
-        };
-    }
-    let response_type = if request.context == RequestContext::Script && cross_origin {
-        ResponseType::Cors
-    } else {
-        ResponseType::Basic
-    };
-    let headers = response.response_headers();
-    let headers = if request.context == RequestContext::Script {
-        cors_filtered_headers(&headers, &request)
-    } else {
-        headers
-    };
-    StreamingFetchResponse {
-        response_type,
-        url_list,
-        status: response.status,
-        headers,
-        body: StreamingBody::Memory {
-            bytes: response.body,
-            cursor: 0,
-        },
-        body_limit: request.response_body_limit,
-    }
 }

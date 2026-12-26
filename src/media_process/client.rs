@@ -11,7 +11,7 @@ use crate::media_data_protocol::{MediaDataWriter, MediaSourceId};
 use crate::media_frame_protocol::{MediaFramePacket, nv12_to_bgra};
 use crate::media_protocol::{
     BrowserMediaMessage, MediaDecodeReport, MediaFrameWriter, MediaLimits, MediaPlaybackState,
-    MediaProtocolError, MediaSessionId, Nonce, WorkerMediaMessage,
+    MediaProtocolError, MediaSessionId, MediaVideoFrameMetadata, Nonce, WorkerMediaMessage,
 };
 use std::fs::File;
 use std::sync::mpsc::Receiver;
@@ -21,11 +21,13 @@ use std::time::Duration;
 mod support;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 use support::{
     checked_next, receive_from, receive_from_with_progress, spawn_control_reader,
     spawn_frame_reader, validate_ready,
 };
+use transfer::{DecodeRequest, encoded_length};
 
 type ControlIncoming = Receiver<Result<WorkerMediaMessage, MediaProtocolError>>;
 type FrameIncoming = Receiver<Result<MediaFramePacket, String>>;
@@ -126,55 +128,23 @@ impl MediaClient {
             frame_id,
             encoded_length: bytes.len() as u64,
         })?;
-        let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
-        let output = self
-            .data_output
-            .try_clone()
-            .map_err(|error| format!("clone media data pipe: {error}"))?;
-        let session = self.session;
-        let nonce = self.nonce;
-        let sent = std::thread::scope(|scope| {
-            let sender = scope.spawn(move || {
-                MediaDataWriter::new(output, session, nonce).send_source(source, bytes)
-            });
-            let response = self.receive_with_progress("decode", &mut progress)?;
-            let sent = sender
-                .join()
-                .map_err(|_| "media data writer panicked".to_string())?
-                .map_err(|error| format!("deliver encoded media: {error}"));
-            Ok::<_, String>((response, sent))
-        })?;
-        sent.1?;
-        let (report, metadata) = match sent.0 {
-            WorkerMediaMessage::Decoded {
-                request_id: actual,
-                report,
-                frame,
-            } if actual == request_id
-                && frame.as_ref().is_none_or(|frame| {
-                    frame.source_id == source_id && frame.frame_id == frame_id
-                }) =>
-            {
-                (report, frame)
-            }
-            WorkerMediaMessage::DecodeFailed {
-                request_id: actual,
-                error,
-            } if actual == request_id => {
-                return Err(format!("media worker rejected decode: {error}"));
-            }
-            _ => return Err("media worker returned the wrong decode response".into()),
+        let answer = self.deliver(
+            &[(source_id, bytes)],
+            "decode",
+            "encoded media",
+            &mut progress,
+        )?;
+        let request = DecodeRequest {
+            request_id,
+            source_id,
+            frame_id,
+            operation: "decode",
+            report: "media decode report",
         };
-        report
-            .validate(self.limits)
-            .map_err(|error| format!("invalid media decode report: {error}"))?;
-        let frame = if let Some(metadata) = metadata {
-            let frame = self.receive_frame(metadata)?;
-            self.acknowledge(metadata.source_id, metadata.frame_id)?;
-            Some(frame)
-        } else {
-            None
-        };
+        let (report, metadata) = request.accept(answer, self.limits)?;
+        let frame = metadata
+            .map(|metadata| self.present(metadata))
+            .transpose()?;
         self.active_source = Some(source_id);
         Ok(RendererMediaDecode {
             source_id,
@@ -189,20 +159,9 @@ impl MediaClient {
         audio_bytes: &[u8],
         mut progress: impl FnMut() -> Result<(), String>,
     ) -> Result<RendererMediaDecode, String> {
-        let encoded_length = video_bytes
-            .len()
-            .checked_add(audio_bytes.len())
-            .ok_or_else(|| "adaptive media source length overflowed".to_string())?;
-        if video_bytes.is_empty()
-            || audio_bytes.is_empty()
-            || encoded_length as u64 > self.limits.max_encoded_queue_bytes
-        {
-            return Err("adaptive media source exceeds the contained worker queue limit".into());
-        }
+        self.check_tracks(video_bytes, audio_bytes)?;
         let request_id = self.allocate_request()?;
-        let video_source_id = self.next_source;
-        let audio_source_id = checked_next(video_source_id, "media source identity")?;
-        self.next_source = checked_next(audio_source_id, "media source identity")?;
+        let (video_source_id, audio_source_id) = self.allocate_track_sources()?;
         let frame_id = self.allocate_frame()?;
         self.send(BrowserMediaMessage::DecodeTracks {
             request_id,
@@ -212,60 +171,41 @@ impl MediaClient {
             video_length: video_bytes.len() as u64,
             audio_length: audio_bytes.len() as u64,
         })?;
-        let video_source =
-            MediaSourceId::new(video_source_id).map_err(|error| error.to_string())?;
-        let audio_source =
-            MediaSourceId::new(audio_source_id).map_err(|error| error.to_string())?;
-        let output = self
-            .data_output
-            .try_clone()
-            .map_err(|error| format!("clone media data pipe: {error}"))?;
-        let session = self.session;
-        let nonce = self.nonce;
-        let sent = std::thread::scope(|scope| {
-            let sender = scope.spawn(move || {
-                let mut writer = MediaDataWriter::new(output, session, nonce);
-                writer.send_source(video_source, video_bytes)?;
-                writer.send_source(audio_source, audio_bytes)
-            });
-            let response = self.receive_with_progress("decode adaptive tracks", &mut progress)?;
-            let sent = sender
-                .join()
-                .map_err(|_| "media data writer panicked".to_string())?
-                .map_err(|error| format!("deliver adaptive media tracks: {error}"));
-            Ok::<_, String>((response, sent))
-        })?;
-        sent.1?;
-        let (report, metadata) = match sent.0 {
-            WorkerMediaMessage::Decoded {
-                request_id: actual,
-                report,
-                frame: Some(frame),
-            } if actual == request_id
-                && frame.source_id == video_source_id
-                && frame.frame_id == frame_id =>
-            {
-                (report, frame)
-            }
-            WorkerMediaMessage::DecodeFailed {
-                request_id: actual,
-                error,
-            } if actual == request_id => {
-                return Err(format!("media worker rejected adaptive decode: {error}"));
-            }
-            _ => return Err("media worker returned the wrong adaptive decode response".into()),
+        let answer = self.deliver(
+            &[
+                (video_source_id, video_bytes),
+                (audio_source_id, audio_bytes),
+            ],
+            "decode adaptive tracks",
+            "adaptive media tracks",
+            &mut progress,
+        )?;
+        let request = DecodeRequest {
+            request_id,
+            source_id: video_source_id,
+            frame_id,
+            operation: "adaptive decode",
+            report: "adaptive media decode report",
         };
-        report
-            .validate(self.limits)
-            .map_err(|error| format!("invalid adaptive media decode report: {error}"))?;
-        let frame = self.receive_frame(metadata)?;
-        self.acknowledge(metadata.source_id, metadata.frame_id)?;
-        self.active_source = Some(metadata.source_id);
+        let (report, metadata) = request.accept_video(answer, self.limits)?;
+        let frame = self.present(metadata)?;
+        self.active_source = Some(video_source_id);
         Ok(RendererMediaDecode {
             source_id: video_source_id,
             report,
             frame: Some(frame),
         })
+    }
+
+    fn check_tracks(&self, video_bytes: &[u8], audio_bytes: &[u8]) -> Result<(), String> {
+        let encoded_length = encoded_length(video_bytes, audio_bytes, "adaptive media source")?;
+        if video_bytes.is_empty()
+            || audio_bytes.is_empty()
+            || encoded_length as u64 > self.limits.max_encoded_queue_bytes
+        {
+            return Err("adaptive media source exceeds the contained worker queue limit".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn next_frame(
@@ -328,6 +268,12 @@ impl MediaClient {
         self.receive_playback_state(source_id, "seek playback")
     }
 
+    fn present(&mut self, metadata: MediaVideoFrameMetadata) -> Result<DecodedMediaFrame, String> {
+        let frame = self.receive_frame(metadata)?;
+        self.acknowledge(metadata.source_id, metadata.frame_id)?;
+        Ok(frame)
+    }
+
     fn acknowledge(&mut self, source_id: u64, frame_id: u64) -> Result<(), String> {
         self.send(BrowserMediaMessage::AcknowledgeFrame {
             source_id,
@@ -360,7 +306,7 @@ impl MediaClient {
 
     fn receive_frame(
         &mut self,
-        metadata: crate::media_protocol::MediaVideoFrameMetadata,
+        metadata: MediaVideoFrameMetadata,
     ) -> Result<DecodedMediaFrame, String> {
         let packet = self
             .frame_incoming
@@ -395,6 +341,14 @@ impl MediaClient {
         progress: &mut impl FnMut() -> Result<(), String>,
     ) -> Result<WorkerMediaMessage, String> {
         receive_from_with_progress(&self.control_incoming, operation, self.timeout, progress)
+    }
+
+    /// Reserves the video source identity and the audio one after it.
+    fn allocate_track_sources(&mut self) -> Result<(u64, u64), String> {
+        let video = self.next_source;
+        let audio = checked_next(video, "media source identity")?;
+        self.next_source = checked_next(audio, "media source identity")?;
+        Ok((video, audio))
     }
 
     fn allocate_request(&mut self) -> Result<u64, String> {

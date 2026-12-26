@@ -2,6 +2,7 @@
 
 use super::*;
 use better_web_browser::fetch::is_cors_safelisted_request_header;
+use better_web_browser::renderer_protocol::FetchRequestHead;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -37,24 +38,8 @@ pub(super) fn submit(
         .map_err(|error| error.to_string())?;
     let head = &renderer.head;
     let body_bytes = renderer.body.len();
-    // The untrusted renderer cannot turn a Beacon into a credentialed arbitrary method,
-    // response read, child navigation, or a request with author-controlled headers.
-    if head.destination != ResourceDestination::Fetch
-        || head.method != "POST"
-        || head.resulting_client.id != 0
-        || head.embedding_client.id != 0
-        || head.script_source.is_some()
-        || !matches!(head.mode, FetchMode::Cors | FetchMode::NoCors)
-        || head.credentials != FetchCredentials::Include
-        || head.cache != FetchCache::Default
-        || head.redirect != FetchRedirect::Follow
-        || !matches!(head.referrer, FetchReferrer::Client | FetchReferrer::Url(_))
-        || head.referrer_policy != FetchReferrerPolicy::StrictOriginWhenCrossOrigin
-        || head.headers.len() > 1
-        || head
-            .headers
-            .iter()
-            .any(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+    if !is_beacon_intent(head)
+        || !has_beacon_headers(head)
         || body_bytes > better_web_browser::limits::MAX_KEEPALIVE_BODY_BYTES
     {
         return Err("invalid Beacon intent".into());
@@ -95,6 +80,30 @@ pub(super) fn submit(
         })
         .map(|_| ())
         .map_err(|error| format!("start Beacon delivery: {error}"))
+}
+
+/// The untrusted renderer cannot turn a Beacon into a credentialed arbitrary method,
+/// response read, child navigation, or a request with author-controlled headers.
+fn is_beacon_intent(head: &FetchRequestHead) -> bool {
+    head.destination == ResourceDestination::Fetch
+        && head.method == "POST"
+        && head.resulting_client.id == 0
+        && head.embedding_client.id == 0
+        && head.script_source.is_none()
+        && matches!(head.mode, FetchMode::Cors | FetchMode::NoCors)
+        && head.credentials == FetchCredentials::Include
+        && head.cache == FetchCache::Default
+        && head.redirect == FetchRedirect::Follow
+}
+
+fn has_beacon_headers(head: &FetchRequestHead) -> bool {
+    matches!(head.referrer, FetchReferrer::Client | FetchReferrer::Url(_))
+        && head.referrer_policy == FetchReferrerPolicy::StrictOriginWhenCrossOrigin
+        && head.headers.len() <= 1
+        && head
+            .headers
+            .iter()
+            .all(|(name, _)| name.eq_ignore_ascii_case("content-type"))
 }
 
 fn validate_beacon_request(request: &FetchRequest) -> Result<(), String> {

@@ -105,34 +105,16 @@ impl LaunchedMediaWorker {
     }
 }
 
-pub(crate) fn launch(options: &MediaLaunchOptions) -> Result<LaunchedMediaWorker, String> {
-    validate_executable(&options.executable)?;
-    let nonce = random_nonce()?;
-    let session_value = NEXT_MEDIA_SESSION.fetch_add(1, Ordering::Relaxed);
-    let session = MediaSessionId::new(session_value)
-        .map_err(|error| format!("allocate media session: {error}"))?;
-    let pipes = PipeSet::create()?;
-    let data_pipe = InheritedInputPipe::create("browser-to-media data")?;
-    let frame_pipe = InheritedOutputPipe::create("media-to-browser frame")?;
-    let job = create_media_job()?;
-    let sid = AppContainerSid::create_media()?;
-    let attributes = LaunchAttributes::with_inherited(
-        &pipes.child_input,
-        &pipes.child_output,
-        &[raw(&data_pipe.child_input), raw(&frame_pipe.child_output)],
-        &job,
-        &sid,
-    )?;
-
-    let application = wide_path(&options.executable);
-    let mut command_line = wide(&command_line(
-        options,
-        nonce,
-        session,
-        raw(&data_pipe.child_input) as usize,
-        raw(&frame_pipe.child_output) as usize,
-    ));
-    let environment = contained_environment(&options.executable)?;
+/// Starts the child with only the listed handles inherited, and returns its process id too.
+fn spawn(
+    executable: &Path,
+    command_line: &str,
+    pipes: &PipeSet,
+    attributes: &LaunchAttributes,
+) -> Result<(OwnedHandle, u32), String> {
+    let application = wide_path(executable);
+    let mut command_line = wide(command_line);
+    let environment = contained_environment(executable)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -164,18 +146,53 @@ pub(crate) fn launch(options: &MediaLaunchOptions) -> Result<LaunchedMediaWorker
         use std::os::windows::io::{FromRawHandle, RawHandle};
         OwnedHandle::from_raw_handle(process.hProcess as RawHandle)
     };
+    Ok((process_handle, process.dwProcessId))
+}
+
+fn new_session() -> Result<(Nonce, MediaSessionId), String> {
+    let nonce = random_nonce()?;
+    let session_value = NEXT_MEDIA_SESSION.fetch_add(1, Ordering::Relaxed);
+    let session = MediaSessionId::new(session_value)
+        .map_err(|error| format!("allocate media session: {error}"))?;
+    Ok((nonce, session))
+}
+
+pub(crate) fn launch(options: &MediaLaunchOptions) -> Result<LaunchedMediaWorker, String> {
+    validate_executable(&options.executable)?;
+    let (nonce, session) = new_session()?;
+    let pipes = PipeSet::create()?;
+    let data_pipe = InheritedInputPipe::create("browser-to-media data")?;
+    let frame_pipe = InheritedOutputPipe::create("media-to-browser frame")?;
+    let job = create_media_job()?;
+    let sid = AppContainerSid::create_media()?;
+    let attributes = LaunchAttributes::with_inherited(
+        &pipes.child_input,
+        &pipes.child_output,
+        &[raw(&data_pipe.child_input), raw(&frame_pipe.child_output)],
+        &job,
+        &sid,
+    )?;
+
+    let command_line = command_line(
+        options,
+        nonce,
+        session,
+        raw(&data_pipe.child_input) as usize,
+        raw(&frame_pipe.child_output) as usize,
+    );
+    let (process, process_id) = spawn(&options.executable, &command_line, &pipes, &attributes)?;
     drop(pipes.child_input);
     drop(pipes.child_output);
     drop(data_pipe.child_input);
     drop(frame_pipe.child_output);
     Ok(LaunchedMediaWorker {
-        process: process_handle,
+        process,
         job,
         browser_input: File::from(pipes.browser_input),
         browser_output: File::from(pipes.browser_output),
         browser_data_output: File::from(data_pipe.browser_output),
         browser_frame_input: File::from(frame_pipe.browser_input),
-        process_id: process.dwProcessId,
+        process_id,
         session,
         nonce,
     })

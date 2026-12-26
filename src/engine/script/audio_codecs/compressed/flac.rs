@@ -12,31 +12,7 @@ pub(super) fn parameters(description: Option<&[u8]>) -> Result<AudioCodecParamet
     if bytes.len() > 65_536 || bytes.get(..4) != Some(b"fLaC") {
         return Err("FLAC description lacks its marker or exceeds 64 KiB".into());
     }
-    let mut offset = 4;
-    let mut blocks = 0;
-    loop {
-        let header = bytes
-            .get(offset..offset + 4)
-            .ok_or("FLAC metadata header is truncated")?;
-        let kind = header[0] & 127;
-        let size =
-            (usize::from(header[1]) << 16) | (usize::from(header[2]) << 8) | usize::from(header[3]);
-        if kind == 127 || (blocks == 0 && (kind != 0 || size != 34)) || (blocks != 0 && kind == 0) {
-            return Err("FLAC requires a single initial 34-byte STREAMINFO block".into());
-        }
-        offset = offset
-            .checked_add(4 + size)
-            .filter(|end| *end <= bytes.len())
-            .ok_or("FLAC metadata payload is truncated")?;
-        blocks += 1;
-        if blocks > 256 {
-            return Err("FLAC description exceeds 256 metadata blocks".into());
-        }
-        if header[0] & 128 != 0 {
-            break;
-        }
-    }
-    if offset != bytes.len() {
+    if metadata_end(bytes)? != bytes.len() {
         return Err("FLAC description contains trailing frame data".into());
     }
     let info = StreamInfo::read(&mut BufReader::new(&bytes[8..42]))
@@ -53,6 +29,35 @@ pub(super) fn parameters(description: Option<&[u8]>) -> Result<AudioCodecParamet
         .for_codec(CODEC_ID_FLAC)
         .with_extra_data(bytes[8..42].to_vec().into_boxed_slice());
     Ok(params)
+}
+
+/// The end of the last metadata block. The first block must be the only STREAMINFO.
+fn metadata_end(bytes: &[u8]) -> Result<usize, String> {
+    let mut offset = 4;
+    let mut blocks = 0;
+    loop {
+        let header = bytes
+            .get(offset..offset + 4)
+            .ok_or("FLAC metadata header is truncated")?;
+        let kind = header[0] & 127;
+        let size =
+            (usize::from(header[1]) << 16) | (usize::from(header[2]) << 8) | usize::from(header[3]);
+        let is_stream_info = kind == 0;
+        if is_stream_info != (blocks == 0) || (is_stream_info && size != 34) || kind == 127 {
+            return Err("FLAC requires a single initial 34-byte STREAMINFO block".into());
+        }
+        offset = offset
+            .checked_add(4 + size)
+            .filter(|end| *end <= bytes.len())
+            .ok_or("FLAC metadata payload is truncated")?;
+        blocks += 1;
+        if blocks > 256 {
+            return Err("FLAC description exceeds 256 metadata blocks".into());
+        }
+        if header[0] & 128 != 0 {
+            return Ok(offset);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -91,17 +96,7 @@ pub(super) fn decode(
     if channels as usize != info.channels.count() || frames > u32::from(info.block_len_max) {
         return Err("FLAC decoder output disagrees with admitted dimensions".into());
     }
-    let mut pcm = Vec::with_capacity(frames as usize * channels as usize * 4);
-    for channel in 0..channels {
-        for sample in 0..frames {
-            pcm.extend_from_slice(
-                &block
-                    .sample(channel, sample)
-                    .wrapping_shl(32 - info.bits_per_sample)
-                    .to_le_bytes(),
-            );
-        }
-    }
+    let pcm = planar_pcm(&block, 32 - info.bits_per_sample);
     Ok(vec![super::Output {
         bytes: pcm,
         format: "s32-planar",
@@ -114,30 +109,67 @@ pub(super) fn decode(
     }])
 }
 
+fn planar_pcm(block: &claxon::frame::Block, shift: u32) -> Vec<u8> {
+    let (frames, channels) = (block.duration(), block.channels());
+    let mut pcm = Vec::with_capacity(frames as usize * channels as usize * 4);
+    for channel in 0..channels {
+        for sample in 0..frames {
+            let value = block.sample(channel, sample).wrapping_shl(shift);
+            pcm.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    pcm
+}
+
+/// Returns where the frame header's variable part ends, before its CRC.
 fn validate_dimensions(description: &[u8], bytes: &[u8]) -> Result<usize, String> {
     let info = StreamInfo::read(&mut BufReader::new(&description[8..42]))
         .map_err(|error| format!("invalid FLAC metadata: {error}"))?;
     let head = bytes.get(..4).ok_or("FLAC frame header is truncated")?;
-    let assignment = head[3] >> 4;
-    let channels = match assignment {
-        0..=7 => u32::from(assignment) + 1,
-        8..=10 => 2,
-        _ => return Err("FLAC frame channel assignment is reserved".into()),
-    };
-    let bits = match (head[3] >> 1) & 7 {
-        0 => info.bits_per_sample,
-        1 => 8,
-        2 => 12,
-        4 => 16,
-        5 => 20,
-        6 => 24,
-        _ => return Err("FLAC frame bit depth is unsupported or reserved".into()),
-    };
+    let channels = channel_count(head[3] >> 4)?;
+    let bits = bit_depth((head[3] >> 1) & 7, info.bits_per_sample)?;
     if channels as usize != info.channels.count() || bits != info.bits_per_sample {
         return Err("FLAC frame dimensions disagree with STREAMINFO".into());
     }
     // Only inspect dimension fields here. The upstream parser owns canonical
     // UTF-8 sample numbering, header/frame CRCs and complete frame extraction.
+    let mut offset = 4 + coded_number_length(bytes)?;
+    let block = block_size(head[2] >> 4, bytes, &mut offset)?;
+    if block > u32::from(info.block_len_max) {
+        return Err("FLAC frame exceeds its STREAMINFO allocation bound".into());
+    }
+    let rate = sample_rate(head[2] & 15, bytes, &mut offset, info.sample_rate)?;
+    if rate != info.sample_rate {
+        return Err("FLAC frame sample rate disagrees with STREAMINFO".into());
+    }
+    if bytes.len() < offset + 3 {
+        return Err("FLAC frame header/footer is truncated".into());
+    }
+    Ok(offset)
+}
+
+fn channel_count(assignment: u8) -> Result<u32, String> {
+    match assignment {
+        0..=7 => Ok(u32::from(assignment) + 1),
+        8..=10 => Ok(2),
+        _ => Err("FLAC frame channel assignment is reserved".into()),
+    }
+}
+
+fn bit_depth(code: u8, declared: u32) -> Result<u32, String> {
+    match code {
+        0 => Ok(declared),
+        1 => Ok(8),
+        2 => Ok(12),
+        4 => Ok(16),
+        5 => Ok(20),
+        6 => Ok(24),
+        _ => Err("FLAC frame bit depth is unsupported or reserved".into()),
+    }
+}
+
+/// The length of the UTF-8-like frame or sample number after the fixed header.
+fn coded_number_length(bytes: &[u8]) -> Result<usize, String> {
     let first = *bytes
         .get(4)
         .ok_or("FLAC frame sample number is truncated")?;
@@ -149,65 +181,48 @@ fn validate_dimensions(description: &[u8], bytes: &[u8]) -> Result<usize, String
     if !(1..=7).contains(&length) || length == 1 && first >= 128 {
         return Err("FLAC frame sample number is malformed".into());
     }
-    let mut offset = 4 + length;
-    let block = match head[2] >> 4 {
-        1 => 192,
-        2..=5 => 576_u32 << ((head[2] >> 4) - 2),
-        6 => {
-            let value = *bytes.get(offset).ok_or("FLAC block size is truncated")?;
-            offset += 1;
-            u32::from(value) + 1
-        }
-        7 => {
-            let value: [u8; 2] = bytes
-                .get(offset..offset + 2)
-                .and_then(|b| b.try_into().ok())
-                .ok_or("FLAC block size is truncated")?;
-            offset += 2;
-            u32::from(u16::from_be_bytes(value)) + 1
-        }
-        code @ 8..=15 => 256_u32 << (code - 8),
-        _ => return Err("FLAC frame block size is reserved".into()),
-    };
-    if block > u32::from(info.block_len_max) {
-        return Err("FLAC frame exceeds its STREAMINFO allocation bound".into());
+    Ok(length)
+}
+
+fn block_size(code: u8, bytes: &[u8], offset: &mut usize) -> Result<u32, String> {
+    const TRUNCATED: &str = "FLAC block size is truncated";
+    match code {
+        1 => Ok(192),
+        2..=5 => Ok(576 << (code - 2)),
+        6 => Ok(read_u8(bytes, offset).ok_or(TRUNCATED)? + 1),
+        7 => Ok(read_u16(bytes, offset).ok_or(TRUNCATED)? + 1),
+        8..=15 => Ok(256 << (code - 8)),
+        _ => Err("FLAC frame block size is reserved".into()),
     }
-    let rate = match head[2] & 15 {
-        0 => info.sample_rate,
-        1 => 88_200,
-        2 => 176_400,
-        3 => 192_000,
-        4 => 8_000,
-        5 => 16_000,
-        6 => 22_050,
-        7 => 24_000,
-        8 => 32_000,
-        9 => 44_100,
-        10 => 48_000,
-        11 => 96_000,
-        12 => {
-            let value =
-                u32::from(*bytes.get(offset).ok_or("FLAC sample rate is truncated")?) * 1000;
-            offset += 1;
-            value
-        }
-        code @ (13 | 14) => {
-            let value: [u8; 2] = bytes
-                .get(offset..offset + 2)
-                .and_then(|b| b.try_into().ok())
-                .ok_or("FLAC sample rate is truncated")?;
-            offset += 2;
-            u32::from(u16::from_be_bytes(value)) * if code == 14 { 10 } else { 1 }
-        }
-        _ => return Err("FLAC frame sample rate is reserved".into()),
-    };
-    if rate != info.sample_rate {
-        return Err("FLAC frame sample rate disagrees with STREAMINFO".into());
+}
+
+/// The rates of codes 1 to 11.
+const SAMPLE_RATES: [u32; 11] = [
+    88_200, 176_400, 192_000, 8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 96_000,
+];
+
+fn sample_rate(code: u8, bytes: &[u8], offset: &mut usize, declared: u32) -> Result<u32, String> {
+    const TRUNCATED: &str = "FLAC sample rate is truncated";
+    match code {
+        0 => Ok(declared),
+        1..=11 => Ok(SAMPLE_RATES[usize::from(code) - 1]),
+        12 => Ok(read_u8(bytes, offset).ok_or(TRUNCATED)? * 1000),
+        13 => Ok(read_u16(bytes, offset).ok_or(TRUNCATED)?),
+        14 => Ok(read_u16(bytes, offset).ok_or(TRUNCATED)? * 10),
+        _ => Err("FLAC frame sample rate is reserved".into()),
     }
-    if bytes.len() < offset + 3 {
-        return Err("FLAC frame header/footer is truncated".into());
-    }
-    Ok(offset)
+}
+
+fn read_u8(bytes: &[u8], offset: &mut usize) -> Option<u32> {
+    let value = *bytes.get(*offset)?;
+    *offset += 1;
+    Some(value.into())
+}
+
+fn read_u16(bytes: &[u8], offset: &mut usize) -> Option<u32> {
+    let value = bytes.get(*offset..*offset + 2)?.try_into().ok()?;
+    *offset += 2;
+    Some(u16::from_be_bytes(value).into())
 }
 
 fn normalize_depth(

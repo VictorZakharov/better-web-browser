@@ -281,6 +281,21 @@ pub(super) struct MeasuredAtom<'a> {
     pub(super) break_before: bool,
 }
 
+impl<'a> MeasuredAtom<'a> {
+    /// An atom without text that never starts a line by itself.
+    pub(super) fn unbroken(atom: &'a InlineAtom, width: f32, height: f32) -> Self {
+        Self {
+            atom,
+            text: None,
+            width,
+            height,
+            content_height: height,
+            no_wrap: false,
+            break_before: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct CachedAtomMeasurement {
     pub(super) text_start: Option<usize>,

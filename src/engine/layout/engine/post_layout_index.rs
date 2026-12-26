@@ -311,8 +311,7 @@ impl PostLayoutIndex {
         close: impl Fn(Open<T>) -> T,
     ) -> Rc<T> {
         let reuse = |index: &mut Self, node: &NodeRef, stamp: Option<Stamp>| {
-            let known = entries(index).get(&node.id())?;
-            (stamp.is_some() && known.stamp() == stamp).then(|| Rc::clone(known))
+            reusable(entries(index).get(&node.id()), stamp)
         };
         let open = |node: NodeRef, in_document_tree: bool, stamp: Option<Stamp>| Open {
             children: (traversal.children)(&node),
@@ -341,12 +340,7 @@ impl PostLayoutIndex {
                     (traversal.child_in_document_tree)(&top.node, top.in_document_tree, &child);
                 let child_stamp = stamp(&child, in_tree, styles);
                 match reuse(self, &child, child_stamp) {
-                    Some(known) => {
-                        top.nodes += known.node_count();
-                        if !known.is_empty() {
-                            top.parts.push(known);
-                        }
-                    }
+                    Some(known) => top.add(known),
                     None => {
                         #[cfg(test)]
                         {
@@ -361,24 +355,43 @@ impl PostLayoutIndex {
             let id = done.node.id();
             let built = close(done);
             let Some(parent) = stack.last_mut() else {
-                let built = Rc::new(built);
-                if built.stamp().is_some() {
-                    entries(self).insert(id, Rc::clone(&built));
-                }
-                return built;
+                return self.keep(entries, id, built, 0);
             };
-            parent.nodes += built.node_count();
             // Most nodes are unstamped leaves without qualifying nodes, such as text.
             if built.stamp().is_none() && built.is_empty() {
+                parent.nodes += built.node_count();
                 continue;
             }
-            let built = Rc::new(built);
-            if built.stamp().is_some() && built.node_count() >= MIN_RETAINED_NODES {
-                entries(self).insert(id, Rc::clone(&built));
-            }
-            if !built.is_empty() {
-                parent.parts.push(built);
-            }
+            parent.add(self.keep(entries, id, built, MIN_RETAINED_NODES));
+        }
+    }
+
+    /// Retains an entry that has a stamp and covers at least `minimum` nodes.
+    fn keep<T: Entry>(
+        &mut self,
+        entries: fn(&mut Self) -> &mut crate::engine::dom::node::NodeMap<NodeId, Rc<T>>,
+        id: NodeId,
+        built: T,
+        minimum: usize,
+    ) -> Rc<T> {
+        let built = Rc::new(built);
+        if built.stamp().is_some() && built.node_count() >= minimum {
+            entries(self).insert(id, Rc::clone(&built));
+        }
+        built
+    }
+}
+
+fn reusable<T: Entry>(known: Option<&Rc<T>>, stamp: Option<Stamp>) -> Option<Rc<T>> {
+    let known = known?;
+    (stamp.is_some() && known.stamp() == stamp).then(|| Rc::clone(known))
+}
+
+impl<T: Entry> Open<T> {
+    fn add(&mut self, part: Rc<T>) {
+        self.nodes += part.node_count();
+        if !part.is_empty() {
+            self.parts.push(part);
         }
     }
 }

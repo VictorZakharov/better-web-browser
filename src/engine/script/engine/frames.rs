@@ -205,6 +205,9 @@ pub(super) fn register_document(
     }
 }
 
+/// Bounds native contexts independently of the much larger DOM-node budget.
+const MAX_CHILD_CONTEXTS: usize = 256;
+
 pub(super) fn dispatch(
     scope: &mut v8::PinScope,
     operation: &str,
@@ -213,104 +216,13 @@ pub(super) fn dispatch(
 ) {
     result.set(v8::null(scope).into());
     let caller = scope.get_current_context();
-    let mut parent = caller;
     if operation == "frameActive" {
-        result.set(
-            v8::Boolean::new(
-                scope,
-                parent
-                    .get_slot::<FrameLink>()
-                    .is_some_and(|link| link.active.get()),
-            )
-            .into(),
-        );
+        result.set(v8::Boolean::new(scope, active(caller)).into());
         return;
     }
-    let Some(tree) = parent
-        .get_slot::<FrameLink>()
-        .filter(|link| link.active.get())
-        .and_then(|link| link.tree.upgrade())
-    else {
+    let Some(child) = child_navigable(scope, operation, &arguments, caller) else {
         return;
     };
-    let Some(bridge) = parent.get_slot::<HostBridge>() else {
-        return;
-    };
-    let HostBridge::Document(host) = &*bridge else {
-        return;
-    };
-    let Some(host) = host.upgrade() else { return };
-    let Some(id) = arguments.get(1).uint32_value(scope) else {
-        return;
-    };
-    let (node, document) = {
-        let state = host.borrow();
-        let node = state.nodes.get(&id).cloned();
-        let document = node.as_ref().and_then(|node| state.document_for(node));
-        (node, document.map(|document| document.id()))
-    };
-    let Some(node) = node.filter(|node| matches!(node.tag_name(), Some("iframe" | "object")))
-    else {
-        return;
-    };
-    if operation == "discardFrame" {
-        discard(&tree, node.id());
-        return;
-    }
-    if !hosts_navigable(&node) {
-        // A `type` change can make a connected object stop representing a document.
-        if operation == "objectResourceChanged" {
-            discard(&tree, node.id());
-        }
-        return;
-    }
-    let Some(document) = document else { return };
-    if let Some(owner) = tree
-        .documents
-        .borrow()
-        .get(&document)
-        .and_then(|w| w.to_local(scope))
-    {
-        parent = owner;
-    }
-    if !parent
-        .get_slot::<FrameLink>()
-        .is_some_and(|link| link.active.get())
-    {
-        return;
-    }
-    if !connected_to(&node, document) {
-        discard(&tree, node.id());
-        return;
-    }
-    let cached = tree
-        .children
-        .borrow()
-        .get(&node.id())
-        .map(|child| child.context.clone());
-    let context = match cached {
-        Some(context) => context,
-        None => {
-            // Bound native contexts independently of the much larger DOM-node budget.
-            if tree.children.borrow().len() >= 256 {
-                if let Some(message) =
-                    v8::String::new(scope, "The document's iframe context limit was reached")
-                {
-                    let exception = v8::Exception::range_error(scope, message);
-                    scope.throw_exception(exception);
-                }
-                return;
-            }
-            let element = v8::Local::new(scope, arguments.get(2));
-            let Some(child) = create(scope, parent, &node, element, &tree, document, None) else {
-                return;
-            };
-            let context = child.context.clone();
-            tree.children.borrow_mut().insert(node.id(), child);
-            context
-        }
-    };
-    let child = v8::Local::new(scope, context);
     if operation == "frameWindow" {
         result.set(child.global(scope).into());
     } else if child.get_security_token(scope) == caller.get_security_token(scope) {
@@ -321,6 +233,81 @@ pub(super) fn dispatch(
             result.set(document);
         }
     }
+}
+
+/// The context of the frame element's document, which is created on first use. Discards it
+/// instead when the element has stopped representing a document.
+fn child_navigable<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    operation: &str,
+    arguments: &v8::FunctionCallbackArguments,
+    caller: v8::Local<'s, v8::Context>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let tree = caller
+        .get_slot::<FrameLink>()
+        .filter(|link| link.active.get())
+        .and_then(|link| link.tree.upgrade())?;
+    let id = arguments.get(1).uint32_value(scope)?;
+    let (node, document) = frame_element(caller, id)?;
+    if operation == "discardFrame" {
+        discard(&tree, node.id());
+        return None;
+    }
+    if !hosts_navigable(&node) {
+        // A `type` change can make a connected object stop representing a document.
+        if operation == "objectResourceChanged" {
+            discard(&tree, node.id());
+        }
+        return None;
+    }
+    let document = document?;
+    let owner = tree
+        .documents
+        .borrow()
+        .get(&document)
+        .and_then(|w| w.to_local(scope));
+    let parent = owner.unwrap_or(caller);
+    if !active(parent) {
+        return None;
+    }
+    if !connected_to(&node, document) {
+        discard(&tree, node.id());
+        return None;
+    }
+    let cached = tree
+        .children
+        .borrow()
+        .get(&node.id())
+        .map(|child| child.context.clone());
+    if let Some(context) = cached {
+        return Some(v8::Local::new(scope, context));
+    }
+    if tree.children.borrow().len() >= MAX_CHILD_CONTEXTS {
+        if let Some(message) =
+            v8::String::new(scope, "The document's iframe context limit was reached")
+        {
+            let exception = v8::Exception::range_error(scope, message);
+            scope.throw_exception(exception);
+        }
+        return None;
+    }
+    let element = v8::Local::new(scope, arguments.get(2));
+    let child = create(scope, parent, &node, element, &tree, document, None)?;
+    let context = child.context.clone();
+    tree.children.borrow_mut().insert(node.id(), child);
+    Some(v8::Local::new(scope, context))
+}
+
+/// The `iframe` or `object` behind a node handle, and the document that contains it.
+fn frame_element(context: v8::Local<v8::Context>, id: u32) -> Option<(NodeRef, Option<NodeId>)> {
+    let host = super::node_wrappers::host(context)?;
+    let state = host.borrow();
+    let node = state.nodes.get(&id).cloned()?;
+    if !matches!(node.tag_name(), Some("iframe" | "object")) {
+        return None;
+    }
+    let document = state.document_for(&node).map(|document| document.id());
+    Some((node, document))
 }
 
 /// An `object` has a content navigable only for a `data` resource that may be a document.

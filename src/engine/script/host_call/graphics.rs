@@ -1,57 +1,72 @@
 //! Fullscreen, media, font, and canvas host calls.
 
+use super::super::canvas_host;
 use super::*;
 
-pub(super) fn dispatch(
+pub(super) fn element_image_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if let Some(value) = super::super::canvas_host::element_images::dispatch(operation, args, state)
-    {
-        return Ok(Some(value));
-    }
-    if operation == "canvasTextEnvironment" {
-        return Ok(Some(canvas_text_environment::read(args, state)));
-    }
-    if operation == "canvasFilterParse" {
-        return Ok(Some(canvas_filter_environment::parse(args, state)));
-    }
-    if let Some(value) =
-        super::super::canvas_host::webgl::dispatch(operation, args, &mut state.webgl)?
-    {
-        return Ok(Some(value));
-    }
-    if let Some(value) =
-        super::super::canvas_host::webgpu::dispatch(operation, args, &mut state.webgpu)?
-    {
-        return Ok(Some(value));
-    }
-    if let Some(value) =
-        super::super::fullscreen_host::fullscreen_host_call(operation, args, state)?
-    {
-        return Ok(Some(value));
-    }
-    if let Some(value) = super::super::pointer_lock_host::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    if let Some(value) = super::super::media_host::media_host_call(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    if let Some(value) = font_host::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    #[cfg(windows)]
-    if let Some(value) = super::super::canvas_host::text::dispatch_owned(
+    Ok(canvas_host::element_images::dispatch(
+        operation, args, state,
+    ))
+}
+
+pub(super) fn canvas_environment_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    Ok(match operation {
+        "canvasTextEnvironment" => Some(canvas_text_environment::read(args, state)),
+        "canvasFilterParse" => Some(canvas_filter_environment::parse(args, state)),
+        _ => None,
+    })
+}
+
+pub(super) fn webgl_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    canvas_host::webgl::dispatch(operation, args, &mut state.webgl)
+}
+
+pub(super) fn webgpu_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    canvas_host::webgpu::dispatch(operation, args, &mut state.webgpu)
+}
+
+#[cfg(windows)]
+pub(super) fn canvas_text_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    canvas_host::text::dispatch_owned(
         operation,
         args,
         &mut state.canvas_text,
         &state.loaded_web_fonts,
-    )? {
-        return Ok(Some(value));
-    }
-    if let Some(value) = super::super::canvas_host::canvas_host_call(operation, args)? {
-        return Ok(Some(value));
-    }
+    )
+}
+
+pub(super) fn canvas_call(
+    operation: &str,
+    args: &[JsValue],
+    _: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    canvas_host::canvas_host_call(operation, args)
+}
+
+pub(super) fn canvas_presentation_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
     Ok(canvas_presentation::dispatch(operation, args, state))
 }

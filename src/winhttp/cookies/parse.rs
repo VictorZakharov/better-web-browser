@@ -30,104 +30,24 @@ pub(super) fn parse_cookie_internal(
     }
 
     let (pair, attributes) = assignment.split_once(';').unwrap_or((assignment, ""));
-    let (name, value) = pair.split_once('=').unwrap_or(("", pair));
-    let name = trim_whitespace(name);
-    let value = trim_whitespace(value);
-    if name.is_empty() && value.is_empty()
-        || name.len().saturating_add(value.len()) > MAX_COOKIE_PAIR_BYTES
-    {
-        return None;
-    }
+    let (name, value) = parse_pair(pair)?;
 
     let host = parsed.host.to_ascii_lowercase();
     let default_path = default_cookie_path(&parsed.path_and_query);
-    let mut domain_attribute = None;
-    let mut path_attribute = None;
-    let mut secure = false;
-    let mut http_only = false;
-    let mut same_site = SameSite::Default;
-    let mut max_age = None;
-    let mut expires_at = None;
-
-    for attribute in attributes.split(';') {
-        let (attribute_name, attribute_value) =
-            attribute.split_once('=').unwrap_or((attribute, ""));
-        let attribute_name = trim_whitespace(attribute_name);
-        let attribute_value = trim_whitespace(attribute_value);
-        if attribute_value.len() > MAX_ATTRIBUTE_VALUE_BYTES {
-            continue;
-        }
-
-        if attribute_name.eq_ignore_ascii_case("domain") {
-            if !attribute_value
-                .bytes()
-                .all(|byte| (0x01..=0x7f).contains(&byte))
-            {
-                return None;
-            }
-            let candidate = attribute_value
-                .strip_prefix('.')
-                .unwrap_or(attribute_value)
-                .to_ascii_lowercase();
-            domain_attribute = Some(candidate);
-        } else if attribute_name.eq_ignore_ascii_case("path") {
-            path_attribute = Some(if attribute_value.starts_with('/') {
-                attribute_value.to_string()
-            } else {
-                default_path.clone()
-            });
-        } else if attribute_name.eq_ignore_ascii_case("secure") {
-            secure = true;
-        } else if attribute_name.eq_ignore_ascii_case("httponly") {
-            http_only = true;
-        } else if attribute_name.eq_ignore_ascii_case("max-age") {
-            if let Some(parsed) = parse_max_age(attribute_value) {
-                max_age = Some(parsed);
-            }
-        } else if attribute_name.eq_ignore_ascii_case("expires") {
-            if let Some(parsed) = parse_cookie_date(attribute_value) {
-                expires_at = Some(clamp_expiry(parsed, now));
-            }
-        } else if attribute_name.eq_ignore_ascii_case("samesite") {
-            same_site = if attribute_value.eq_ignore_ascii_case("strict") {
-                SameSite::Strict
-            } else if attribute_value.eq_ignore_ascii_case("lax") {
-                SameSite::Lax
-            } else if attribute_value.eq_ignore_ascii_case("none") {
-                SameSite::None
-            } else {
-                SameSite::Default
-            };
-        }
-    }
-
-    let (domain, host_only) = apply_domain_attribute(&host, domain_attribute)?;
-    let path_attribute_present = path_attribute.is_some();
-    let path = path_attribute.unwrap_or(default_path);
-    if secure && !is_secure_url(parsed)
-        || http_only && !from_http
-        || same_site == SameSite::None && !secure
-    {
+    let mut attributes = Attributes::parse(attributes, &default_path, now)?;
+    let (domain, host_only) = apply_domain_attribute(&host, attributes.domain.take())?;
+    let path_attribute_present = attributes.path.is_some();
+    let path = attributes.path.take().unwrap_or(default_path);
+    if !attributes.are_allowed(parsed, from_http) {
         return None;
     }
-    if starts_with_ascii_case_insensitive(name, "__Secure-") && !secure
-        || starts_with_ascii_case_insensitive(name, "__Host-")
-            && (!secure || !host_only || !path_attribute_present || path != "/")
-        || name.is_empty()
-            && (starts_with_ascii_case_insensitive(value, "__Secure-")
-                || starts_with_ascii_case_insensitive(value, "__Host-"))
-    {
+    let secure = attributes.secure;
+    let is_host_cookie = secure && host_only && path_attribute_present && path == "/";
+    if !satisfies_prefix(name, value, secure, is_host_cookie) {
         return None;
     }
 
-    if let Some(max_age) = max_age {
-        expires_at = Some(match max_age {
-            MaxAge::Expired => UNIX_EPOCH,
-            MaxAge::Seconds(seconds) => now
-                .checked_add(Duration::from_secs(seconds).min(MAX_PERSISTENT_AGE))
-                .unwrap_or(now),
-        });
-    }
+    let expires_at = attributes.expiry(now);
     let expired = expires_at.is_some_and(|expires| expires <= now);
     Some((
         StoredCookie {
@@ -137,13 +57,131 @@ pub(super) fn parse_cookie_internal(
             path,
             secure,
             host_only,
-            http_only,
-            same_site,
+            http_only: attributes.http_only,
+            same_site: attributes.same_site,
             expires_at,
             creation: 0,
         },
         expired,
     ))
+}
+
+fn parse_pair(pair: &str) -> Option<(&str, &str)> {
+    let (name, value) = pair.split_once('=').unwrap_or(("", pair));
+    let name = trim_whitespace(name);
+    let value = trim_whitespace(value);
+    if name.is_empty() && value.is_empty()
+        || name.len().saturating_add(value.len()) > MAX_COOKIE_PAIR_BYTES
+    {
+        return None;
+    }
+
+    Some((name, value))
+}
+
+fn satisfies_prefix(name: &str, value: &str, secure: bool, is_host_cookie: bool) -> bool {
+    if name.is_empty() {
+        return !starts_with_ascii_case_insensitive(value, "__Secure-")
+            && !starts_with_ascii_case_insensitive(value, "__Host-");
+    }
+    (secure || !starts_with_ascii_case_insensitive(name, "__Secure-"))
+        && (is_host_cookie || !starts_with_ascii_case_insensitive(name, "__Host-"))
+}
+
+struct Attributes {
+    domain: Option<String>,
+    path: Option<String>,
+    secure: bool,
+    http_only: bool,
+    same_site: SameSite,
+    max_age: Option<MaxAge>,
+    expires_at: Option<SystemTime>,
+}
+
+impl Attributes {
+    /// Returns `None` when an attribute makes the whole cookie invalid.
+    fn parse(attributes: &str, default_path: &str, now: SystemTime) -> Option<Self> {
+        let mut parsed = Self {
+            domain: None,
+            path: None,
+            secure: false,
+            http_only: false,
+            same_site: SameSite::Default,
+            max_age: None,
+            expires_at: None,
+        };
+        for attribute in attributes.split(';') {
+            let (name, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+            let value = trim_whitespace(value);
+            if value.len() <= MAX_ATTRIBUTE_VALUE_BYTES {
+                parsed.set(trim_whitespace(name), value, default_path, now)?;
+            }
+        }
+        Some(parsed)
+    }
+
+    fn set(&mut self, name: &str, value: &str, default_path: &str, now: SystemTime) -> Option<()> {
+        if name.eq_ignore_ascii_case("domain") {
+            self.domain = Some(parse_domain(value)?);
+        } else if name.eq_ignore_ascii_case("path") {
+            let absolute = value.starts_with('/');
+            self.path = Some(if absolute { value } else { default_path }.to_string());
+        } else if name.eq_ignore_ascii_case("secure") {
+            self.secure = true;
+        } else if name.eq_ignore_ascii_case("httponly") {
+            self.http_only = true;
+        } else if name.eq_ignore_ascii_case("max-age") {
+            self.max_age = parse_max_age(value).or(self.max_age);
+        } else if name.eq_ignore_ascii_case("expires") {
+            let expiry = parse_cookie_date(value).map(|parsed| clamp_expiry(parsed, now));
+            self.expires_at = expiry.or(self.expires_at);
+        } else if name.eq_ignore_ascii_case("samesite") {
+            self.same_site = parse_same_site(value);
+        }
+        Some(())
+    }
+
+    fn are_allowed(&self, parsed: &ParsedUrl, from_http: bool) -> bool {
+        (!self.secure || is_secure_url(parsed))
+            && (!self.http_only || from_http)
+            && (self.same_site != SameSite::None || self.secure)
+    }
+
+    /// Max-Age takes precedence over Expires.
+    fn expiry(&self, now: SystemTime) -> Option<SystemTime> {
+        match self.max_age {
+            Some(MaxAge::Expired) => Some(UNIX_EPOCH),
+            Some(MaxAge::Seconds(seconds)) => Some(
+                now.checked_add(Duration::from_secs(seconds).min(MAX_PERSISTENT_AGE))
+                    .unwrap_or(now),
+            ),
+            None => self.expires_at,
+        }
+    }
+}
+
+fn parse_domain(value: &str) -> Option<String> {
+    if !value.bytes().all(|byte| (0x01..=0x7f).contains(&byte)) {
+        return None;
+    }
+    Some(
+        value
+            .strip_prefix('.')
+            .unwrap_or(value)
+            .to_ascii_lowercase(),
+    )
+}
+
+fn parse_same_site(value: &str) -> SameSite {
+    if value.eq_ignore_ascii_case("strict") {
+        SameSite::Strict
+    } else if value.eq_ignore_ascii_case("lax") {
+        SameSite::Lax
+    } else if value.eq_ignore_ascii_case("none") {
+        SameSite::None
+    } else {
+        SameSite::Default
+    }
 }
 
 fn apply_domain_attribute(host: &str, domain_attribute: Option<String>) -> Option<(String, bool)> {

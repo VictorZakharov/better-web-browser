@@ -68,6 +68,34 @@ fn decoder(parameters: &AudioCodecParameters) -> Result<Box<dyn AudioDecoder>, S
         .map_err(|error| format!("create elementary audio decoder: {error}"))
 }
 
+fn adts_decoder(rate: u32, channels: u32) -> Result<Box<dyn AudioDecoder>, String> {
+    let mut parameters = AudioCodecParameters::new();
+    parameters
+        .for_codec(CODEC_ID_AAC)
+        .with_sample_rate(rate)
+        .with_channels(symphonia::core::audio::Channels::Discrete(channels as u16));
+    decoder(&parameters)
+}
+
+fn planar_bytes(
+    decoded: &symphonia::core::audio::GenericAudioBufferRef<'_>,
+    skipped: usize,
+) -> Result<Vec<u8>, String> {
+    let mut planes = Vec::<Vec<f32>>::new();
+    decoded.copy_to_vecs_planar(&mut planes);
+    if planes.iter().flatten().any(|sample| !sample.is_finite()) {
+        return Err("audio decoder returned non-finite PCM".into());
+    }
+    Ok(planes
+        .iter()
+        .flat_map(|plane| {
+            plane[skipped..]
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+        })
+        .collect())
+}
+
 impl Decoder {
     pub(super) fn new(config: &Config) -> Result<Self, String> {
         validate(config, false)?;
@@ -112,55 +140,7 @@ impl Decoder {
         if let Framing::Flac { description } = &self.framing {
             return flac::decode(description, bytes, timestamp);
         }
-        let mut skip = 0;
-        let payload = match &mut self.framing {
-            Framing::Mp3 {
-                first,
-                skip: pending,
-            } => {
-                let header = mp3::header(bytes)?;
-                if *first {
-                    *pending = mp3::priming(bytes, &header)?;
-                    *first = false;
-                }
-                skip = *pending;
-                bytes
-            }
-            Framing::RawAac => {
-                if bytes[0] >> 5 == 7 {
-                    return Err("AAC raw_data_block terminates before any audio element".into());
-                }
-                bytes
-            }
-            Framing::Vorbis => {
-                if bytes[0] & 1 != 0 {
-                    return Err("Vorbis chunk requires an audio packet, not a header packet".into());
-                }
-                bytes
-            }
-            Framing::Adts { dimensions } => {
-                let frame = aac::adts(bytes)?;
-                let next = (frame.rate, frame.channels);
-                if dimensions.is_some_and(|old| old != next) {
-                    return Err("ADTS dimensions changed; configure a new decoder".into());
-                }
-                if dimensions.is_none() {
-                    let mut parameters = AudioCodecParameters::new();
-                    parameters
-                        .for_codec(CODEC_ID_AAC)
-                        .with_sample_rate(frame.rate)
-                        .with_channels(symphonia::core::audio::Channels::Discrete(
-                            frame.channels as u16,
-                        ));
-                    self.codec = Some(decoder(&parameters)?);
-                    *dimensions = Some(next);
-                }
-                frame.payload
-            }
-            Framing::Flac { description } => {
-                return flac::decode(description, bytes, timestamp);
-            }
-        };
+        let (payload, skip) = self.payload(bytes)?;
         let packet = PacketRef::new(0, Timestamp::ZERO, Duration::ZERO, payload);
         let decoded = self
             .codec
@@ -185,19 +165,7 @@ impl Decoder {
         if frames == skipped {
             return Ok(Vec::new());
         }
-        let mut planes = Vec::<Vec<f32>>::new();
-        decoded.copy_to_vecs_planar(&mut planes);
-        if planes.iter().flatten().any(|sample| !sample.is_finite()) {
-            return Err("audio decoder returned non-finite PCM".into());
-        }
-        let bytes = planes
-            .iter()
-            .flat_map(|plane| {
-                plane[skipped..]
-                    .iter()
-                    .flat_map(|sample| sample.to_le_bytes())
-            })
-            .collect();
+        let bytes = planar_bytes(&decoded, skipped)?;
         Ok(vec![Output {
             bytes,
             format: "f32-planar",
@@ -210,5 +178,44 @@ impl Decoder {
             channels: channels as u32,
             description: None,
         }])
+    }
+
+    /// The part of a packet that the codec decodes, and the frames to drop from its start.
+    fn payload<'a>(&mut self, bytes: &'a [u8]) -> Result<(&'a [u8], usize), String> {
+        match &mut self.framing {
+            Framing::Mp3 { first, skip } => {
+                let header = mp3::header(bytes)?;
+                if *first {
+                    *skip = mp3::priming(bytes, &header)?;
+                    *first = false;
+                }
+                return Ok((bytes, *skip));
+            }
+            Framing::RawAac => {
+                if bytes[0] >> 5 == 7 {
+                    return Err("AAC raw_data_block terminates before any audio element".into());
+                }
+            }
+            Framing::Vorbis => {
+                if bytes[0] & 1 != 0 {
+                    return Err("Vorbis chunk requires an audio packet, not a header packet".into());
+                }
+            }
+            Framing::Adts { dimensions } => {
+                let frame = aac::adts(bytes)?;
+                let next = (frame.rate, frame.channels);
+                if dimensions.is_some_and(|old| old != next) {
+                    return Err("ADTS dimensions changed; configure a new decoder".into());
+                }
+                if dimensions.is_none() {
+                    self.codec = Some(adts_decoder(frame.rate, frame.channels)?);
+                    *dimensions = Some(next);
+                }
+                return Ok((frame.payload, 0));
+            }
+            // `decode` gives these packets to the FLAC decoder.
+            Framing::Flac { .. } => {}
+        }
+        Ok((bytes, 0))
     }
 }

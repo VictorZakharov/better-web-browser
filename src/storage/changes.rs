@@ -47,6 +47,35 @@ impl LocalStorage {
         Ok(changes)
     }
 
+    /// Applies every mutation, records its change when asked to, and saves the result.
+    fn apply_all(
+        &self,
+        state: &mut LocalStorageState,
+        origin: &str,
+        mutations: &[StorageMutation],
+        mut changes: Option<&mut Vec<StorageChange>>,
+    ) -> Result<bool, StorageError> {
+        let mut changed = false;
+        for mutation in mutations {
+            // Keep the existing bool-only path free of record allocations.
+            let record = changes
+                .as_ref()
+                .map(|_| StorageChange::before(state.origins.get(origin), &mutation.operation));
+            if apply_to_origin(&mut state.origins, origin.to_owned(), mutation)? {
+                changed = true;
+                if let (Some(records), Some(mut record)) = (changes.as_mut(), record) {
+                    record.version = state.origins[origin].version();
+                    records.push(record);
+                }
+            }
+        }
+        if changed && let Some(path) = &self.path {
+            let bytes = persistence::encode(state)?;
+            persistence::write(path, &bytes)?;
+        }
+        Ok(changed)
+    }
+
     pub(super) fn transact(
         &self,
         url: &str,
@@ -67,40 +96,13 @@ impl LocalStorage {
         // Capture old values and persist under the same lock. A subsequent writer cannot
         // change a record's oldValue, and a failed flush cannot leak an observable change.
         let previous = state.origins.get(&origin).cloned();
-        let result = (|| {
-            let mut changed = false;
-            for mutation in mutations {
-                // Keep the existing bool-only path free of record allocations.
-                let record = changes.as_ref().map(|_| {
-                    StorageChange::before(state.origins.get(&origin), &mutation.operation)
-                });
-                if apply_to_origin(&mut state.origins, origin.clone(), mutation)? {
-                    changed = true;
-                    if let (Some(records), Some(mut record)) = (changes.as_mut(), record) {
-                        record.version = state.origins[&origin].version();
-                        records.push(record);
-                    }
-                }
-            }
-            if changed && let Some(path) = &self.path {
-                let bytes = persistence::encode(&state)?;
-                persistence::write(path, &bytes)?;
-            }
-            Ok(changed)
-        })();
+        let result = self.apply_all(&mut state, &origin, mutations, changes.as_deref_mut());
         match result {
             Err(error) => {
                 if let Some(records) = changes {
                     records.clear();
                 }
-                match previous {
-                    Some(area) => {
-                        state.origins.insert(origin.clone(), area);
-                    }
-                    None => {
-                        state.origins.remove(&origin);
-                    }
-                }
+                restore(&mut state, &origin, previous);
                 if matches!(error, StorageError::Stale(_)) {
                     return Err(StorageError::Stale(
                         state
@@ -113,6 +115,17 @@ impl LocalStorage {
                 Err(error)
             }
             success => success,
+        }
+    }
+}
+
+fn restore(state: &mut LocalStorageState, origin: &str, previous: Option<StorageAreaState>) {
+    match previous {
+        Some(area) => {
+            state.origins.insert(origin.to_owned(), area);
+        }
+        None => {
+            state.origins.remove(origin);
         }
     }
 }

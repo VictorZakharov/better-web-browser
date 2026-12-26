@@ -298,6 +298,9 @@ pub(super) unsafe extern "system" fn window_proc(
         return DefWindowProcW(window, message, wparam, lparam);
     }
     let state = &mut *state_pointer;
+    if let Some(result) = dispatch_view_message(state, window, message, wparam, lparam) {
+        return result;
+    }
     match message {
         WM_CREATE => {
             if state.create().is_err() {
@@ -306,59 +309,10 @@ pub(super) unsafe extern "system" fn window_proc(
                 0
             }
         }
-        WM_GETMINMAXINFO => {
-            let info = &mut *(lparam as *mut MinMaxInfo);
-            info.min_track_size = Point {
-                x: state.scale(600),
-                y: state.scale(window_height_dip(state.view.processes.len())),
-            };
-            0
-        }
-        WM_SIZE => {
-            state.position_end_process_button();
-            InvalidateRect(window, null(), 0);
-            0
-        }
-        WM_DPICHANGED => {
-            let dpi = (wparam & 0xffff) as u32;
-            let suggested = &*(lparam as *const Rect);
-            SetWindowPos(
-                window,
-                null_mut(),
-                suggested.left,
-                suggested.top,
-                suggested.width(),
-                suggested.height(),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            if state.apply_dpi(dpi).is_err() {
-                return -1;
-            }
-            state.position_end_process_button();
-            InvalidateRect(window, null(), 0);
-            0
-        }
-        WM_COMMAND if wparam & 0xffff == ID_TASK_END_PROCESS => {
-            state.request_selected_renderer_termination();
-            0
-        }
-        WM_LBUTTONUP => {
-            let point = Point {
-                x: (lparam as u16) as i16 as i32,
-                y: ((lparam >> 16) as u16) as i16 as i32,
-            };
-            state.select_process_at(point);
-            0
-        }
         WM_TIMER => {
             state.refresh();
             0
         }
-        WM_PAINT => {
-            state.paint();
-            0
-        }
-        WM_ERASEBKGND => 1,
         WM_CLOSE => {
             DestroyWindow(window);
             0
@@ -378,6 +332,61 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         _ => DefWindowProcW(window, message, wparam, lparam),
     }
+}
+
+/// Handles the messages that lay out, paint and operate the process list.
+unsafe fn dispatch_view_message(
+    state: &mut TaskManagerState,
+    window: Hwnd,
+    message: u32,
+    wparam: Wparam,
+    lparam: Lparam,
+) -> Option<Lresult> {
+    match message {
+        WM_GETMINMAXINFO => {
+            let info = &mut *(lparam as *mut MinMaxInfo);
+            info.min_track_size = Point {
+                x: state.scale(600),
+                y: state.scale(window_height_dip(state.view.processes.len())),
+            };
+        }
+        WM_SIZE => {
+            state.position_end_process_button();
+            InvalidateRect(window, null(), 0);
+        }
+        WM_DPICHANGED => {
+            let dpi = (wparam & 0xffff) as u32;
+            let suggested = &*(lparam as *const Rect);
+            SetWindowPos(
+                window,
+                null_mut(),
+                suggested.left,
+                suggested.top,
+                suggested.width(),
+                suggested.height(),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if state.apply_dpi(dpi).is_err() {
+                return Some(-1);
+            }
+            state.position_end_process_button();
+            InvalidateRect(window, null(), 0);
+        }
+        WM_COMMAND if wparam & 0xffff == ID_TASK_END_PROCESS => {
+            state.request_selected_renderer_termination();
+        }
+        WM_LBUTTONUP => {
+            let point = Point {
+                x: (lparam as u16) as i16 as i32,
+                y: ((lparam >> 16) as u16) as i16 as i32,
+            };
+            state.select_process_at(point);
+        }
+        WM_PAINT => state.paint(),
+        WM_ERASEBKGND => return Some(1),
+        _ => return None,
+    }
+    Some(0)
 }
 
 #[cfg(test)]

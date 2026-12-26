@@ -2,6 +2,7 @@
 //! independently of response completion. Disconnected or disabled owners contribute no rules.
 //! https://drafts.csswg.org/cssom/#document-css-style-sheets
 use super::*;
+use crate::engine::css::imports::{self, Import};
 #[cfg(test)]
 mod tests;
 
@@ -18,106 +19,89 @@ pub(super) fn append(
         .filter_map(|source| source.owner_url.as_deref().map(|url| (url, source)))
         .collect();
     for node in Node::descendants(root) {
-        if !matches!(node.tag_name(), Some("style" | "link")) || Node::sheet_disabled(&node) {
-            continue;
-        }
-        if node
-            .attr("type")
-            .is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("text/css"))
+        if !matches!(node.tag_name(), Some("style" | "link"))
+            || Node::sheet_disabled(&node)
+            || !is_css(&node)
         {
             continue;
         }
         let overrides = node.sheet_overrides();
-        let own = overrides.iter().find(|s| s.path.is_empty());
-        if own
-            .map(|s| s.media.clone())
-            .or_else(|| node.attr("media"))
-            .is_some_and(|query| {
-                !query.trim().is_empty()
-                    && !media::media_matches_for_environment(&query, environment)
-            })
-        {
+        let own = overrides.iter().find(|sheet| sheet.path.is_empty());
+        let media = own.map(|sheet| sheet.media.clone());
+        if !media_applies(media.or_else(|| node.attr("media")), environment) {
             continue;
         }
-        let (mut source, sheet_base, mut imports) = if node.tag_name() == Some("style") {
-            let source = node.text_content();
-            let imports = crate::engine::css::imports::parse(&source);
-            (source, base_url.to_string(), imports)
-        } else {
-            if !node
-                .attr("rel")
-                .unwrap_or_default()
-                .split_ascii_whitespace()
-                .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
-            {
-                continue;
-            }
-            let Some(url) = node
-                .attr("href")
-                .filter(|href| !href.trim().is_empty())
-                .and_then(|href| crate::engine::css::imports::resolve(base_url, &href))
-            else {
-                continue;
-            };
-            let Some(resource) = loaded.get(url.as_str()) else {
-                continue;
-            };
-            (
-                resource.source.clone(),
-                resource.base_url.clone(),
-                resource.imports.clone(),
-            )
+        let Some(mut content) = OwnedContent::of(&node, base_url, &loaded) else {
+            continue;
         };
         if let Some(own) = own {
-            source.clone_from(&own.source);
-            imports = crate::engine::css::imports::parse(&source);
+            content.replace_text(own.source.clone());
         }
-        let owner = inputs.len() as u32;
         let implicit_scope_root = node
             .parent()
             .filter(|parent| parent.element().is_some())
             .map(|parent| parent.id())
             .or_else(|| default_scope_root(root));
         let expansion = crate::engine::css::imports::expand_owned(
-            &sheet_base,
-            &imports,
+            &content.base_url,
+            &content.imports,
             resources,
             environment,
             &overrides,
         );
-        let mut declarations = expansion.layer_declarations.into_iter().peekable();
-        for (index, imported) in expansion.sheets.into_iter().enumerate() {
-            while declarations.peek().is_some_and(|(at, _)| *at == index) {
-                let (_, layer) = declarations.next().unwrap();
-                inputs.push(SheetInput::layer_marker(
-                    import_owner_path(&layer, owner),
-                    scope,
-                ));
-            }
-            inputs.push(SheetInput {
-                source: imported.source.clone(),
-                base_url: imported.base_url.clone(),
-                scope,
-                implicit_scope_root,
-                layer_prefix: import_owner_path(&imported.layer_prefix, owner),
-                import_scope_prefixes: imported.scope_prefixes,
-                declared_layer: None,
-            });
+        let sheet = SheetInput::new(content.source, content.base_url, scope, implicit_scope_root);
+        append_with_imports(inputs, expansion, sheet);
+    }
+}
+
+fn is_css(owner: &NodeRef) -> bool {
+    owner
+        .attr("type")
+        .is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
+}
+
+fn media_applies(query: Option<String>, environment: MediaEnvironment) -> bool {
+    query.is_none_or(|query| {
+        query.trim().is_empty() || media::media_matches_for_environment(&query, environment)
+    })
+}
+
+/// The text of a `style` element's sheet, or of the sheet a `link` element loaded.
+struct OwnedContent {
+    source: String,
+    base_url: String,
+    imports: Vec<Import>,
+}
+
+impl OwnedContent {
+    fn of(
+        node: &NodeRef,
+        base_url: &str,
+        loaded: &HashMap<&str, &StylesheetSource>,
+    ) -> Option<Self> {
+        if node.tag_name() == Some("style") {
+            let mut content = Self {
+                source: String::new(),
+                base_url: base_url.to_string(),
+                imports: Vec::new(),
+            };
+            content.replace_text(node.text_content());
+            return Some(content);
         }
-        for (_, layer) in declarations {
-            inputs.push(SheetInput::layer_marker(
-                import_owner_path(&layer, owner),
-                scope,
-            ));
-        }
-        inputs.push(SheetInput {
-            source,
-            base_url: sheet_base,
-            scope,
-            implicit_scope_root,
-            layer_prefix: Vec::new(),
-            import_scope_prefixes: Vec::new(),
-            declared_layer: None,
-        });
+        let rel = node.attr("rel")?;
+        rel.split_ascii_whitespace()
+            .find(|rel| rel.eq_ignore_ascii_case("stylesheet"))?;
+        let href = node.attr("href").filter(|href| !href.trim().is_empty())?;
+        let resource = loaded.get(imports::resolve(base_url, &href)?.as_str())?;
+        Some(Self {
+            source: resource.source.clone(),
+            base_url: resource.base_url.clone(),
+            imports: resource.imports.clone(),
+        })
+    }
+
+    fn replace_text(&mut self, source: String) {
+        self.imports = imports::parse(&source);
+        self.source = source;
     }
 }

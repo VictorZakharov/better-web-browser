@@ -18,52 +18,8 @@ impl DocumentRuntime {
         }
         // The DOM activation target, not the presence of a text paint command, owns a link.
         // This also covers block anchors, images, padding and nested inline descendants.
-        let link = self.link_for_node(&target.node);
-        if let Some(url) = link {
-            let disposition = navigation_disposition(input);
-            let current = self
-                .script_runtime
-                .as_ref()
-                .map(ScriptRuntime::document_url)
-                .unwrap_or_else(|| self.page.source_url.clone());
-            if disposition == NavigationDisposition::CurrentTab
-                && crate::engine::fragment_navigation::is_same_document(&current, &url)
-            {
-                if self.script_runtime.is_some() {
-                    let fragment =
-                        self.dispatch_user_input(UserInputEvent::FragmentNavigation {
-                            url: url.clone(),
-                        })?;
-                    merge_outcome(outcome, fragment.outcome, self.page.dom.document.id());
-                } else {
-                    outcome.viewport_scroll_y =
-                        crate::engine::fragment_navigation::scroll_to_fragment(
-                            &self.page.dom.document,
-                            &url,
-                            &self.layout.node_bounds,
-                            &self.layout.scroll_boxes,
-                            self.layout.content_height - self.viewport.height,
-                        );
-                    if let Some(y) = outcome.viewport_scroll_y {
-                        self.page.dom.document.scroll_offset.set((0.0, y));
-                    }
-                    if current != url {
-                        outcome.history_actions.push(
-                            crate::engine::script::ScriptHistoryAction::Update {
-                                url: url.clone(),
-                                replace: false,
-                                state: None,
-                                scroll_y: self.page.dom.document.scroll_offset.get().1.max(0.0),
-                            },
-                        );
-                    }
-                    outcome.request_full_render();
-                }
-                self.reader.source_url.clone_from(&url);
-                self.page.source_url = url;
-                return Ok(None);
-            }
-            return Ok(Some((url, disposition)));
+        if let Some(url) = self.link_for_node(&target.node) {
+            return self.follow_link(url, navigation_disposition(input), outcome);
         }
         let Some(control) = target.control.as_ref() else {
             return Ok(None);
@@ -73,28 +29,7 @@ impl DocumentRuntime {
             return Ok(None);
         }
         if control.kind == ControlKind::Reset {
-            let Some(form_id) = control.form_id else {
-                return Ok(None);
-            };
-            let Some(form_node) = self.page.dom.find_node(form_id) else {
-                return Ok(None);
-            };
-            let reset = self.dispatch_user_input(UserInputEvent::Simple {
-                target: form_node.clone(),
-                event_type: "reset",
-                bubbles: true,
-                cancelable: true,
-            })?;
-            merge_outcome(outcome, reset.outcome, self.page.dom.document.id());
-            if self.script_runtime.is_none() && reset.default_allowed {
-                // No listeners exist scriptless; the event dispatch above is a
-                // no-op, so reset authoritative state directly on success.
-                crate::engine::dom::node::control_reset::reset_owned_controls(
-                    &form_node,
-                    &self.page.dom.document,
-                );
-                outcome.request_full_render();
-            }
+            self.reset_form(control.form_id, outcome)?;
             return Ok(None);
         }
         if !matches!(control.kind, ControlKind::Submit) {
@@ -104,6 +39,92 @@ impl DocumentRuntime {
             return Ok(None);
         };
         self.submit_form(form_id, Some(control.node_id), outcome)
+    }
+
+    /// Returns the navigation of a link, or moves within the document when it only names a
+    /// fragment of it.
+    fn follow_link(
+        &mut self,
+        url: String,
+        disposition: NavigationDisposition,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<Option<(String, NavigationDisposition)>, String> {
+        let current = self
+            .script_runtime
+            .as_ref()
+            .map(ScriptRuntime::document_url)
+            .unwrap_or_else(|| self.page.source_url.clone());
+        if disposition != NavigationDisposition::CurrentTab
+            || !crate::engine::fragment_navigation::is_same_document(&current, &url)
+        {
+            return Ok(Some((url, disposition)));
+        }
+        if self.script_runtime.is_some() {
+            let fragment =
+                self.dispatch_user_input(UserInputEvent::FragmentNavigation { url: url.clone() })?;
+            merge_outcome(outcome, fragment.outcome, self.page.dom.document.id());
+        } else {
+            self.follow_scriptless_fragment(&current, &url, outcome);
+        }
+        self.reader.source_url.clone_from(&url);
+        self.page.source_url = url;
+        Ok(None)
+    }
+
+    fn follow_scriptless_fragment(
+        &mut self,
+        current: &str,
+        url: &String,
+        outcome: &mut ScriptOutcome,
+    ) {
+        outcome.viewport_scroll_y = crate::engine::fragment_navigation::scroll_to_fragment(
+            &self.page.dom.document,
+            url,
+            &self.layout.node_bounds,
+            &self.layout.scroll_boxes,
+            self.layout.content_height - self.viewport.height,
+        );
+        if let Some(y) = outcome.viewport_scroll_y {
+            self.page.dom.document.scroll_offset.set((0.0, y));
+        }
+        if current != url {
+            outcome
+                .history_actions
+                .push(crate::engine::script::ScriptHistoryAction::Update {
+                    url: url.clone(),
+                    replace: false,
+                    state: None,
+                    scroll_y: self.page.dom.document.scroll_offset.get().1.max(0.0),
+                });
+        }
+        outcome.request_full_render();
+    }
+
+    fn reset_form(
+        &mut self,
+        form_id: Option<NodeId>,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<(), String> {
+        let Some(form_node) = form_id.and_then(|form_id| self.page.dom.find_node(form_id)) else {
+            return Ok(());
+        };
+        let reset = self.dispatch_user_input(UserInputEvent::Simple {
+            target: form_node.clone(),
+            event_type: "reset",
+            bubbles: true,
+            cancelable: true,
+        })?;
+        merge_outcome(outcome, reset.outcome, self.page.dom.document.id());
+        if self.script_runtime.is_none() && reset.default_allowed {
+            // No listeners exist scriptless; the event dispatch above is a
+            // no-op, so reset authoritative state directly on success.
+            crate::engine::dom::node::control_reset::reset_owned_controls(
+                &form_node,
+                &self.page.dom.document,
+            );
+            outcome.request_full_render();
+        }
+        Ok(())
     }
 
     pub(super) fn keyboard_default_action(

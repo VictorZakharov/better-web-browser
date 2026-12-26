@@ -88,6 +88,84 @@ impl ChildListInvalidation {
         }
         index
     }
+
+    /// What a changed position of one of `parent`'s children can reach below that child, or
+    /// `None` when that is every element.
+    fn reach_below(&self, parent: &NodeRef) -> Option<ChildReach<'_>> {
+        let ancestry =
+            std::iter::successors(Some(parent.clone()), |node| node.parent()).collect::<Vec<_>>();
+        let on_path = |key: &SubjectKey| ancestry.iter().any(|node| key.may_match(node));
+        let mut anchored = Vec::new();
+        let mut unanchored = HashSet::new();
+        for rule in &self.ancestor_rules {
+            if !rule.outer.iter().all(on_path) {
+                continue;
+            }
+            match &rule.anchors {
+                Some(anchors) => anchored.push((anchors.as_slice(), rule.subject.as_ref())),
+                None => {
+                    unanchored.insert(rule.subject.as_ref()?);
+                }
+            }
+        }
+        Some(ChildReach {
+            anchored,
+            unanchored_index: KeyIndex::new(unanchored.clone()),
+            unanchored,
+        })
+    }
+}
+
+/// The rules that can match differently below a child whose sibling position changed.
+struct ChildReach<'a> {
+    /// Anchor keys the child must match, and the subject key of the rule if it has one.
+    anchored: Vec<(&'a [SubjectKey], Option<&'a SubjectKey>)>,
+    /// Subject keys of rules that any child can be the anchor of.
+    unanchored: HashSet<&'a SubjectKey>,
+    unanchored_index: KeyIndex<'a>,
+}
+
+impl ChildReach<'_> {
+    /// Adds the roots for a child that stayed. `positional` says whether rules read the
+    /// position of the child itself.
+    fn restyle_kept_child(
+        &self,
+        child: &NodeRef,
+        positional: bool,
+        subtrees: &mut Vec<NodeRef>,
+        elements: &mut Vec<NodeRef>,
+    ) {
+        let mut subjects = HashSet::new();
+        for (anchors, subject) in &self.anchored {
+            if !anchors.iter().any(|anchor| anchor.may_match(child)) {
+                continue;
+            }
+            let Some(subject) = subject else {
+                subtrees.push(child.clone());
+                return;
+            };
+            subjects.insert(*subject);
+        }
+        if positional && child.element().is_some() {
+            elements.push(child.clone());
+        }
+        if !subjects.is_empty() {
+            subjects.extend(&self.unanchored);
+            push_matches(child, &KeyIndex::new(subjects), elements);
+        } else if !self.unanchored.is_empty() {
+            push_matches(child, &self.unanchored_index, elements);
+        }
+    }
+}
+
+fn widen_to_grandparents(parents: &[NodeId], subtrees: &mut [NodeRef]) {
+    for &id in parents {
+        if let Some(root) = subtrees.iter_mut().find(|root| root.id() == id)
+            && let Some(grandparent) = root.parent()
+        {
+            *root = grandparent;
+        }
+    }
 }
 
 impl StyleSet {
@@ -103,13 +181,7 @@ impl StyleSet {
     ) {
         let index = &self.compiled.child_list_invalidation;
         if index.empty_siblings {
-            for &id in parents {
-                if let Some(position) = subtrees.iter().position(|root| root.id() == id)
-                    && let Some(grandparent) = subtrees[position].parent()
-                {
-                    subtrees[position] = grandparent;
-                }
-            }
+            widen_to_grandparents(parents, subtrees);
             return;
         }
         if index.unbounded || parents.is_empty() {
@@ -129,66 +201,17 @@ impl StyleSet {
             {
                 continue;
             }
-            let ancestry = std::iter::successors(Some(parent.clone()), |node| node.parent())
-                .collect::<Vec<_>>();
-            let rules = index
-                .ancestor_rules
-                .iter()
-                .filter(|rule| {
-                    rule.outer
-                        .iter()
-                        .all(|key| ancestry.iter().any(|node| key.may_match(node)))
-                })
-                .collect::<Vec<_>>();
-            if rules
-                .iter()
-                .any(|rule| rule.anchors.is_none() && rule.subject.is_none())
-            {
-                // Any element below any child may match anew; keep the parent's subtree.
+            // Without a reach, any element below any child may match anew; keep the subtree.
+            let Some(reach) = index.reach_below(&parent) else {
                 continue;
-            }
-            let unanchored_subjects = rules
-                .iter()
-                .filter(|rule| rule.anchors.is_none())
-                .filter_map(|rule| rule.subject.as_ref())
-                .collect::<HashSet<_>>();
-            let unanchored = KeyIndex::new(unanchored_subjects.clone());
+            };
             subtrees.retain(|root| root.id() != id);
             elements.push(parent.clone());
             for child in parent.children.borrow().iter() {
                 if !self.styles.contains_key(&child.id()) || removed.contains(&child.id()) {
                     subtrees.push(child.clone());
-                    continue;
-                }
-                let mut subjects = HashSet::new();
-                let mut whole = false;
-                for rule in &rules {
-                    let Some(anchors) = &rule.anchors else {
-                        continue;
-                    };
-                    if anchors.iter().any(|anchor| anchor.may_match(child)) {
-                        match &rule.subject {
-                            Some(subject) => {
-                                subjects.insert(subject);
-                            }
-                            None => whole = true,
-                        }
-                    }
-                }
-                if whole {
-                    subtrees.push(child.clone());
-                    continue;
-                }
-                if children && child.element().is_some() {
-                    elements.push(child.clone());
-                }
-                if subjects.is_empty() {
-                    if !unanchored_subjects.is_empty() {
-                        push_matches(child, &unanchored, elements);
-                    }
                 } else {
-                    subjects.extend(&unanchored_subjects);
-                    push_matches(child, &KeyIndex::new(subjects), elements);
+                    reach.restyle_kept_child(child, children, subtrees, elements);
                 }
             }
         }

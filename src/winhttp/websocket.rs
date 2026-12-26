@@ -15,6 +15,11 @@ use std::io;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
+mod handshake;
+use handshake::{
+    accepted_protocol, check_client, open_upgrade_request, send_handshake, valid_protocols,
+};
+
 const RECEIVE_CHUNK_BYTES: usize = 32 * 1024;
 const BINARY_MESSAGE: u32 = 0;
 const BINARY_FRAGMENT: u32 = 1;
@@ -128,110 +133,15 @@ impl HttpClient {
         protocols: &[String],
     ) -> Result<WebSocketOpenResult, String> {
         let url = SocketUrl::parse(raw_url)?;
-        if protocols.len() > 32
-            || protocols.iter().any(|protocol| !valid_protocol(protocol))
-            || protocols.iter().enumerate().any(|(index, protocol)| {
-                protocols[..index].iter().any(|earlier| earlier == protocol)
-            })
-        {
+        if !valid_protocols(protocols) {
             return Err("Invalid WebSocket subprotocol list".into());
         }
-        let document = url::Url::parse(document_url).map_err(|_| "Invalid document origin")?;
-        if !matches!(document.scheme(), "http" | "https") {
-            return Err("WebSocket requires a network document origin".into());
-        }
-        if document.scheme() == "https" && url.transport.scheme != "https" {
-            return Err("Mixed-content WebSocket was blocked".into());
-        }
-        if !policy.allows_url("connect-src", &url.public, 0) {
-            return Err("Content Security Policy blocked the WebSocket connection".into());
-        }
-        if origin != "null" && origin != document.origin().ascii_serialization() {
-            return Err("WebSocket client origin does not match its document".into());
-        }
+        check_client(&url, document_url, origin, policy)?;
         let connection = self.connection(&url.transport)?;
-        let verb = wide("GET");
-        let object = wide(&url.transport.path_and_query);
-        let request = InternetHandle::new(unsafe {
-            WinHttpOpenRequest(
-                connection.0,
-                verb.as_ptr(),
-                object.as_ptr(),
-                null(),
-                null(),
-                null(),
-                if url.transport.scheme == "https" {
-                    WINHTTP_FLAG_SECURE
-                } else {
-                    0
-                },
-            )
-        })?;
-        configure_request(request.0).map_err(|error| error.to_string())?;
-        check(
-            unsafe {
-                WinHttpSetOption(
-                    request.0,
-                    WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
-                    null_mut(),
-                    0,
-                )
-            },
-            "enable WebSocket upgrade",
-        )?;
-        let mut headers = format!("Origin: {origin}\r\n");
-        if !protocols.is_empty() {
-            headers.push_str("Sec-WebSocket-Protocol: ");
-            headers.push_str(&protocols.join(", "));
-            headers.push_str("\r\n");
-        }
-        let http_url = url.public.replacen(
-            if url.transport.scheme == "https" {
-                "wss:"
-            } else {
-                "ws:"
-            },
-            if url.transport.scheme == "https" {
-                "https:"
-            } else {
-                "http:"
-            },
-            1,
-        );
-        let mut cookie_request =
-            FetchRequest::script(&http_url, document_url).map_err(|error| error.to_string())?;
-        cookie_request.credentials = CredentialsMode::Include;
-        if let Some(cookies) = self.cookie_header_value(&cookie_request)? {
-            headers.push_str("Cookie: ");
-            headers.push_str(&cookies);
-            headers.push_str("\r\n");
-        }
-        let headers = wide(&headers);
-        check(
-            unsafe {
-                WinHttpSendRequest(
-                    request.0,
-                    headers.as_ptr(),
-                    (headers.len() - 1) as u32,
-                    null_mut(),
-                    0,
-                    0,
-                    0,
-                )
-            },
-            "send WebSocket opening handshake",
-        )?;
-        check(
-            unsafe { WinHttpReceiveResponse(request.0, null_mut()) },
-            "receive WebSocket opening handshake",
-        )?;
-        if query_status(request.0)? != 101 {
-            return Err("WebSocket server did not accept the opening handshake".into());
-        }
-        let protocol = selected_protocol(&query_raw_headers(request.0)?)?;
-        if !protocol.is_empty() && !protocols.contains(&protocol) {
-            return Err("WebSocket server selected an unoffered subprotocol".into());
-        }
+        let request = open_upgrade_request(&connection, &url.transport)?;
+        let headers = self.handshake_headers(&url, document_url, origin, protocols)?;
+        send_handshake(&request, &headers)?;
+        let protocol = accepted_protocol(&request, protocols)?;
         let socket = InternetHandle::new(unsafe { WinHttpWebSocketCompleteUpgrade(request.0, 0) })?;
         Ok(WebSocketOpenResult {
             connection: WebSocketConnection {
@@ -240,6 +150,44 @@ impl HttpClient {
             },
             protocol,
         })
+    }
+
+    fn handshake_headers(
+        &self,
+        url: &SocketUrl,
+        document_url: &str,
+        origin: &str,
+        protocols: &[String],
+    ) -> Result<String, String> {
+        let mut headers = format!("Origin: {origin}\r\n");
+        if !protocols.is_empty() {
+            headers.push_str("Sec-WebSocket-Protocol: ");
+            headers.push_str(&protocols.join(", "));
+            headers.push_str("\r\n");
+        }
+        if let Some(cookies) = self.websocket_cookies(url, document_url)? {
+            headers.push_str("Cookie: ");
+            headers.push_str(&cookies);
+            headers.push_str("\r\n");
+        }
+        Ok(headers)
+    }
+
+    fn websocket_cookies(
+        &self,
+        url: &SocketUrl,
+        document_url: &str,
+    ) -> Result<Option<String>, String> {
+        let (socket_scheme, http_scheme) = if url.transport.scheme == "https" {
+            ("wss:", "https:")
+        } else {
+            ("ws:", "http:")
+        };
+        let http_url = url.public.replacen(socket_scheme, http_scheme, 1);
+        let mut cookie_request =
+            FetchRequest::script(&http_url, document_url).map_err(|error| error.to_string())?;
+        cookie_request.credentials = CredentialsMode::Include;
+        self.cookie_header_value(&cookie_request)
     }
 }
 
@@ -272,38 +220,9 @@ impl WebSocketConnection {
         let mut expected_kind = None;
         loop {
             let mut chunk = [0_u8; RECEIVE_CHUNK_BYTES];
-            let mut bytes_read = 0;
-            let mut kind = 0;
-            let result = unsafe {
-                WinHttpWebSocketReceive(
-                    self.handle.0,
-                    chunk.as_mut_ptr().cast(),
-                    chunk.len() as u32,
-                    &mut bytes_read,
-                    &mut kind,
-                )
-            };
-            socket_result(result, "receive WebSocket message")?;
+            let (kind, bytes_read) = self.receive_buffer(&mut chunk)?;
             if kind == CLOSE_BUFFER {
-                let mut code = 1005_u16;
-                let mut reason = [0_u8; 123];
-                let mut reason_length = 0_u32;
-                let result = unsafe {
-                    WinHttpWebSocketQueryCloseStatus(
-                        self.handle.0,
-                        &mut code,
-                        reason.as_mut_ptr().cast(),
-                        reason.len() as u32,
-                        &mut reason_length,
-                    )
-                };
-                socket_result(result, "read WebSocket close status")?;
-                let reason = std::str::from_utf8(&reason[..reason_length as usize])
-                    .map_err(|_| "WebSocket close reason was not UTF-8")?;
-                return Ok(WebSocketFrame::Close {
-                    code,
-                    reason: reason.to_string(),
-                });
+                return self.close_frame();
             }
             let binary = match kind {
                 BINARY_MESSAGE | BINARY_FRAGMENT => true,
@@ -314,10 +233,10 @@ impl WebSocketConnection {
                 return Err("WebSocket fragments changed message type".into());
             }
             expected_kind = Some(binary);
-            if assembled.len() + bytes_read as usize > MAX_WEBSOCKET_MESSAGE_BYTES {
+            if assembled.len() + bytes_read > MAX_WEBSOCKET_MESSAGE_BYTES {
                 return Err("WebSocket message exceeds the browser limit".into());
             }
-            assembled.extend_from_slice(&chunk[..bytes_read as usize]);
+            assembled.extend_from_slice(&chunk[..bytes_read]);
             if kind == BINARY_FRAGMENT || kind == UTF8_FRAGMENT {
                 continue;
             }
@@ -329,6 +248,44 @@ impl WebSocketConnection {
                     .map_err(|_| "WebSocket text message was not UTF-8".into())
             };
         }
+    }
+
+    fn receive_buffer(&self, chunk: &mut [u8]) -> Result<(u32, usize), String> {
+        let mut bytes_read = 0;
+        let mut kind = 0;
+        let result = unsafe {
+            WinHttpWebSocketReceive(
+                self.handle.0,
+                chunk.as_mut_ptr().cast(),
+                chunk.len() as u32,
+                &mut bytes_read,
+                &mut kind,
+            )
+        };
+        socket_result(result, "receive WebSocket message")?;
+        Ok((kind, bytes_read as usize))
+    }
+
+    fn close_frame(&self) -> Result<WebSocketFrame, String> {
+        let mut code = 1005_u16;
+        let mut reason = [0_u8; 123];
+        let mut reason_length = 0_u32;
+        let result = unsafe {
+            WinHttpWebSocketQueryCloseStatus(
+                self.handle.0,
+                &mut code,
+                reason.as_mut_ptr().cast(),
+                reason.len() as u32,
+                &mut reason_length,
+            )
+        };
+        socket_result(result, "read WebSocket close status")?;
+        let reason = std::str::from_utf8(&reason[..reason_length as usize])
+            .map_err(|_| "WebSocket close reason was not UTF-8")?;
+        Ok(WebSocketFrame::Close {
+            code,
+            reason: reason.to_string(),
+        })
     }
 
     /// Send a close frame on the send side; the concurrent receive side then

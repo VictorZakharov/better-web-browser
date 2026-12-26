@@ -85,28 +85,6 @@ pub(crate) struct ScalarCalculations {
     pub(crate) ratio: Option<RatioValue>,
 }
 
-impl ScalarCalculations {
-    pub(in crate::engine::css) fn copy_property(&mut self, source: &Self, property: &str) {
-        match property {
-            "zoom" => self.zoom.clone_from(&source.zoom),
-            "opacity" => self.opacity.clone_from(&source.opacity),
-            "z-index" => self.z_index.clone_from(&source.z_index),
-            "aspect-ratio" => self.ratio.clone_from(&source.ratio),
-            "flex-grow" | "-webkit-flex-grow" | "-moz-flex-grow" | "-webkit-box-flex" => {
-                self.grow.clone_from(&source.grow);
-            }
-            "flex-shrink" | "-webkit-flex-shrink" | "-moz-flex-shrink" => {
-                self.shrink.clone_from(&source.shrink);
-            }
-            "flex" | "-webkit-flex" | "-moz-flex" => {
-                self.grow.clone_from(&source.grow);
-                self.shrink.clone_from(&source.shrink);
-            }
-            _ => {}
-        }
-    }
-}
-
 impl ComputedStyle {
     pub(in crate::engine::css) fn resolve_scalars(&mut self, width: f32, height: f32, root: f32) {
         // Clear authored trees after computing: explicit inheritance copies the

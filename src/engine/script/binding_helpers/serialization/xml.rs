@@ -112,105 +112,33 @@ fn append_element(
     inherited: &Namespaces,
     output: &mut String,
 ) {
-    let mut scope = inherited.clone();
-    let mut declarations = Vec::<(String, String)>::new();
-    let mut declared_here = HashSet::<String>::new();
+    let mut scope = ElementScope {
+        namespaces: inherited.clone(),
+        declarations: Vec::new(),
+        declared_here: HashSet::new(),
+    };
     let attributes = element.attrs.borrow();
     // Apply explicit namespace declarations before choosing the element's name.
     for attribute in attributes
         .iter()
         .filter(|attr| attr.name.ns.as_ref() == XMLNS_NS)
     {
-        let local = attribute.name.local.as_ref();
-        let value = attribute.value.to_string();
-        if local == "xmlns" {
-            scope.default.clone_from(&value);
-            declarations.push(("xmlns".into(), value));
-            declared_here.insert(String::new());
-        } else {
-            scope.prefixes.insert(local.to_string(), value.clone());
-            declarations.push((format!("xmlns:{local}"), value));
-            declared_here.insert(local.to_string());
-        }
+        scope.read_declaration(attribute.name.local.as_ref(), attribute.value.to_string());
     }
-
     let namespace = element.name.ns.as_ref();
-    let local_name = element.name.local.as_ref();
-    let element_prefix = if namespace == XML_NS {
-        Some("xml".to_string())
-    } else if let Some(prefix) = &element.name.prefix {
-        let requested = prefix.as_ref();
-        if scope
-            .prefixes
-            .get(requested)
-            .is_some_and(|uri| uri == namespace)
-        {
-            Some(requested.to_string())
-        } else if declared_here.contains(requested) {
-            let generated = scope.generated_prefix();
-            declare_prefix(&mut scope, &mut declarations, &generated, namespace);
-            Some(generated)
-        } else {
-            declare_prefix(&mut scope, &mut declarations, requested, namespace);
-            Some(requested.to_string())
-        }
-    } else if scope.default == namespace {
-        None
-    } else if declared_here.contains("") {
-        let generated = scope.generated_prefix();
-        declare_prefix(&mut scope, &mut declarations, &generated, namespace);
-        Some(generated)
-    } else {
-        scope.default = namespace.to_string();
-        declarations.push(("xmlns".into(), namespace.to_string()));
-        None
-    };
-
+    let prefix = scope.element_prefix(&element.name);
     let mut serialized_attributes = Vec::new();
     for attribute in attributes
         .iter()
         .filter(|attr| attr.name.ns.as_ref() != XMLNS_NS)
     {
-        let namespace = attribute.name.ns.as_ref();
-        let local = attribute.name.local.as_ref();
-        let qualified = if namespace.is_empty() {
-            local.to_string()
-        } else if namespace == XML_NS {
-            format!("xml:{local}")
-        } else {
-            let requested = attribute.name.prefix.as_ref().map(|prefix| prefix.as_ref());
-            let prefix = requested
-                .filter(|prefix| {
-                    scope
-                        .prefixes
-                        .get(*prefix)
-                        .is_some_and(|uri| uri == namespace)
-                })
-                .map(str::to_string)
-                .or_else(|| scope.prefix_for(namespace).map(str::to_string))
-                .unwrap_or_else(|| {
-                    let candidate = requested
-                        .filter(|prefix| {
-                            !scope.prefixes.contains_key(*prefix)
-                                && !declared_here.contains(*prefix)
-                        })
-                        .map(str::to_string)
-                        .unwrap_or_else(|| scope.generated_prefix());
-                    declare_prefix(&mut scope, &mut declarations, &candidate, namespace);
-                    candidate
-                });
-            format!("{prefix}:{local}")
-        };
+        let qualified = scope.attribute_name(&attribute.name);
         serialized_attributes.push((qualified, attribute.value.to_string()));
     }
 
     output.push('<');
-    if let Some(prefix) = &element_prefix {
-        output.push_str(prefix);
-        output.push(':');
-    }
-    output.push_str(local_name);
-    for (name, value) in declarations.into_iter().chain(serialized_attributes) {
+    append_name(prefix.as_deref(), &element.name.local, output);
+    for (name, value) in scope.declarations.into_iter().chain(serialized_attributes) {
         output.push(' ');
         output.push_str(&name);
         output.push_str("=\"");
@@ -222,41 +150,141 @@ fn append_element(
         .borrow()
         .clone()
         .unwrap_or_else(|| node.clone());
-    if target.children.borrow().is_empty() {
-        if namespace == HTML_NS && is_html_void(local_name) {
-            output.push_str(" />");
-            return;
-        }
-        if namespace != HTML_NS {
-            output.push_str("/>");
-            return;
-        }
-        // DOM Parsing §5.2.1.1: non-void HTML elements need both tags even in
-        // XML serialization, so reparsing as HTML does not swallow siblings.
+    if target.children.borrow().is_empty()
+        && let Some(end) = empty_element_end(namespace, &element.name.local)
+    {
+        output.push_str(end);
+        return;
     }
     output.push('>');
     for child in target.children.borrow().iter() {
-        append_node(child, &scope, output);
+        append_node(child, &scope.namespaces, output);
     }
     output.push_str("</");
-    if let Some(prefix) = &element_prefix {
+    append_name(prefix.as_deref(), &element.name.local, output);
+    output.push('>');
+}
+
+fn append_name(prefix: Option<&str>, local_name: &str, output: &mut String) {
+    if let Some(prefix) = prefix {
         output.push_str(prefix);
         output.push(':');
     }
     output.push_str(local_name);
-    output.push('>');
 }
 
-fn declare_prefix(
-    scope: &mut Namespaces,
-    declarations: &mut Vec<(String, String)>,
-    prefix: &str,
-    namespace: &str,
-) {
-    scope
-        .prefixes
-        .insert(prefix.to_string(), namespace.to_string());
-    declarations.push((format!("xmlns:{prefix}"), namespace.to_string()));
+/// How the start tag of an element without children ends when it has no end tag.
+fn empty_element_end(namespace: &str, local_name: &str) -> Option<&'static str> {
+    if namespace != HTML_NS {
+        return Some("/>");
+    }
+    // DOM Parsing §5.2.1.1: non-void HTML elements need both tags even in
+    // XML serialization, so reparsing as HTML does not swallow siblings.
+    is_html_void(local_name).then_some(" />")
+}
+
+/// The namespaces in scope at one element, and the declarations that its start tag needs.
+struct ElementScope {
+    namespaces: Namespaces,
+    declarations: Vec<(String, String)>,
+    /// The prefixes that the element's own attributes declare.
+    declared_here: HashSet<String>,
+}
+
+impl ElementScope {
+    fn read_declaration(&mut self, local: &str, value: String) {
+        if local == "xmlns" {
+            self.namespaces.default.clone_from(&value);
+            self.declarations.push(("xmlns".into(), value));
+            self.declared_here.insert(String::new());
+        } else {
+            self.namespaces
+                .prefixes
+                .insert(local.to_string(), value.clone());
+            self.declarations.push((format!("xmlns:{local}"), value));
+            self.declared_here.insert(local.to_string());
+        }
+    }
+
+    fn is_bound(&self, prefix: &str, namespace: &str) -> bool {
+        self.namespaces
+            .prefixes
+            .get(prefix)
+            .is_some_and(|uri| uri == namespace)
+    }
+
+    fn declare(&mut self, prefix: &str, namespace: &str) {
+        self.namespaces
+            .prefixes
+            .insert(prefix.to_string(), namespace.to_string());
+        self.declarations
+            .push((format!("xmlns:{prefix}"), namespace.to_string()));
+    }
+
+    fn declare_generated(&mut self, namespace: &str) -> String {
+        let generated = self.namespaces.generated_prefix();
+        self.declare(&generated, namespace);
+        generated
+    }
+
+    fn element_prefix(&mut self, name: &html5ever::QualName) -> Option<String> {
+        let namespace = name.ns.as_ref();
+        if namespace == XML_NS {
+            return Some("xml".to_string());
+        }
+        if let Some(prefix) = &name.prefix {
+            let requested = prefix.as_ref();
+            if !self.is_bound(requested, namespace) {
+                if self.declared_here.contains(requested) {
+                    return Some(self.declare_generated(namespace));
+                }
+                self.declare(requested, namespace);
+            }
+            return Some(requested.to_string());
+        }
+        if self.namespaces.default == namespace {
+            return None;
+        }
+        if self.declared_here.contains("") {
+            return Some(self.declare_generated(namespace));
+        }
+        self.namespaces.default = namespace.to_string();
+        self.declarations
+            .push(("xmlns".into(), namespace.to_string()));
+        None
+    }
+
+    fn attribute_name(&mut self, name: &html5ever::QualName) -> String {
+        let local = name.local.as_ref();
+        match name.ns.as_ref() {
+            "" => local.to_string(),
+            XML_NS => format!("xml:{local}"),
+            namespace => {
+                let requested = name.prefix.as_ref().map(|prefix| prefix.as_ref());
+                format!("{}:{local}", self.attribute_prefix(requested, namespace))
+            }
+        }
+    }
+
+    fn attribute_prefix(&mut self, requested: Option<&str>, namespace: &str) -> String {
+        let bound = requested
+            .filter(|prefix| self.is_bound(prefix, namespace))
+            .or_else(|| self.namespaces.prefix_for(namespace));
+        if let Some(prefix) = bound {
+            return prefix.to_string();
+        }
+        match requested.filter(|prefix| self.is_unused(prefix)) {
+            Some(prefix) => {
+                self.declare(prefix, namespace);
+                prefix.to_string()
+            }
+            None => self.declare_generated(namespace),
+        }
+    }
+
+    fn is_unused(&self, prefix: &str) -> bool {
+        !self.namespaces.prefixes.contains_key(prefix) && !self.declared_here.contains(prefix)
+    }
 }
 
 fn is_html_void(name: &str) -> bool {

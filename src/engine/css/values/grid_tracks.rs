@@ -43,28 +43,7 @@ fn parse_listing(value: &str, allow_area_rows: bool) -> Option<Vec<GridTrack>> {
         if let Some((name, arguments)) = function(component)
             && name == "repeat"
         {
-            let parts = split_css_top_level(arguments, ',').collect::<Vec<_>>();
-            let [count, repeated] = parts.as_slice() else {
-                return None;
-            };
-            let repetitions = value_parser::numbers::positive_integer(count)? as usize;
-            let mut group = Vec::new();
-            for token in borrowed_components(repeated)? {
-                if !line_names(token) {
-                    // A track-size cannot contain repeat(). No recursive vector
-                    // expansion or stack growth from nested repetition occurs.
-                    let track = track(token)?;
-                    if group.len() < MAX_TRACKS {
-                        group.push(track);
-                    }
-                }
-            }
-            if group.is_empty() {
-                return None;
-            }
-            let available = MAX_TRACKS.saturating_sub(tracks.len());
-            let count = group.len().saturating_mul(repetitions).min(available);
-            tracks.extend(group.into_iter().cycle().take(count));
+            repeat(arguments, &mut tracks)?;
         } else {
             let track = track(component)?;
             if tracks.len() < MAX_TRACKS {
@@ -73,6 +52,32 @@ fn parse_listing(value: &str, allow_area_rows: bool) -> Option<Vec<GridTrack>> {
         }
     }
     (!tracks.is_empty()).then_some(tracks)
+}
+
+fn repeat(arguments: &str, tracks: &mut Vec<GridTrack>) -> Option<()> {
+    let parts = split_css_top_level(arguments, ',').collect::<Vec<_>>();
+    let [count, repeated] = parts.as_slice() else {
+        return None;
+    };
+    let repetitions = value_parser::numbers::positive_integer(count)? as usize;
+    let mut group = Vec::new();
+    for token in borrowed_components(repeated)? {
+        if !line_names(token) {
+            // A track-size cannot contain repeat(). No recursive vector
+            // expansion or stack growth from nested repetition occurs.
+            let track = track(token)?;
+            if group.len() < MAX_TRACKS {
+                group.push(track);
+            }
+        }
+    }
+    if group.is_empty() {
+        return None;
+    }
+    let available = MAX_TRACKS.saturating_sub(tracks.len());
+    let count = group.len().saturating_mul(repetitions).min(available);
+    tracks.extend(group.into_iter().cycle().take(count));
+    Some(())
 }
 
 fn line_names(value: &str) -> bool {
@@ -102,14 +107,18 @@ fn area_row(value: &str) -> bool {
     matches!(input.next(), Ok(Token::QuotedString(_))) && input.is_exhausted()
 }
 
+fn intrinsic(keyword: &str) -> Option<GridTrack> {
+    match keyword {
+        "auto" => Some(GridTrack::Auto),
+        "min-content" => Some(GridTrack::MinContent),
+        "max-content" => Some(GridTrack::MaxContent),
+        _ => None,
+    }
+}
+
 fn track(value: &str) -> Option<GridTrack> {
     if let Some(keyword) = ident(value) {
-        return match keyword.as_str() {
-            "auto" => Some(GridTrack::Auto),
-            "min-content" => Some(GridTrack::MinContent),
-            "max-content" => Some(GridTrack::MaxContent),
-            _ => None,
-        };
+        return intrinsic(&keyword);
     }
     if let Some((name, arguments)) = function(value) {
         if name == "minmax" {
@@ -137,12 +146,7 @@ fn track(value: &str) -> Option<GridTrack> {
 
 fn breadth(value: &str) -> Option<GridTrack> {
     if let Some(keyword) = ident(value) {
-        return match keyword.as_str() {
-            "auto" => Some(GridTrack::Auto),
-            "min-content" => Some(GridTrack::MinContent),
-            "max-content" => Some(GridTrack::MaxContent),
-            _ => None,
-        };
+        return intrinsic(&keyword);
     }
     let mut source = ParserInput::new(value);
     let mut input = Parser::new(&mut source);

@@ -3,71 +3,113 @@
 use super::*;
 
 pub(super) fn selector_tokens(input: &str) -> Vec<SelectorToken> {
-    let mut tokens = Vec::new();
-    let mut start = 0;
+    let mut tokenizer = Tokenizer {
+        input,
+        tokens: Vec::new(),
+        start: 0,
+        pending_space: false,
+    };
+    let mut nesting = Nesting::default();
     let mut cursor = 0;
-    let mut parentheses = 0_u32;
-    let mut brackets = 0_u32;
-    let mut quote = None;
-    let mut pending_space = false;
     while let Some(character) = ident::next_char(input, cursor) {
-        let width = character.len_utf8();
         if character == '\\' {
-            if pending_space && !matches!(tokens.last(), Some(SelectorToken::Combinator(_))) {
-                tokens.push(SelectorToken::Combinator(Combinator::Descendant));
-            }
-            pending_space = false;
+            tokenizer.end_space();
             let Some((_, end)) = ident::consume_escape(input, cursor) else {
                 return Vec::new();
             };
             cursor = end;
             continue;
         }
-        if let Some(active) = quote {
-            if character == active {
-                quote = None;
+        let end = cursor + character.len_utf8();
+        if !nesting.track(character) {
+            let combinator = combinator(character);
+            if nesting.is_open() {
+                tokenizer.end_space();
+            } else if let Some(combinator) = combinator {
+                tokenizer.end_compound(cursor, end);
+                tokenizer.tokens.push(SelectorToken::Combinator(combinator));
+                tokenizer.pending_space = false;
+            } else if character.is_whitespace() {
+                tokenizer.end_compound(cursor, end);
+                tokenizer.pending_space = true;
+            } else {
+                tokenizer.end_space();
             }
-            cursor += width;
-            continue;
         }
-        match character {
-            '\'' | '"' => quote = Some(character),
-            '(' => parentheses += 1,
-            ')' => parentheses = parentheses.saturating_sub(1),
-            '[' => brackets += 1,
-            ']' => brackets = brackets.saturating_sub(1),
-            '>' | '+' | '~' if parentheses == 0 && brackets == 0 => {
-                append_compound(&mut tokens, &input[start..cursor]);
-                let combinator = match character {
-                    '>' => Combinator::Child,
-                    '+' => Combinator::AdjacentSibling,
-                    '~' => Combinator::GeneralSibling,
-                    _ => unreachable!(),
-                };
-                tokens.push(SelectorToken::Combinator(combinator));
-                start = cursor + width;
-                pending_space = false;
-            }
-            space if space.is_whitespace() && parentheses == 0 && brackets == 0 => {
-                append_compound(&mut tokens, &input[start..cursor]);
-                start = cursor + width;
-                pending_space = true;
-            }
-            _ if pending_space => {
-                if !matches!(tokens.last(), Some(SelectorToken::Combinator(_))) {
-                    tokens.push(SelectorToken::Combinator(Combinator::Descendant));
-                }
-                pending_space = false;
-            }
-            _ => {}
-        }
-        cursor += width;
+        cursor = end;
     }
-    if quote.is_some() || parentheses != 0 || brackets != 0 {
+    if nesting.is_open() {
         return Vec::new();
     }
-    append_compound(&mut tokens, &input[start..]);
-    tokens
+    tokenizer.end_compound(input.len(), input.len());
+    tokenizer.tokens
+}
+
+fn combinator(character: char) -> Option<Combinator> {
+    match character {
+        '>' => Some(Combinator::Child),
+        '+' => Some(Combinator::AdjacentSibling),
+        '~' => Some(Combinator::GeneralSibling),
+        _ => None,
+    }
+}
+
+struct Tokenizer<'a> {
+    input: &'a str,
+    tokens: Vec<SelectorToken>,
+    /// Where the current compound starts.
+    start: usize,
+    /// White space was read, which is a combinator if another compound follows.
+    pending_space: bool,
+}
+
+impl Tokenizer<'_> {
+    fn end_compound(&mut self, end: usize, next: usize) {
+        append_compound(&mut self.tokens, &self.input[self.start..end]);
+        self.start = next;
+    }
+
+    fn end_space(&mut self) {
+        if std::mem::take(&mut self.pending_space)
+            && !matches!(self.tokens.last(), Some(SelectorToken::Combinator(_)))
+        {
+            self.tokens
+                .push(SelectorToken::Combinator(Combinator::Descendant));
+        }
+    }
+}
+
+/// The brackets and quotes around the current character.
+#[derive(Default)]
+struct Nesting {
+    parentheses: u32,
+    brackets: u32,
+    quote: Option<char>,
+}
+
+impl Nesting {
+    /// Whether `character` is a delimiter or inside a string, and so separates nothing.
+    fn track(&mut self, character: char) -> bool {
+        if let Some(active) = self.quote {
+            if character == active {
+                self.quote = None;
+            }
+            return true;
+        }
+        match character {
+            '\'' | '"' => self.quote = Some(character),
+            '(' => self.parentheses += 1,
+            ')' => self.parentheses = self.parentheses.saturating_sub(1),
+            '[' => self.brackets += 1,
+            ']' => self.brackets = self.brackets.saturating_sub(1),
+            _ => return false,
+        }
+        true
+    }
+
+    fn is_open(&self) -> bool {
+        self.quote.is_some() || self.parentheses != 0 || self.brackets != 0
+    }
 }
 
 pub(super) fn find_attribute_end(input: &str, open: usize) -> Option<usize> {

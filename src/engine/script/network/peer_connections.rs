@@ -219,73 +219,91 @@ impl Report {
     }
 }
 
+fn create(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    if state.peer_connections.peers.len() >= MAX_PEERS {
+        return Err(JsNativeError::range()
+            .with_message("Too many peer connections")
+            .into());
+    }
+    let id = state
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    let created = state
+        .peer_connections
+        .create(id, &argument_string(args, 1)?);
+    Ok(js_string(created.to_string()))
+}
+
+fn add_certificate(state: &mut HostState) -> JsResult<JsValue> {
+    let certificate = state
+        .peer_connections
+        .add_certificate()
+        .ok_or_else(|| JsNativeError::range().with_message("Too many certificates"))?;
+    Ok(js_string(certificate.to_string()))
+}
+
+fn add_receiver(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    // The number under which the frames of this receiver's track arrive.
+    let id = state
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    let end = (argument_id(args, 1), argument_id(args, 2));
+    state.peer_connections.media.add_receiver(end, id);
+    Ok(JsValue::from(id))
+}
+
+fn send_track(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let end = (argument_id(args, 1), argument_id(args, 2));
+    let source = argument_id(args, 3).into();
+    state
+        .peer_connections
+        .media
+        .send_track(end, source, &argument_string(args, 4)?);
+    Ok(JsValue::undefined())
+}
+
+fn call(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let name = argument_string(args, 2)?;
+    let input = argument_string(args, 3)?;
+    let report =
+        state
+            .peer_connections
+            .call(argument_id(args, 1), state.fetch_client, &name, &input);
+    Ok(report.into_value())
+}
+
+fn send(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let connection = argument_id(args, 1);
+    let channel = argument_id(args, 2);
+    let (binary, data) = match args.get(3).and_then(JsValue::as_bytes) {
+        Some(bytes) => (true, bytes.to_vec()),
+        None => (false, argument_string(args, 3)?.into_bytes()),
+    };
+    let report =
+        state
+            .peer_connections
+            .send_message(connection, state.fetch_client, channel, binary, data);
+    Ok(report.into_value())
+}
+
 pub(in crate::engine::script) fn dispatch(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    let text = |index| argument_string(args, index);
-    Ok(Some(match operation {
-        "peerCapabilities" => js_string(calls::capabilities(&text(1)?).to_string()),
-        "peerCertificate" => match state.peer_connections.add_certificate() {
-            Some(certificate) => js_string(certificate.to_string()),
-            None => {
-                return Err(JsNativeError::range()
-                    .with_message("Too many certificates")
-                    .into());
-            }
-        },
-        "peerCreate" => {
-            if state.peer_connections.peers.len() >= MAX_PEERS {
-                return Err(JsNativeError::range()
-                    .with_message("Too many peer connections")
-                    .into());
-            }
-            let id = state
-                .fetch_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            let created = state.peer_connections.create(id, &text(1)?);
-            js_string(created.to_string())
+    let answer = match operation {
+        "peerCapabilities" => {
+            argument_string(args, 1).map(|kind| js_string(calls::capabilities(&kind).to_string()))
         }
-        "peerReceiver" => {
-            // The number under which the frames of this receiver's track arrive.
-            let id = state
-                .fetch_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            let end = (argument_id(args, 1), argument_id(args, 2));
-            state.peer_connections.media.add_receiver(end, id);
-            JsValue::from(id)
-        }
-        "peerSendTrack" => {
-            let end = (argument_id(args, 1), argument_id(args, 2));
-            let source = argument_id(args, 3).into();
-            state
-                .peer_connections
-                .media
-                .send_track(end, source, &text(4)?);
-            JsValue::undefined()
-        }
-        "peerCall" => {
-            let connection = argument_id(args, 1);
-            state
-                .peer_connections
-                .call(connection, state.fetch_client, &text(2)?, &text(3)?)
-                .into_value()
-        }
-        "peerSend" => {
-            let connection = argument_id(args, 1);
-            let channel = argument_id(args, 2);
-            let (binary, data) = match args.get(3).and_then(JsValue::as_bytes) {
-                Some(bytes) => (true, bytes.to_vec()),
-                None => (false, text(3)?.into_bytes()),
-            };
-            state
-                .peer_connections
-                .send_message(connection, state.fetch_client, channel, binary, data)
-                .into_value()
-        }
+        "peerCertificate" => add_certificate(state),
+        "peerCreate" => create(args, state),
+        "peerReceiver" => add_receiver(args, state),
+        "peerSendTrack" => send_track(args, state),
+        "peerCall" => call(args, state),
+        "peerSend" => send(args, state),
         _ => return Ok(None),
-    }))
+    };
+    answer.map(Some)
 }

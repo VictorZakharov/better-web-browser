@@ -74,6 +74,11 @@ jobs:
       - name: Enforce source-file size
         shell: pwsh
         run: ./scripts/check-source-size.ps1
+      - name: Limit function complexity
+        shell: pwsh
+        run: |
+          ./scripts/test-function-complexity.ps1
+          ./scripts/check-function-complexity.ps1
       - name: Test change classifier
         shell: pwsh
         run: ./scripts/test-classify-ci-changes.ps1

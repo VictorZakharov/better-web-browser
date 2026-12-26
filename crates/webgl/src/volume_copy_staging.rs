@@ -3,7 +3,8 @@
 //! GLES3 CopyTexSubImage validation remains authoritative before this path.
 use super::core_texture_formats as formats;
 use super::framebuffer_guard::{DRAW, Direction, FramebufferGuard};
-use super::{Kind, MAX_UPLOAD_BYTES, Result, WebGl, gl};
+use super::volume_copy_blit::ScratchFramebuffer;
+use super::{Kind, Result, WebGl, gl};
 
 struct Staging {
     texture: u32,
@@ -32,33 +33,62 @@ impl WebGl {
         offsets: [i32; 3],
         source: [i32; 4],
     ) -> Result<()> {
-        let image = self
-            .objects
-            .get(id, Kind::Texture)?
-            .core_images
-            .get(&(super::texture_targets::VOLUME, level))
-            .ok_or(gl::INVALID_OPERATION)?;
-        let internal = image.internal;
+        let internal = self
+            .defined_image(id, (super::texture_targets::VOLUME, level))?
+            .internal;
         let bytes = if internal == gl::RGBA {
             4
         } else {
-            let format = formats::storage(internal)?;
-            format.bytes
+            formats::storage(internal)?.bytes
         };
-        let [x, y, width, height] = source;
+        let [_, _, width, height] = source;
         let capacity = (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(bytes * 2))
             .ok_or(gl::OUT_OF_MEMORY)?;
-        if capacity > MAX_UPLOAD_BYTES
-            || self
-                .resource_bytes
-                .checked_add(capacity)
-                .is_none_or(|total| total > self.resource_limit)
-        {
-            return Err(gl::OUT_OF_MEMORY);
-        }
+        self.admit_temporary(capacity)?;
         let destination = self.objects.name(id, Kind::Texture)?;
+        let staging = self.stage_framebuffer(internal, source)?;
+        let api = self.options.api;
+        let framebuffer_layer = self
+            .core
+            .as_ref()
+            .ok_or(gl::INVALID_OPERATION)?
+            .framebuffer_layer;
+        let _draw = FramebufferGuard::bind(api, Direction::Draw, staging.framebuffer);
+        unsafe {
+            gl::FramebufferTexture2D(
+                DRAW,
+                gl::COLOR_ATTACHMENT0,
+                gl::TEXTURE_2D,
+                staging.texture,
+                0,
+            );
+        }
+        if !self.draw_framebuffer_complete()? {
+            return Err(gl::INVALID_OPERATION);
+        }
+        // Native CopyTexImage2D captured the clipped source, initializing the
+        // entire private image without ANGLE's volume-source blit path.
+        let _read = FramebufferGuard::bind(api, Direction::Read, staging.framebuffer);
+        // READ keeps the staging image while a second private DRAW framebuffer
+        // attaches the destination. Neither blit aliases a native resource.
+        let output = ScratchFramebuffer::new()?;
+        let _output = FramebufferGuard::bind(api, Direction::Draw, output.0);
+        let [dx, dy, dz] = offsets;
+        unsafe {
+            framebuffer_layer(DRAW, gl::COLOR_ATTACHMENT0, destination, level, dz);
+        }
+        if !self.draw_framebuffer_complete()? {
+            return Err(gl::INVALID_OPERATION);
+        }
+        self.blit_color([0, 0, width, height], [dx, dy, dx + width, dy + height])
+    }
+
+    /// Copy a region of the read framebuffer to a private image. Clipping stays
+    /// off until the result is dropped.
+    fn stage_framebuffer(&mut self, internal: u32, source: [i32; 4]) -> Result<Staging> {
+        let [x, y, width, height] = source;
         let mut previous = 0;
         unsafe {
             gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut previous);
@@ -80,67 +110,6 @@ impl WebGl {
         if staging.texture == 0 || staging.framebuffer == 0 {
             return Err(gl::OUT_OF_MEMORY);
         }
-        let core = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?;
-        let (blit, framebuffer_layer) = (core.blit, core.framebuffer_layer);
-        let _draw = FramebufferGuard::bind(self.options.api, Direction::Draw, staging.framebuffer);
-        unsafe {
-            gl::FramebufferTexture2D(
-                DRAW,
-                gl::COLOR_ATTACHMENT0,
-                gl::TEXTURE_2D,
-                staging.texture,
-                0,
-            );
-        }
-        self.driver_result()?;
-        if unsafe { gl::CheckFramebufferStatus(DRAW) } != gl::FRAMEBUFFER_COMPLETE {
-            return Err(gl::INVALID_OPERATION);
-        }
-        // Native CopyTexImage2D captured the clipped source, initializing the
-        // entire private image without ANGLE's volume-source blit path.
-        let _read = FramebufferGuard::bind(self.options.api, Direction::Read, staging.framebuffer);
-        // READ keeps the staging image while a second private DRAW framebuffer
-        // attaches the destination. Neither blit aliases a native resource.
-        let mut output = 0;
-        unsafe {
-            gl::GenFramebuffers(1, &mut output);
-        }
-        if output == 0 {
-            return Err(gl::OUT_OF_MEMORY);
-        }
-        struct Output(u32);
-        impl Drop for Output {
-            fn drop(&mut self) {
-                unsafe {
-                    gl::DeleteFramebuffers(1, &self.0);
-                }
-            }
-        }
-        let output = Output(output);
-        let _output = FramebufferGuard::bind(self.options.api, Direction::Draw, output.0);
-        let [dx, dy, dz] = offsets;
-        unsafe {
-            framebuffer_layer(DRAW, gl::COLOR_ATTACHMENT0, destination, level, dz);
-        }
-        self.driver_result()?;
-        if unsafe { gl::CheckFramebufferStatus(DRAW) } != gl::FRAMEBUFFER_COMPLETE {
-            return Err(gl::INVALID_OPERATION);
-        }
-        unsafe {
-            blit(
-                0,
-                0,
-                width,
-                height,
-                dx,
-                dy,
-                dx + width,
-                dy + height,
-                gl::COLOR_BUFFER_BIT,
-                gl::NEAREST,
-            );
-        }
-        self.driver_result()?;
-        Ok(())
+        Ok(staging)
     }
 }

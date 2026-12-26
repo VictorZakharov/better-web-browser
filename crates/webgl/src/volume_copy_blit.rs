@@ -1,9 +1,21 @@
 //! Private native framebuffer blits avoid ANGLE's 2D-to-3D staging-copy path.
 //! Non-renderable destinations use bounded real-pixel readback/upload instead.
 use super::framebuffer_guard::{DRAW, Direction, FramebufferGuard};
-use super::{Kind, Result, WebGl, gl};
+use super::{Kind, MAX_UPLOAD_BYTES, Result, WebGl, gl};
 
-struct ScratchFramebuffer(u32);
+pub(super) struct ScratchFramebuffer(pub u32);
+impl ScratchFramebuffer {
+    pub(super) fn new() -> Result<Self> {
+        let mut scratch = Self(0);
+        unsafe {
+            gl::GenFramebuffers(1, &mut scratch.0);
+        }
+        if scratch.0 == 0 {
+            return Err(gl::OUT_OF_MEMORY);
+        }
+        Ok(scratch)
+    }
+}
 impl Drop for ScratchFramebuffer {
     fn drop(&mut self) {
         unsafe {
@@ -41,11 +53,7 @@ impl WebGl {
         source: [i32; 4],
     ) -> Result<()> {
         let internal = self
-            .objects
-            .get(id, Kind::Texture)?
-            .core_images
-            .get(&(super::texture_targets::VOLUME, level))
-            .ok_or(gl::INVALID_OPERATION)?
+            .defined_image(id, (super::texture_targets::VOLUME, level))?
             .internal;
         if matches!(
             internal,
@@ -58,39 +66,18 @@ impl WebGl {
         else {
             return Ok(());
         };
-        // The pinned D3D11 volume-source blit can AV or lose its device even
-        // when destination storage is distinct. Capture volume reads with
-        // native CopyTexImage2D before blitting from that separate GPU image.
-        // Same-image feedback was rejected by native validation.
-        if self.read_framebuffer != 0 {
-            let framebuffer = self.objects.get(self.read_framebuffer, Kind::Framebuffer)?;
-            if framebuffer
-                .framebuffer_attachments
-                .get(&framebuffer.read_buffer)
-                .is_some_and(|attachment| {
-                    attachment.kind == Kind::Texture
-                        && attachment.target == super::texture_targets::VOLUME
-                })
-            {
-                return self.copy_volume_through_gpu_staging(id, level, offsets, source);
-            }
+        if self.reads_volume()? {
+            return self.copy_volume_through_gpu_staging(id, level, offsets, source);
         }
         let core = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?;
         let texture = self.objects.name(id, Kind::Texture)?;
-        let mut scratch = ScratchFramebuffer(0);
-        unsafe {
-            gl::GenFramebuffers(1, &mut scratch.0);
-        }
-        if scratch.0 == 0 {
-            return Err(gl::OUT_OF_MEMORY);
-        }
+        let scratch = ScratchFramebuffer::new()?;
         let _draw = FramebufferGuard::bind(self.options.api, Direction::Draw, scratch.0);
         let _scissor = Scissor::disabled();
         unsafe {
             (core.framebuffer_layer)(DRAW, gl::COLOR_ATTACHMENT0, texture, level, offsets[2]);
         }
-        self.driver_result()?;
-        if unsafe { gl::CheckFramebufferStatus(DRAW) } != gl::FRAMEBUFFER_COMPLETE {
+        if !self.draw_framebuffer_complete()? {
             // Only renderable destinations can use a framebuffer blit. The
             // conversion fallback uploads the copied region without replacing
             // existing volume storage or synthesizing destination pixels.
@@ -100,20 +87,64 @@ impl WebGl {
         let [dx, dy, _] = offsets;
         let right = x.checked_add(width).ok_or(gl::INVALID_VALUE)?;
         let bottom = y.checked_add(height).ok_or(gl::INVALID_VALUE)?;
+        self.blit_color([x, y, right, bottom], [dx, dy, dx + width, dy + height])
+    }
+
+    /// The pinned D3D11 volume-source blit can AV or lose its device even
+    /// when destination storage is distinct. Capture volume reads with
+    /// native CopyTexImage2D before blitting from that separate GPU image.
+    /// Same-image feedback was rejected by native validation.
+    fn reads_volume(&self) -> Result<bool> {
+        if self.read_framebuffer == 0 {
+            return Ok(false);
+        }
+        let framebuffer = self.objects.get(self.read_framebuffer, Kind::Framebuffer)?;
+        Ok(framebuffer
+            .framebuffer_attachments
+            .get(&framebuffer.read_buffer)
+            .is_some_and(|attachment| {
+                attachment.kind == Kind::Texture
+                    && attachment.target == super::texture_targets::VOLUME
+            }))
+    }
+
+    pub(super) fn draw_framebuffer_complete(&mut self) -> Result<bool> {
+        self.driver_result()?;
+        Ok(unsafe { gl::CheckFramebufferStatus(DRAW) } == gl::FRAMEBUFFER_COMPLETE)
+    }
+
+    /// Copy between equal rectangles, given by their corners.
+    pub(super) fn blit_color(&mut self, from: [i32; 4], to: [i32; 4]) -> Result<()> {
+        let blit = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?.blit;
+        let [left, top, right, bottom] = from;
+        let [x, y, end_x, end_y] = to;
         unsafe {
-            (self.core.as_ref().unwrap().blit)(
-                x,
-                y,
+            blit(
+                left,
+                top,
                 right,
                 bottom,
-                dx,
-                dy,
-                dx + width,
-                dy + height,
+                x,
+                y,
+                end_x,
+                end_y,
                 gl::COLOR_BUFFER_BIT,
                 gl::NEAREST,
             );
         }
         self.driver_result()
+    }
+
+    /// Whether `bytes` of temporary storage fit beside what the context holds.
+    pub(super) fn admit_temporary(&self, bytes: usize) -> Result<()> {
+        if bytes > MAX_UPLOAD_BYTES
+            || self
+                .resource_bytes
+                .checked_add(bytes)
+                .is_none_or(|total| total > self.resource_limit)
+        {
+            return Err(gl::OUT_OF_MEMORY);
+        }
+        Ok(())
     }
 }

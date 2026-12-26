@@ -54,81 +54,42 @@ fn available(state: &HostState) -> bool {
         && super::super::engine::crypto::trustworthy_url(&state.document_origin.serialize())
 }
 
+fn type_failure(message: &'static str) -> JsError {
+    JsNativeError::typ().with_message(message).into()
+}
+
+fn range_failure(message: &'static str) -> JsError {
+    JsNativeError::range().with_message(message).into()
+}
+
 pub(super) fn dispatch(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if operation == "sensorAvailable" {
-        return Ok(Some(JsValue::from(available(state))));
-    }
-    if operation == "sensorTakeUpdate" {
-        return Ok(Some(js_string(
-            state.pending_sensor_update.take().unwrap_or_default(),
-        )));
-    }
-    if operation != "sensorRequest" {
-        return Ok(None);
-    }
+    let value = match operation {
+        "sensorAvailable" => JsValue::from(available(state)),
+        "sensorTakeUpdate" => js_string(state.pending_sensor_update.take().unwrap_or_default()),
+        "sensorRequest" => request(args, state)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+fn request(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
     if !available(state) {
-        return Err(JsNativeError::typ()
-            .with_message("Sensors require a secure top-level document")
-            .into());
+        return Err(type_failure("Sensors require a secure top-level document"));
     }
     let payload = argument_string(args, 1)?;
     if payload.len() > 1024 {
-        return Err(JsNativeError::range()
-            .with_message("Sensor request exceeds the browser limit")
-            .into());
+        return Err(range_failure("Sensor request exceeds the browser limit"));
     }
     let command: Command = serde_json::from_str(&payload)
         .map_err(|_| JsNativeError::typ().with_message("Invalid sensor request"))?;
     if state.pending_sensor_actions.len() >= MAX_SENSOR_ACTIONS_PER_TASK {
-        return Err(JsNativeError::range()
-            .with_message("Sensor task queue limit exceeded")
-            .into());
+        return Err(range_failure("Sensor task queue limit exceeded"));
     }
-    let (id, action, allocated) = match command {
-        Command::RequestPermission { sensor, absolute } => {
-            let kind = sensor_kind(&sensor)
-                .ok_or_else(|| JsNativeError::typ().with_message("Unknown sensor kind"))?;
-            if absolute && kind != SensorKind::Orientation {
-                return Err(JsNativeError::typ()
-                    .with_message("Absolute permission applies only to orientation")
-                    .into());
-            }
-            let id = state
-                .fetch_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            (
-                u64::from(id),
-                SensorAction::RequestPermission { kind, absolute },
-                true,
-            )
-        }
-        Command::Start {
-            sensor,
-            frequency_hz,
-        } => {
-            let kind = sensor_kind(&sensor)
-                .ok_or_else(|| JsNativeError::typ().with_message("Unknown sensor kind"))?;
-            let id = state
-                .fetch_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            (
-                u64::from(id),
-                SensorAction::Start { kind, frequency_hz },
-                true,
-            )
-        }
-        Command::Stop { sensor, id } => {
-            let kind = sensor_kind(&sensor)
-                .ok_or_else(|| JsNativeError::typ().with_message("Unknown sensor kind"))?;
-            (id, SensorAction::Stop { kind }, false)
-        }
-    };
+    let (id, action, allocated) = sensor_action(command, state)?;
     let request = SensorRequest {
         document: DocumentId::new(1).expect("nonzero protocol document"),
         request_id: id,
@@ -136,16 +97,13 @@ pub(super) fn dispatch(
         user_activation: state.user_input_active,
         action,
     };
-    if request.validate().is_err() {
-        if allocated {
-            state.fetch_identifiers.borrow_mut().finish(id as u32);
-        }
-        return Err(JsNativeError::range()
-            .with_message("Sensor request has invalid values")
-            .into());
-    }
-    if !allocated {
+    let is_valid = request.validate().is_ok();
+    // A failed request gives up its new identifier, and a stopped sensor its old one.
+    if is_valid != allocated {
         state.fetch_identifiers.borrow_mut().finish(id as u32);
+    }
+    if !is_valid {
+        return Err(range_failure("Sensor request has invalid values"));
     }
     state.pending_sensor_actions.push(ScriptSensorAction {
         request_id: id,
@@ -153,7 +111,47 @@ pub(super) fn dispatch(
         user_activation: state.user_input_active,
         action,
     });
-    Ok(Some(JsValue::from(id as u32)))
+    Ok(JsValue::from(id as u32))
+}
+
+/// The request's identifier and action, and whether the identifier is new.
+fn sensor_action(command: Command, state: &HostState) -> JsResult<(u64, SensorAction, bool)> {
+    match command {
+        Command::RequestPermission { sensor, absolute } => {
+            let kind = known_kind(&sensor)?;
+            if absolute && kind != SensorKind::Orientation {
+                return Err(type_failure(
+                    "Absolute permission applies only to orientation",
+                ));
+            }
+            let action = SensorAction::RequestPermission { kind, absolute };
+            Ok((allocate(state)?, action, true))
+        }
+        Command::Start {
+            sensor,
+            frequency_hz,
+        } => {
+            let kind = known_kind(&sensor)?;
+            let action = SensorAction::Start { kind, frequency_hz };
+            Ok((allocate(state)?, action, true))
+        }
+        Command::Stop { sensor, id } => {
+            let kind = known_kind(&sensor)?;
+            Ok((id, SensorAction::Stop { kind }, false))
+        }
+    }
+}
+
+fn known_kind(sensor: &str) -> JsResult<SensorKind> {
+    sensor_kind(sensor).ok_or_else(|| type_failure("Unknown sensor kind"))
+}
+
+fn allocate(state: &HostState) -> JsResult<u64> {
+    let id = state
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    Ok(u64::from(id))
 }
 
 pub(in crate::engine::script) fn deliver_event(

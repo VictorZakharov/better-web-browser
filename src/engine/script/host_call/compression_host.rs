@@ -183,66 +183,74 @@ impl Codec {
     }
 }
 
+fn create(args: &[JsValue], streams: &mut CompressionStreams) -> JsResult<JsValue> {
+    if streams.contexts.len() >= MAX_CONTEXTS {
+        return Err(JsNativeError::range()
+            .with_message("too many active compression streams")
+            .into());
+    }
+    let mode = argument_string(args, 1)?;
+    let format = argument_string(args, 2)?;
+    let codec = Codec::new(&mode, &format)
+        .ok_or_else(|| JsNativeError::typ().with_message("unsupported compression format"))?;
+    streams.next_id = streams.next_id.checked_add(1).ok_or_else(|| {
+        JsNativeError::range().with_message("compression stream identifiers exhausted")
+    })?;
+    streams.contexts.insert(streams.next_id, codec);
+    Ok(JsValue::from(streams.next_id))
+}
+
+fn write(args: &[JsValue], streams: &mut CompressionStreams) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    let bytes = args.get(2).and_then(JsValue::as_bytes).ok_or_else(|| {
+        JsNativeError::typ().with_message("compression input must be a Uint8Array")
+    })?;
+    if bytes.len() > MAX_INPUT_CHUNK {
+        return Err(JsNativeError::range()
+            .with_message("compression input chunk limit exceeded")
+            .into());
+    }
+    let codec = streams
+        .contexts
+        .get_mut(&id)
+        .ok_or_else(|| JsNativeError::typ().with_message("compression stream is not active"))?;
+    match codec.write(bytes) {
+        Ok(output) => Ok(JsValue::Bytes(output)),
+        Err(error) => {
+            streams.contexts.remove(&id);
+            Err(JsNativeError::typ().with_message(error.to_string()).into())
+        }
+    }
+}
+
+fn finish(args: &[JsValue], streams: &mut CompressionStreams) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    let codec = streams
+        .contexts
+        .remove(&id)
+        .ok_or_else(|| JsNativeError::typ().with_message("compression stream is not active"))?;
+    let output = codec
+        .finish()
+        .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
+    Ok(JsValue::Bytes(output))
+}
+
 pub(in crate::engine::script) fn dispatch(
     operation: &str,
     args: &[JsValue],
     streams: &mut CompressionStreams,
 ) -> JsResult<Option<JsValue>> {
-    match operation {
-        "compressionCreate" => {
-            if streams.contexts.len() >= MAX_CONTEXTS {
-                return Err(JsNativeError::range()
-                    .with_message("too many active compression streams")
-                    .into());
-            }
-            let mode = argument_string(args, 1)?;
-            let format = argument_string(args, 2)?;
-            let codec = Codec::new(&mode, &format).ok_or_else(|| {
-                JsNativeError::typ().with_message("unsupported compression format")
-            })?;
-            streams.next_id = streams.next_id.checked_add(1).ok_or_else(|| {
-                JsNativeError::range().with_message("compression stream identifiers exhausted")
-            })?;
-            streams.contexts.insert(streams.next_id, codec);
-            Ok(Some(JsValue::from(streams.next_id)))
-        }
-        "compressionWrite" => {
-            let id = argument_id(args, 1);
-            let bytes = args.get(2).and_then(JsValue::as_bytes).ok_or_else(|| {
-                JsNativeError::typ().with_message("compression input must be a Uint8Array")
-            })?;
-            if bytes.len() > MAX_INPUT_CHUNK {
-                return Err(JsNativeError::range()
-                    .with_message("compression input chunk limit exceeded")
-                    .into());
-            }
-            let codec = streams.contexts.get_mut(&id).ok_or_else(|| {
-                JsNativeError::typ().with_message("compression stream is not active")
-            })?;
-            match codec.write(bytes) {
-                Ok(output) => Ok(Some(JsValue::Bytes(output))),
-                Err(error) => {
-                    streams.contexts.remove(&id);
-                    Err(JsNativeError::typ().with_message(error.to_string()).into())
-                }
-            }
-        }
-        "compressionFinish" => {
-            let id = argument_id(args, 1);
-            let codec = streams.contexts.remove(&id).ok_or_else(|| {
-                JsNativeError::typ().with_message("compression stream is not active")
-            })?;
-            let output = codec
-                .finish()
-                .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
-            Ok(Some(JsValue::Bytes(output)))
-        }
+    let value = match operation {
+        "compressionCreate" => create(args, streams),
+        "compressionWrite" => write(args, streams),
+        "compressionFinish" => finish(args, streams),
         "compressionDrop" => {
             streams.contexts.remove(&argument_id(args, 1));
-            Ok(Some(JsValue::undefined()))
+            Ok(JsValue::undefined())
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    value.map(Some)
 }
 
 #[cfg(test)]

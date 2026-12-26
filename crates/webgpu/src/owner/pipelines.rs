@@ -1,5 +1,6 @@
 //! Shader modules and pipelines, synchronous and asynchronous.
 use super::convert;
+use super::device::Device;
 use super::objects::Object;
 use super::{Compiled, Handled, Owner, fxc, rules};
 use crate::protocol::{Id, label, pipelines};
@@ -18,6 +19,25 @@ fn rewrite_for_fxc(code: &str) -> Option<wgpu_core::naga::Module> {
         return None;
     }
     fxc::rewrite(code)
+}
+
+fn vertex_buffers(
+    buffers: Vec<Option<pipelines::VertexBuffer>>,
+) -> Vec<Option<VertexBufferLayout<'static>>> {
+    buffers
+        .into_iter()
+        .map(|buffer| {
+            buffer.map(|buffer| VertexBufferLayout {
+                array_stride: buffer.array_stride,
+                step_mode: buffer.step_mode,
+                attributes: buffer.attributes.into(),
+            })
+        })
+        .collect()
+}
+
+fn reads_stencil_reference(state: &wgt::DepthStencilState) -> bool {
+    state.stencil.front.needs_ref_value() || state.stencil.back.needs_ref_value()
 }
 
 impl Owner {
@@ -128,58 +148,15 @@ impl Owner {
 
     pub(super) fn create_render_pipeline(&mut self, desc: pipelines::Render) -> Handled {
         let device = self.objects.device(desc.device)?;
-        let fragment_code = desc.fragment.as_ref().map_or("", |fragment| {
-            match self.objects.get(fragment.stage.module) {
-                Some(Object::ShaderModule(_, code)) => code,
-                _ => "",
-            }
-        });
-        if let Err(error) =
-            rules::alpha_to_coverage(&desc, *device.native.features(), fragment_code)
-        {
-            match desc.request {
-                Some(request) if !device.is_lost() => {
-                    self.events
-                        .reject(request, "GPUPipelineError:validation", &error);
-                    return Ok(());
-                }
-                Some(request) => self.events.resolve(request, Value::Null),
-                None => device.validation_error(error),
-            }
-            let pipeline = rules::invalid_render_pipeline(&device);
-            self.objects
-                .insert(desc.id, Object::RenderPipeline(pipeline));
+        if let Err(error) = self.check_alpha_to_coverage(&device, &desc) {
+            self.refuse_render_pipeline(&device, desc.id, desc.request, error);
             return Ok(());
         }
-        let buffers: Vec<_> = desc
-            .vertex
-            .buffers
-            .into_iter()
-            .map(|buffer| {
-                buffer.map(|buffer| VertexBufferLayout {
-                    array_stride: buffer.array_stride,
-                    step_mode: buffer.step_mode,
-                    attributes: buffer.attributes.into(),
-                })
-            })
-            .collect();
-        let fragment = match desc.fragment {
-            None => None,
-            Some(fragment) => {
-                let mut targets = Vec::with_capacity(fragment.targets.len());
-                for target in fragment.targets {
-                    targets.push(target.map(|target| wgt::ColorTargetState {
-                        format: target.format,
-                        blend: target.blend,
-                        write_mask: wgt::ColorWrites::from_bits_retain(target.write_mask),
-                    }));
-                }
-                Some(FragmentState {
-                    stage: self.stage(fragment.stage)?,
-                    targets: targets.into(),
-                })
-            }
-        };
+        let buffers = vertex_buffers(desc.vertex.buffers);
+        let fragment = desc
+            .fragment
+            .map(|fragment| self.fragment_state(fragment))
+            .transpose()?;
         let native = ResolvedGeneralRenderPipelineDescriptor {
             label: (!desc.label.is_empty()).then_some(Cow::Owned(desc.label)),
             layout: desc
@@ -197,9 +174,11 @@ impl Owner {
             multiview_mask: None,
             cache: None,
         };
-        if native.depth_stencil.as_ref().is_some_and(|state| {
-            state.stencil.front.needs_ref_value() || state.stencil.back.needs_ref_value()
-        }) {
+        if native
+            .depth_stencil
+            .as_ref()
+            .is_some_and(reads_stencil_reference)
+        {
             self.objects.note_stencil_reference(desc.id);
         }
         match desc.request {
@@ -221,6 +200,59 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    fn check_alpha_to_coverage(
+        &self,
+        device: &Device,
+        desc: &pipelines::Render,
+    ) -> Result<(), String> {
+        let fragment_code = desc.fragment.as_ref().map_or("", |fragment| {
+            match self.objects.get(fragment.stage.module) {
+                Some(Object::ShaderModule(_, code)) => code,
+                _ => "",
+            }
+        });
+        rules::alpha_to_coverage(desc, *device.native.features(), fragment_code)
+    }
+
+    /// Report a rule that wgpu-core does not check. Only a rejected promise leaves no object.
+    fn refuse_render_pipeline(
+        &mut self,
+        device: &Device,
+        id: Id,
+        request: Option<u64>,
+        error: String,
+    ) {
+        match request {
+            Some(request) if !device.is_lost() => {
+                self.events
+                    .reject(request, "GPUPipelineError:validation", &error);
+                return;
+            }
+            Some(request) => self.events.resolve(request, Value::Null),
+            None => device.validation_error(error),
+        }
+        let pipeline = rules::invalid_render_pipeline(device);
+        self.objects.insert(id, Object::RenderPipeline(pipeline));
+    }
+
+    fn fragment_state(
+        &self,
+        fragment: pipelines::Fragment,
+    ) -> Result<FragmentState<'static>, String> {
+        let mut targets = Vec::with_capacity(fragment.targets.len());
+        for target in fragment.targets {
+            targets.push(target.map(|target| wgt::ColorTargetState {
+                format: target.format,
+                blend: target.blend,
+                write_mask: wgt::ColorWrites::from_bits_retain(target.write_mask),
+            }));
+        }
+        Ok(FragmentState {
+            stage: self.stage(fragment.stage)?,
+            targets: targets.into(),
+        })
     }
 
     pub(super) fn compiled(&mut self, device: Id, id: Id, request: u64, result: Compiled) {

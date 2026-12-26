@@ -47,6 +47,20 @@ pub(crate) enum Argument {
     },
 }
 
+/// The function names that this subset admits.
+const NAMES: [&str; 10] = [
+    "blur",
+    "brightness",
+    "contrast",
+    "drop-shadow",
+    "grayscale",
+    "hue-rotate",
+    "invert",
+    "opacity",
+    "saturate",
+    "sepia",
+];
+
 pub(crate) fn parse(source: &str, environment: Environment) -> Option<Vec<Operation>> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
@@ -60,48 +74,37 @@ pub(crate) fn parse(source: &str, environment: Environment) -> Option<Vec<Operat
     }
     parts
         .into_iter()
-        .map(|part| {
-            let (name, argument) = syntax::function(part)?;
-            let argument = if syntax::borrowed_components(argument)?.is_empty() {
-                ""
-            } else {
-                argument
-            };
-            let name = match name.as_str() {
-                "blur" => "blur",
-                "brightness" => "brightness",
-                "contrast" => "contrast",
-                "drop-shadow" => "drop-shadow",
-                "grayscale" => "grayscale",
-                "hue-rotate" => "hue-rotate",
-                "invert" => "invert",
-                "opacity" => "opacity",
-                "saturate" => "saturate",
-                "sepia" => "sepia",
-                _ => return None,
-            };
-            let value = match name {
-                "drop-shadow" => shadow(argument, environment)?,
-                "blur" => Argument::Scalar(if argument.trim().is_empty() {
-                    0.0
-                } else {
-                    nonnegative_length(argument, environment)?
-                }),
-                "hue-rotate" => Argument::Scalar(
-                    if argument.trim().is_empty()
-                        || (syntax::function(argument).is_none()
-                            && value_parser::numbers::number(argument) == Some(0.0))
-                    {
-                        0.0
-                    } else {
-                        value_parser::math::radians(argument)?
-                    },
-                ),
-                _ => Argument::Scalar(factor(argument, name)?),
-            };
-            Some(Operation { name, value })
-        })
+        .map(|part| operation(part, environment))
         .collect()
+}
+
+fn operation(source: &str, environment: Environment) -> Option<Operation> {
+    let (name, argument) = syntax::function(source)?;
+    let argument = if syntax::borrowed_components(argument)?.is_empty() {
+        ""
+    } else {
+        argument
+    };
+    let name = NAMES.into_iter().find(|known| *known == name)?;
+    let value = match name {
+        "drop-shadow" => shadow(argument, environment),
+        "blur" if argument.trim().is_empty() => Some(Argument::Scalar(0.0)),
+        "blur" => nonnegative_length(argument, environment).map(Argument::Scalar),
+        "hue-rotate" => hue_angle(argument).map(Argument::Scalar),
+        _ => factor(argument, name).map(Argument::Scalar),
+    }?;
+    Some(Operation { name, value })
+}
+
+fn hue_angle(source: &str) -> Option<f32> {
+    if source.trim().is_empty()
+        || (syntax::function(source).is_none()
+            && value_parser::numbers::number(source) == Some(0.0))
+    {
+        Some(0.0)
+    } else {
+        value_parser::math::radians(source)
+    }
 }
 
 fn factor(source: &str, name: &str) -> Option<f32> {
@@ -154,49 +157,48 @@ fn nonnegative_length(source: &str, environment: Environment) -> Option<f32> {
 }
 
 fn shadow(source: &str, environment: Environment) -> Option<Argument> {
-    let mut parts = syntax::borrowed_components(source)?;
+    let parts = syntax::borrowed_components(source)?;
     if !(2..=4).contains(&parts.len()) {
         return None;
     }
-    let color = |source: &str| {
-        if syntax::ident(source).as_deref() == Some("currentcolor") {
-            Some(environment.current_color)
-        } else {
-            parse_color(source)
-        }
+    let (color, lengths) = split_color(&parts, environment);
+    let (channels, origin_clean) = shadow_color(color, environment)?;
+    let (x, y, blur) = match lengths {
+        [x, y] => (x, y, 0.0),
+        [x, y, blur] => (x, y, nonnegative_length(blur, environment)?),
+        _ => return None,
     };
-    let (channels, origin_clean) = if length(parts[0], environment).is_none() {
-        let source = parts.remove(0);
-        let result = color(source)?;
-        (
-            [result.red, result.green, result.blue, result.alpha],
-            syntax::ident(source).as_deref() != Some("currentcolor"),
-        )
-    } else if length(parts.last()?, environment).is_none() {
-        let source = parts.pop()?;
-        let result = color(source)?;
-        (
-            [result.red, result.green, result.blue, result.alpha],
-            syntax::ident(source).as_deref() != Some("currentcolor"),
-        )
-    } else {
-        let result = environment.current_color;
-        ([result.red, result.green, result.blue, result.alpha], false)
-    };
-    if !(2..=3).contains(&parts.len()) {
-        return None;
-    }
     Some(Argument::Shadow {
-        x: length(parts[0], environment)?,
-        y: length(parts[1], environment)?,
-        blur: if parts.len() == 3 {
-            nonnegative_length(parts[2], environment)?
-        } else {
-            0.0
-        },
+        x: length(x, environment)?,
+        y: length(y, environment)?,
+        blur,
         channels,
         origin_clean,
     })
+}
+
+/// The color before or after the lengths of a shadow, and the other components.
+fn split_color<'a, 'b>(parts: &'b [&'a str], environment: Environment) -> (&'a str, &'b [&'a str]) {
+    let is_length = |part: &str| length(part, environment).is_some();
+    match parts {
+        [color, lengths @ ..] if !is_length(color) => (*color, lengths),
+        [lengths @ .., color] if !is_length(color) => (*color, lengths),
+        lengths => ("currentcolor", lengths),
+    }
+}
+
+/// The channels of a color, and whether they do not reveal the element's own color.
+fn shadow_color(source: &str, environment: Environment) -> Option<([u8; 4], bool)> {
+    let origin_clean = syntax::ident(source).as_deref() != Some("currentcolor");
+    let color = if origin_clean {
+        parse_color(source)?
+    } else {
+        environment.current_color
+    };
+    Some((
+        [color.red, color.green, color.blue, color.alpha],
+        origin_clean,
+    ))
 }
 
 #[cfg(test)]

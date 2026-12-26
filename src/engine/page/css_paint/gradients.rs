@@ -62,38 +62,21 @@ pub(super) fn raster(
         true,
         scale,
     );
-    let x = if repeat_x {
-        0.0
-    } else {
-        (tile.x - clip.x).max(0.0)
-    };
-    let y = if repeat_y {
-        0.0
-    } else {
-        (tile.y - clip.y).max(0.0)
-    };
-    let right = if repeat_x {
-        clip.width
-    } else {
-        (tile.right() - clip.x).min(clip.width)
-    };
-    let bottom = if repeat_y {
-        clip.height
-    } else {
-        (tile.bottom() - clip.y).min(clip.height)
-    };
+    let (x, right) = painted_span(repeat_x, tile.x, tile.right(), clip.x, clip.width);
+    let (y, bottom) = painted_span(repeat_y, tile.y, tile.bottom(), clip.y, clip.height);
     if let Some(rect) = skia::Rect::from_xywh(x, y, right - x, bottom - y) {
         pixmap.fill_rect(rect, &paint, scale, Some(&mask));
     }
-    let mut bgra = pixmap.take();
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    Some(decoded_image(pixmap))
+}
+
+/// Where a tile paints on one axis, relative to the start of the clip.
+fn painted_span(repeat: bool, start: f32, end: f32, clip: f32, clip_size: f32) -> (f32, f32) {
+    if repeat {
+        (0.0, clip_size)
+    } else {
+        ((start - clip).max(0.0), (end - clip).min(clip_size))
     }
-    Some(DecodedImage {
-        width,
-        height,
-        bgra: bgra.into(),
-    })
 }
 
 fn shader(gradient: &ResolvedGradient) -> Option<skia::Shader<'static>> {

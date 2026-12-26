@@ -121,46 +121,7 @@ impl BrowserState {
                 };
                 self.start_display_capture(context, &route);
             }
-            MediaCaptureAction::Stop { track_id } => {
-                if self.stop_display_capture(route.key, &origin) {
-                    let _ = route.send(MediaCaptureEvent::Ended);
-                    return;
-                }
-                // A Stop is authorized only for its original document/session/client and origin.
-                let context = self
-                    .app
-                    .capture
-                    .borrow()
-                    .context_for_key(route.key)
-                    .cloned();
-                if let Some(context) = context {
-                    if context.origin != origin {
-                        let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotAllowed));
-                        return;
-                    }
-                    if track_id == 0 {
-                        if let Ok(ticket) = self.app.capture.borrow_mut().cancel_request(&context) {
-                            self.app.capture_service.borrow_mut().revoke(ticket);
-                        }
-                        let _ = route.send(MediaCaptureEvent::Ended);
-                    } else if let Ok((ticket, remaining)) =
-                        self.app.capture.borrow_mut().stop_track(&context, track_id)
-                    {
-                        self.app
-                            .capture_service
-                            .borrow_mut()
-                            .revoke_track(ticket, track_id);
-                        let event = if remaining.camera || remaining.microphone {
-                            MediaCaptureEvent::TrackEnded { track_id }
-                        } else {
-                            MediaCaptureEvent::Ended
-                        };
-                        let _ = route.send(event);
-                    }
-                    return;
-                }
-                let _ = route.send(MediaCaptureEvent::Ended);
-            }
+            MediaCaptureAction::Stop { track_id } => self.stop_capture(&route, &origin, track_id),
             MediaCaptureAction::Start { camera, microphone } => {
                 let context = CaptureContext {
                     key: route.key,
@@ -168,65 +129,108 @@ impl BrowserState {
                     origin,
                     kinds: CaptureKinds { camera, microphone },
                 };
-                let admission = self
-                    .app
-                    .capture
-                    .borrow_mut()
-                    .begin(context.clone(), self.capture_foreground(tab_id));
-                let CaptureAdmission::Prompt(ticket, kinds) = match admission {
-                    Ok(admission) => admission,
-                    Err(_) => {
-                        let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotAllowed));
-                        return;
-                    }
-                };
-                let devices = match (kinds.camera, kinds.microphone) {
-                    (true, true) => "camera and microphone",
-                    (true, false) => "camera",
-                    (false, true) => "microphone",
-                    (false, false) => unreachable!("admission requires a device"),
-                };
-                let question = wide(&format!(
-                    "Allow {} to use your {devices} for this request?",
-                    context.origin.serialize()
-                ));
-                let title = wide("Breeze camera and microphone permission");
-                // MB_YESNO | MB_ICONQUESTION. capture_foreground excludes hidden automation.
-                let granted = unsafe {
-                    MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24) == 6
-                };
-                let Some(current) = self.live_capture_route(&context) else {
-                    let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                    let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::Abort));
-                    return;
-                };
-                let prompt_result = self.app.capture.borrow_mut().complete_prompt(
-                    ticket,
-                    &context,
-                    self.capture_foreground(tab_id),
-                    kinds.camera.then_some(granted),
-                    kinds.microphone.then_some(granted),
-                );
-                if let Err(failure) = prompt_result {
-                    let error = match failure {
-                        CaptureFailure::NotAllowed => MediaCaptureError::NotAllowed,
-                        CaptureFailure::Stale | CaptureFailure::Busy => MediaCaptureError::Abort,
-                    };
-                    let _ = current.send(MediaCaptureEvent::Error(error));
-                    return;
-                }
-                if self
-                    .app
-                    .capture_service
-                    .borrow_mut()
-                    .start(ticket, kinds)
-                    .is_err()
-                {
-                    let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                    let _ = current.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
-                }
+                self.start_capture(context, &route);
             }
         }
+    }
+
+    fn stop_capture(&mut self, route: &CaptureRoute, origin: &Origin, track_id: u8) {
+        if self.stop_display_capture(route.key, origin) {
+            let _ = route.send(MediaCaptureEvent::Ended);
+            return;
+        }
+        // A Stop is authorized only for its original document/session/client and origin.
+        let context = self
+            .app
+            .capture
+            .borrow()
+            .context_for_key(route.key)
+            .cloned();
+        let Some(context) = context else {
+            let _ = route.send(MediaCaptureEvent::Ended);
+            return;
+        };
+        if context.origin != *origin {
+            let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotAllowed));
+            return;
+        }
+        if track_id == 0 {
+            if let Ok(ticket) = self.app.capture.borrow_mut().cancel_request(&context) {
+                self.app.capture_service.borrow_mut().revoke(ticket);
+            }
+            let _ = route.send(MediaCaptureEvent::Ended);
+        } else if let Ok((ticket, remaining)) =
+            self.app.capture.borrow_mut().stop_track(&context, track_id)
+        {
+            self.app
+                .capture_service
+                .borrow_mut()
+                .revoke_track(ticket, track_id);
+            let _ = route.send(stopped_event(remaining, track_id));
+        }
+    }
+
+    fn start_capture(&mut self, context: CaptureContext, route: &CaptureRoute) {
+        let tab_id = context.key.tab;
+        let admission = self
+            .app
+            .capture
+            .borrow_mut()
+            .begin(context.clone(), self.capture_foreground(tab_id));
+        let CaptureAdmission::Prompt(ticket, kinds) = match admission {
+            Ok(admission) => admission,
+            Err(_) => {
+                let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotAllowed));
+                return;
+            }
+        };
+        let granted = self.ask_for_capture(&context.origin, kinds);
+        let Some(current) = self.live_capture_route(&context) else {
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::Abort));
+            return;
+        };
+        let prompt_result = self.app.capture.borrow_mut().complete_prompt(
+            ticket,
+            &context,
+            self.capture_foreground(tab_id),
+            kinds.camera.then_some(granted),
+            kinds.microphone.then_some(granted),
+        );
+        if let Err(failure) = prompt_result {
+            let error = match failure {
+                CaptureFailure::NotAllowed => MediaCaptureError::NotAllowed,
+                CaptureFailure::Stale | CaptureFailure::Busy => MediaCaptureError::Abort,
+            };
+            let _ = current.send(MediaCaptureEvent::Error(error));
+            return;
+        }
+        if self
+            .app
+            .capture_service
+            .borrow_mut()
+            .start(ticket, kinds)
+            .is_err()
+        {
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            let _ = current.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+        }
+    }
+
+    fn ask_for_capture(&self, origin: &Origin, kinds: CaptureKinds) -> bool {
+        let devices = match (kinds.camera, kinds.microphone) {
+            (true, true) => "camera and microphone",
+            (true, false) => "camera",
+            (false, true) => "microphone",
+            (false, false) => unreachable!("admission requires a device"),
+        };
+        let question = wide(&format!(
+            "Allow {} to use your {devices} for this request?",
+            origin.serialize()
+        ));
+        let title = wide("Breeze camera and microphone permission");
+        // MB_YESNO | MB_ICONQUESTION. capture_foreground excludes hidden automation.
+        unsafe { MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24) == 6 }
     }
 
     /// Runs on the UI thread, but only drains bounded mailboxes; native capture is worker-owned.
@@ -234,131 +238,147 @@ impl BrowserState {
         self.tick_display_capture();
         let statuses = self.app.capture_service.borrow_mut().statuses();
         for status in statuses {
-            let ticket = match status {
-                CaptureServiceStatus::Started(ticket)
-                | CaptureServiceStatus::Failed(ticket, _)
-                | CaptureServiceStatus::TrackEnded(ticket, _) => ticket,
-            };
-            let Some(context) = self.ticket_context(ticket) else {
-                self.app.capture_service.borrow_mut().revoke(ticket);
-                continue;
-            };
-            let Some(route) = self.live_capture_route(&context) else {
-                self.app.capture_service.borrow_mut().revoke(ticket);
-                let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                continue;
-            };
-            match status {
-                CaptureServiceStatus::Started(_) => {
-                    let tokens = self.app.capture_service.borrow().tokens(ticket);
-                    if tokens.len()
-                        != usize::from(context.kinds.camera) + usize::from(context.kinds.microphone)
-                    {
-                        self.app.capture_service.borrow_mut().revoke(ticket);
-                        let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                        let _ =
-                            route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
-                        continue;
-                    }
-                    let lease = CaptureLease::new(move || {
-                        for token in tokens {
-                            token.store(true, Ordering::Release);
-                        }
-                    });
-                    if self
-                        .app
-                        .capture
-                        .borrow_mut()
-                        .attach(
-                            ticket,
-                            &context,
-                            self.capture_foreground(ticket.key().tab),
-                            lease,
-                        )
-                        .is_err()
-                    {
-                        self.app.capture_service.borrow_mut().revoke(ticket);
-                        let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::Abort));
-                        continue;
-                    }
-                    if route
-                        .send(MediaCaptureEvent::Started {
-                            camera: context.kinds.camera,
-                            microphone: context.kinds.microphone,
-                        })
-                        .is_err()
-                    {
-                        let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                        self.app.capture_service.borrow_mut().revoke(ticket);
-                    }
-                }
-                CaptureServiceStatus::Failed(_, error) => {
-                    let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                    self.app.capture_service.borrow_mut().revoke(ticket);
-                    let _ = route.send(MediaCaptureEvent::Error(error));
-                }
-                CaptureServiceStatus::TrackEnded(_, track_id) => {
-                    match self.app.capture.borrow_mut().stop_track(&context, track_id) {
-                        Ok((_, remaining)) => {
-                            let event = if remaining.camera || remaining.microphone {
-                                MediaCaptureEvent::TrackEnded { track_id }
-                            } else {
-                                MediaCaptureEvent::Ended
-                            };
-                            let _ = route.send(event);
-                        }
-                        Err(_) => {
-                            let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                            self.app.capture_service.borrow_mut().revoke(ticket);
-                            let _ = route
-                                .send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
-                        }
-                    }
-                }
-            }
+            self.apply_capture_status(status);
         }
         let samples = self.app.capture_service.borrow_mut().samples();
         for (ticket, sample) in samples {
-            let context = self.app.capture.borrow().active_context(ticket).cloned();
-            let Some(context) = context else {
+            self.deliver_capture_sample(ticket, sample);
+        }
+    }
+
+    fn apply_capture_status(&mut self, status: CaptureServiceStatus) {
+        let ticket = match status {
+            CaptureServiceStatus::Started(ticket)
+            | CaptureServiceStatus::Failed(ticket, _)
+            | CaptureServiceStatus::TrackEnded(ticket, _) => ticket,
+        };
+        let Some(context) = self.ticket_context(ticket) else {
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            return;
+        };
+        let Some(route) = self.live_capture_route(&context) else {
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            return;
+        };
+        match status {
+            CaptureServiceStatus::Started(_) => self.attach_capture(ticket, &context, &route),
+            CaptureServiceStatus::Failed(_, error) => {
+                let _ = self.app.capture.borrow_mut().cancel_request(&context);
                 self.app.capture_service.borrow_mut().revoke(ticket);
-                continue;
-            };
-            let running = self.app.capture.borrow().active_kinds(ticket);
-            let permitted = matches!(
-                (sample.kind, running),
-                (
-                    CapturedSampleKind::VideoNv12,
-                    Some(CaptureKinds { camera: true, .. })
-                ) | (
-                    CapturedSampleKind::AudioPcm16,
-                    Some(CaptureKinds {
-                        microphone: true,
-                        ..
-                    })
-                )
-            );
-            if !permitted {
-                continue;
+                let _ = route.send(MediaCaptureEvent::Error(error));
             }
-            let Some(route) = self.live_capture_route(&context) else {
-                let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                self.app.capture_service.borrow_mut().revoke(ticket);
-                continue;
-            };
-            if !self.capture_foreground(ticket.key().tab) {
-                let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                self.app.capture_service.borrow_mut().revoke(ticket);
-                let _ = route.send(MediaCaptureEvent::Ended);
-                continue;
-            }
-            let frame = frame_for_request(context.key, sample);
-            if route.sink.try_send_frame(frame).is_err() {
-                let _ = self.app.capture.borrow_mut().cancel_request(&context);
-                self.app.capture_service.borrow_mut().revoke(ticket);
-                let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+            CaptureServiceStatus::TrackEnded(_, track_id) => {
+                match self.app.capture.borrow_mut().stop_track(&context, track_id) {
+                    Ok((_, remaining)) => {
+                        let _ = route.send(stopped_event(remaining, track_id));
+                    }
+                    Err(_) => {
+                        let _ = self.app.capture.borrow_mut().cancel_request(&context);
+                        self.app.capture_service.borrow_mut().revoke(ticket);
+                        let _ =
+                            route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+                    }
+                }
             }
         }
+    }
+
+    fn attach_capture(
+        &mut self,
+        ticket: CaptureTicket,
+        context: &CaptureContext,
+        route: &CaptureRoute,
+    ) {
+        let tokens = self.app.capture_service.borrow().tokens(ticket);
+        if tokens.len() != usize::from(context.kinds.camera) + usize::from(context.kinds.microphone)
+        {
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            let _ = self.app.capture.borrow_mut().cancel_request(context);
+            let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+            return;
+        }
+        let lease = CaptureLease::new(move || {
+            for token in tokens {
+                token.store(true, Ordering::Release);
+            }
+        });
+        if self
+            .app
+            .capture
+            .borrow_mut()
+            .attach(
+                ticket,
+                context,
+                self.capture_foreground(ticket.key().tab),
+                lease,
+            )
+            .is_err()
+        {
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::Abort));
+            return;
+        }
+        if route
+            .send(MediaCaptureEvent::Started {
+                camera: context.kinds.camera,
+                microphone: context.kinds.microphone,
+            })
+            .is_err()
+        {
+            let _ = self.app.capture.borrow_mut().cancel_request(context);
+            self.app.capture_service.borrow_mut().revoke(ticket);
+        }
+    }
+
+    fn deliver_capture_sample(&mut self, ticket: CaptureTicket, sample: CapturedSample) {
+        let context = self.app.capture.borrow().active_context(ticket).cloned();
+        let Some(context) = context else {
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            return;
+        };
+        let running = self.app.capture.borrow().active_kinds(ticket);
+        let permitted = matches!(
+            (sample.kind, running),
+            (
+                CapturedSampleKind::VideoNv12,
+                Some(CaptureKinds { camera: true, .. })
+            ) | (
+                CapturedSampleKind::AudioPcm16,
+                Some(CaptureKinds {
+                    microphone: true,
+                    ..
+                })
+            )
+        );
+        if !permitted {
+            return;
+        }
+        let Some(route) = self.live_capture_route(&context) else {
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            return;
+        };
+        if !self.capture_foreground(ticket.key().tab) {
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            let _ = route.send(MediaCaptureEvent::Ended);
+            return;
+        }
+        let frame = frame_for_request(context.key, sample);
+        if route.sink.try_send_frame(frame).is_err() {
+            let _ = self.app.capture.borrow_mut().cancel_request(&context);
+            self.app.capture_service.borrow_mut().revoke(ticket);
+            let _ = route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+        }
+    }
+}
+
+fn stopped_event(remaining: CaptureKinds, track_id: u8) -> MediaCaptureEvent {
+    if remaining.camera || remaining.microphone {
+        MediaCaptureEvent::TrackEnded { track_id }
+    } else {
+        MediaCaptureEvent::Ended
     }
 }
 

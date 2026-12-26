@@ -10,7 +10,7 @@ pub(super) fn encode_rects(writer: &mut WireWriter, values: &[RectF]) -> Result<
 }
 
 pub(super) fn decode_rects(reader: &mut WireReader<'_>) -> Result<Vec<RectF>, ProtocolError> {
-    let count = bounded_count(reader.u32()?, MAX_RESOURCE_RECTS)?;
+    let count = bounded_count(reader, MAX_RESOURCE_RECTS)?;
     (0..count).map(|_| decode_rect(reader)).collect()
 }
 
@@ -28,7 +28,7 @@ pub(super) fn encode_optional_rect(
 pub(super) fn decode_optional_rect(
     reader: &mut WireReader<'_>,
 ) -> Result<Option<RectF>, ProtocolError> {
-    reader.bool()?.then(|| decode_rect(reader)).transpose()
+    reader.optional(decode_rect)
 }
 
 fn encode_rect(writer: &mut WireWriter, rect: RectF) -> Result<(), ProtocolError> {

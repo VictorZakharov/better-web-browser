@@ -7,7 +7,6 @@ mod interpolation;
 pub(crate) mod motion;
 pub(crate) mod origin;
 mod parser;
-pub(super) mod properties;
 mod serialization;
 pub(in crate::engine::css) mod svg_attribute;
 pub(crate) use interpolation::interpolate;
@@ -108,55 +107,30 @@ impl TransformList {
 pub(super) use serialization::serialize_transform;
 
 fn serialize_length(length: Length) -> String {
-    match length {
-        Length::Math(value) => value.css_text(),
-        Length::Px(value) => format!("{value}px"),
-        Length::Percent(value) => format!("{value}%"),
-        Length::Em(value) => format!("{value}em"),
-        Length::Rem(value) => format!("{value}rem"),
-        Length::Vw(value) => format!("{value}vw"),
-        Length::Vh(value) => format!("{value}vh"),
-        Length::Vmin(value) => format!("{value}vmin"),
-        Length::Vmax(value) => format!("{value}vmax"),
-        Length::Calc {
-            px,
-            percent,
-            em,
-            rem,
-            vw,
-            vh,
-            vmin,
-            vmax,
-        } => {
-            let mut expression = String::new();
-            for (value, unit) in [
-                (px, "px"),
-                (percent, "%"),
-                (em, "em"),
-                (rem, "rem"),
-                (vw, "vw"),
-                (vh, "vh"),
-                (vmin, "vmin"),
-                (vmax, "vmax"),
-            ] {
-                if value.abs() <= f32::EPSILON {
-                    continue;
-                }
-                if expression.is_empty() {
-                    expression.push_str(&format!("{value}{unit}"));
-                } else if value.is_sign_negative() {
-                    expression.push_str(&format!(" - {}{unit}", value.abs()));
-                } else {
-                    expression.push_str(&format!(" + {value}{unit}"));
-                }
-            }
-            if expression.is_empty() {
-                "0px".into()
-            } else {
-                format!("calc({expression})")
-            }
+    if let Length::Math(value) = length {
+        return value.css_text();
+    }
+    if let Some((value, unit)) = length.single_term() {
+        return format!("{value}{unit}");
+    }
+    let mut expression = String::new();
+    for (value, unit) in length.calculation_terms().into_iter().flatten() {
+        if value.abs() <= f32::EPSILON {
+            continue;
         }
-        Length::Auto => "0px".into(),
+        if expression.is_empty() {
+            expression.push_str(&format!("{value}{unit}"));
+        } else if value.is_sign_negative() {
+            expression.push_str(&format!(" - {}{unit}", value.abs()));
+        } else {
+            expression.push_str(&format!(" + {value}{unit}"));
+        }
+    }
+    if expression.is_empty() {
+        // `auto` has no terms either.
+        "0px".into()
+    } else {
+        format!("calc({expression})")
     }
 }
 

@@ -10,81 +10,115 @@ const MAX_ALL_VQ_VALUES: u64 = 2_000_000;
 pub(super) fn inspect(packet: &[u8]) -> Result<(), String> {
     let mut bits = Bits::new(packet.get(7..).ok_or("Vorbis setup header is truncated")?);
     let book_count = bits.read(8)? + 1;
-    let mut total_entries = 0_u64;
-    let mut total_vectors = 0_u64;
+    let mut totals = Totals::default();
     for _ in 0..book_count {
-        if bits.read(24)? != 0x56_43_42 {
-            return Err("Vorbis setup codebook sync is invalid".into());
-        }
-        let dimensions = bits.read(16)?;
-        let entries = bits.read(24)?;
-        total_entries += u64::from(entries);
-        if dimensions == 0
-            || dimensions > MAX_BOOK_DIMENSIONS
-            || entries == 0
-            || entries > MAX_BOOK_ENTRIES
-            || total_entries > MAX_ALL_ENTRIES
-        {
-            return Err("Vorbis setup codebook exceeds worker allocation limit".into());
-        }
-        if bits.read(1)? == 0 {
-            let sparse = bits.read(1)? != 0;
-            if sparse {
-                for _ in 0..entries {
-                    if bits.read(1)? != 0 {
-                        bits.skip(5)?;
-                    }
-                }
-            } else {
-                bits.skip(entries as usize * 5)?;
-            }
-        } else {
+        inspect_book(&mut bits, &mut totals)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Totals {
+    entries: u64,
+    vectors: u64,
+}
+
+fn inspect_book(bits: &mut Bits<'_>, totals: &mut Totals) -> Result<(), String> {
+    let (dimensions, entries) = read_book_shape(bits, totals)?;
+    if bits.read(1)? == 0 {
+        skip_codeword_lengths(bits, entries)?;
+    } else {
+        check_ordered_codewords(bits, entries)?;
+    }
+    let lookup = bits.read(4)?;
+    if lookup > 2 {
+        return Err("Vorbis setup lookup type is unsupported".into());
+    }
+    if lookup != 0 {
+        skip_lookup(bits, lookup, (entries, dimensions), totals)?;
+    }
+    Ok(())
+}
+
+fn read_book_shape(bits: &mut Bits<'_>, totals: &mut Totals) -> Result<(u32, u32), String> {
+    if bits.read(24)? != 0x56_43_42 {
+        return Err("Vorbis setup codebook sync is invalid".into());
+    }
+    let dimensions = bits.read(16)?;
+    let entries = bits.read(24)?;
+    totals.entries += u64::from(entries);
+    if dimensions == 0
+        || dimensions > MAX_BOOK_DIMENSIONS
+        || entries == 0
+        || entries > MAX_BOOK_ENTRIES
+        || totals.entries > MAX_ALL_ENTRIES
+    {
+        return Err("Vorbis setup codebook exceeds worker allocation limit".into());
+    }
+    Ok((dimensions, entries))
+}
+
+fn skip_codeword_lengths(bits: &mut Bits<'_>, entries: u32) -> Result<(), String> {
+    let sparse = bits.read(1)? != 0;
+    if !sparse {
+        return bits.skip(entries as usize * 5);
+    }
+    for _ in 0..entries {
+        if bits.read(1)? != 0 {
             bits.skip(5)?;
-            let mut described = 0_u32;
-            // Ordered lengths cannot use more than 32 distinct Huffman lengths.
-            for _ in 0..32 {
-                if described == entries {
-                    break;
-                }
-                let remaining = entries - described;
-                let width = (32 - remaining.leading_zeros()) as usize;
-                let count = bits.read(width)?;
-                if count > remaining {
-                    return Err("Vorbis setup codeword count exceeds entries".into());
-                }
-                described += count;
-            }
-            if described != entries {
-                return Err("Vorbis setup ordered codewords are incomplete".into());
-            }
-        }
-        let lookup = bits.read(4)?;
-        if lookup > 2 {
-            return Err("Vorbis setup lookup type is unsupported".into());
-        }
-        if lookup != 0 {
-            bits.skip(64)?; // minimum and delta values
-            let value_bits = bits.read(4)? + 1;
-            bits.skip(1)?; // sequence flag
-            let encoded_values = if lookup == 1 {
-                lookup1_values(entries, dimensions)
-            } else {
-                u64::from(entries) * u64::from(dimensions)
-            };
-            let expanded_values = u64::from(entries) * u64::from(dimensions);
-            total_vectors = total_vectors
-                .checked_add(expanded_values)
-                .ok_or("Vorbis setup vector count overflow")?;
-            if total_vectors > MAX_ALL_VQ_VALUES {
-                return Err("Vorbis setup vectors exceed worker allocation limit".into());
-            }
-            bits.skip(
-                usize::try_from(encoded_values * u64::from(value_bits))
-                    .map_err(|_| "Vorbis setup lookup length overflow")?,
-            )?;
         }
     }
     Ok(())
+}
+
+fn check_ordered_codewords(bits: &mut Bits<'_>, entries: u32) -> Result<(), String> {
+    bits.skip(5)?;
+    let mut described = 0_u32;
+    // Ordered lengths cannot use more than 32 distinct Huffman lengths.
+    for _ in 0..32 {
+        if described == entries {
+            break;
+        }
+        let remaining = entries - described;
+        let width = (32 - remaining.leading_zeros()) as usize;
+        let count = bits.read(width)?;
+        if count > remaining {
+            return Err("Vorbis setup codeword count exceeds entries".into());
+        }
+        described += count;
+    }
+    if described != entries {
+        return Err("Vorbis setup ordered codewords are incomplete".into());
+    }
+    Ok(())
+}
+
+fn skip_lookup(
+    bits: &mut Bits<'_>,
+    lookup: u32,
+    (entries, dimensions): (u32, u32),
+    totals: &mut Totals,
+) -> Result<(), String> {
+    bits.skip(64)?; // minimum and delta values
+    let value_bits = bits.read(4)? + 1;
+    bits.skip(1)?; // sequence flag
+    let encoded_values = if lookup == 1 {
+        lookup1_values(entries, dimensions)
+    } else {
+        u64::from(entries) * u64::from(dimensions)
+    };
+    let expanded_values = u64::from(entries) * u64::from(dimensions);
+    totals.vectors = totals
+        .vectors
+        .checked_add(expanded_values)
+        .ok_or("Vorbis setup vector count overflow")?;
+    if totals.vectors > MAX_ALL_VQ_VALUES {
+        return Err("Vorbis setup vectors exceed worker allocation limit".into());
+    }
+    bits.skip(
+        usize::try_from(encoded_values * u64::from(value_bits))
+            .map_err(|_| "Vorbis setup lookup length overflow")?,
+    )
 }
 
 fn lookup1_values(entries: u32, dimensions: u32) -> u64 {

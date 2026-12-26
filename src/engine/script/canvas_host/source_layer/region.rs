@@ -18,30 +18,9 @@ pub(in crate::engine::script::canvas_host) fn render_region_in(
     destination: &mut [u8],
     everywhere: bool,
 ) -> Option<()> {
-    let JsValue::String(operator) = args.get(3)? else {
-        return None;
-    };
-    let operator = Operator::parse(operator)?;
-    let clip = match args.get(4)? {
-        JsValue::Null => None,
-        value => Some(value.as_bytes()?),
-    };
-    let width = dimension(args.get(5)?)?;
-    let height = dimension(args.get(6)?)?;
-    let blur = args.get(7)?.as_number()?;
-    let offset_x = args.get(8)?.as_number()?;
-    let offset_y = args.get(9)?.as_number()?;
-    let color = args.get(10)?.as_bytes()?;
-    let opaque = match args.get(11) {
-        None | Some(JsValue::Boolean(false)) => false,
-        Some(JsValue::Boolean(true)) => true,
-        _ => return None,
-    };
-    let pixels = (width as usize).checked_mul(height as usize)?;
-    if pixels > super::super::MAX_CANVAS_PIXELS
-        || destination.len() != pixels.checked_mul(4)?
-        || clip.is_some_and(|bits| bits.len() != pixels.div_ceil(8))
-        || opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
+    let options = Options::read(args)?;
+    if !options.fits(destination.len())?
+        || options.opaque && destination.chunks_exact(4).any(|pixel| pixel[3] != 255)
     {
         return None;
     }
@@ -49,15 +28,16 @@ pub(in crate::engine::script::canvas_host) fn render_region_in(
     // the mutable result. Caller-owned destination/clip/source remain untouched.
     let shadow = shadow::render_region_layer(
         &source.pixels,
-        [width, height],
+        options.size,
         source.bounds,
-        blur,
-        [offset_x, offset_y],
-        color,
+        options.blur,
+        options.offset,
+        options.color,
     )?;
+    let (operator, clip, opaque) = (options.operator, options.clip, options.opaque);
     let everywhere = everywhere || !operator.transparent_preserves_backdrop();
     for layer in [&shadow, source] {
-        let size = [width, height];
+        let size = options.size;
         sparse::composite_in(destination, size, layer, operator, clip, opaque, everywhere)?;
     }
     Some(())

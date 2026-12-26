@@ -70,131 +70,160 @@ impl BroadcastRegistry {
             document: command.document,
             channel_id: command.channel_id,
         };
-        let position = self
+        match &command.operation {
+            BroadcastOperation::Open { name } => self.open(source, origin, name),
+            BroadcastOperation::Post { serialized } => self.post(source, origin, serialized),
+            BroadcastOperation::Close => {
+                self.close(source);
+                Ok(true)
+            }
+        }
+    }
+
+    fn position(&self, source: Destination) -> Option<usize> {
+        self.channels
+            .iter()
+            .position(|channel| channel.destination == source)
+    }
+
+    fn open(
+        &mut self,
+        source: Destination,
+        origin: &str,
+        name: &str,
+    ) -> Result<bool, &'static str> {
+        if self.position(source).is_some() {
+            return Err("duplicate BroadcastChannel identifier");
+        }
+        if self
             .channels
             .iter()
-            .position(|channel| channel.destination == source);
-        match &command.operation {
-            BroadcastOperation::Open { name } => {
-                if position.is_some() {
-                    return Err("duplicate BroadcastChannel identifier");
-                }
-                if self
-                    .channels
-                    .iter()
-                    .filter(|channel| {
-                        channel.destination.tab == tab
-                            && channel.destination.document == command.document
-                    })
-                    .count()
-                    >= MAX_CHANNELS_PER_DOCUMENT
+            .filter(|channel| {
+                channel.destination.tab == source.tab
+                    && channel.destination.document == source.document
+            })
+            .count()
+            >= MAX_CHANNELS_PER_DOCUMENT
+        {
+            return Err("BroadcastChannel membership limit reached");
+        }
+        self.channels.push(Channel {
+            destination: source,
+            origin: origin.into(),
+            name: name.into(),
+        });
+        Ok(true)
+    }
+
+    fn post(
+        &mut self,
+        source: Destination,
+        origin: &str,
+        serialized: &str,
+    ) -> Result<bool, &'static str> {
+        let targets = self.recipients(source, origin)?;
+        if targets.is_empty() {
+            return Ok(true);
+        }
+        if targets.len() > MAX_PENDING_RECIPIENTS_PER_BROWSER {
+            return Err("BroadcastChannel fanout exceeds the browser recipient limit");
+        }
+        // Recipients reference one shared serialized batch. A large but valid
+        // fanout does not multiply payload memory by its destination count.
+        let bytes = serialized.len().saturating_add(origin.len());
+        if !self.has_room(&targets, bytes) {
+            return Ok(false);
+        }
+        let batch_id = self
+            .next_batch_id
+            .checked_add(1)
+            .ok_or("BroadcastChannel batch identifier exhausted")?;
+        self.next_batch_id = batch_id;
+        self.batches.insert(
+            batch_id,
+            Batch {
+                origin: origin.into(),
+                serialized: serialized.into(),
+                recipients: targets.len(),
+            },
+        );
+        self.pending_bytes += bytes;
+        self.pending_recipients += targets.len();
+        for target in targets {
+            let pending = self.pending.entry(target.tab).or_default();
+            pending.queue.push_back(QueuedDelivery {
+                document: target.document,
+                channel_id: target.channel_id,
+                batch_id,
+            });
+        }
+        Ok(true)
+    }
+
+    /// The other channels of the same origin and name.
+    fn recipients(
+        &self,
+        source: Destination,
+        origin: &str,
+    ) -> Result<Vec<Destination>, &'static str> {
+        let source_channel = self
+            .position(source)
+            .and_then(|index| self.channels.get(index))
+            .ok_or("unknown BroadcastChannel identifier")?;
+        if source_channel.origin != origin {
+            return Err("BroadcastChannel origin changed");
+        }
+        Ok(self
+            .channels
+            .iter()
+            .filter(|channel| {
+                channel.destination != source
+                    && channel.origin == origin
+                    && channel.name == source_channel.name
+            })
+            .map(|channel| channel.destination)
+            .collect())
+    }
+
+    fn has_room(&self, targets: &[Destination], bytes: usize) -> bool {
+        let mut per_tab = HashMap::<u64, usize>::new();
+        for target in targets {
+            *per_tab.entry(target.tab).or_default() += 1;
+        }
+        for (tab, count) in per_tab {
+            if self
+                .pending
+                .get(&tab)
+                .map_or(0, |pending| pending.queue.len())
+                + count
+                > MAX_PENDING_PER_TAB
+            {
+                return false;
+            }
+        }
+        self.pending_recipients.saturating_add(targets.len()) <= MAX_PENDING_RECIPIENTS_PER_BROWSER
+            && self.pending_bytes.saturating_add(bytes) <= MAX_PENDING_BYTES_PER_BROWSER
+    }
+
+    fn close(&mut self, source: Destination) {
+        let Some(position) = self.position(source) else {
+            return;
+        };
+        self.channels.remove(position);
+        let mut removed_batches = Vec::new();
+        if let Some(pending) = self.pending.get_mut(&source.tab) {
+            pending.queue.retain(|delivery| {
+                if delivery.document == source.document && delivery.channel_id == source.channel_id
                 {
-                    return Err("BroadcastChannel membership limit reached");
+                    removed_batches.push(delivery.batch_id);
+                    false
+                } else {
+                    true
                 }
-                self.channels.push(Channel {
-                    destination: source,
-                    origin: origin.into(),
-                    name: name.clone(),
-                });
-                Ok(true)
-            }
-            BroadcastOperation::Post { .. } => {
-                let source_channel = position
-                    .and_then(|index| self.channels.get(index))
-                    .ok_or("unknown BroadcastChannel identifier")?;
-                if source_channel.origin != origin {
-                    return Err("BroadcastChannel origin changed");
-                }
-                let targets = self
-                    .channels
-                    .iter()
-                    .filter(|channel| {
-                        channel.destination != source
-                            && channel.origin == origin
-                            && channel.name == source_channel.name
-                    })
-                    .map(|channel| channel.destination)
-                    .collect::<Vec<_>>();
-                let BroadcastOperation::Post { serialized } = &command.operation else {
-                    unreachable!()
-                };
-                if targets.is_empty() {
-                    return Ok(true);
-                }
-                if targets.len() > MAX_PENDING_RECIPIENTS_PER_BROWSER {
-                    return Err("BroadcastChannel fanout exceeds the browser recipient limit");
-                }
-                let mut per_tab = HashMap::<u64, usize>::new();
-                for target in &targets {
-                    *per_tab.entry(target.tab).or_default() += 1;
-                }
-                for (tab, count) in per_tab {
-                    if self
-                        .pending
-                        .get(&tab)
-                        .map_or(0, |pending| pending.queue.len())
-                        + count
-                        > MAX_PENDING_PER_TAB
-                    {
-                        return Ok(false);
-                    }
-                }
-                // Recipients reference one shared serialized batch. A large but valid
-                // fanout does not multiply payload memory by its destination count.
-                let bytes = serialized.len().saturating_add(origin.len());
-                if self.pending_recipients.saturating_add(targets.len())
-                    > MAX_PENDING_RECIPIENTS_PER_BROWSER
-                    || self.pending_bytes.saturating_add(bytes) > MAX_PENDING_BYTES_PER_BROWSER
-                {
-                    return Ok(false);
-                }
-                let batch_id = self
-                    .next_batch_id
-                    .checked_add(1)
-                    .ok_or("BroadcastChannel batch identifier exhausted")?;
-                self.next_batch_id = batch_id;
-                self.batches.insert(
-                    batch_id,
-                    Batch {
-                        origin: origin.into(),
-                        serialized: serialized.clone(),
-                        recipients: targets.len(),
-                    },
-                );
-                self.pending_bytes += bytes;
-                self.pending_recipients += targets.len();
-                for target in targets {
-                    let pending = self.pending.entry(target.tab).or_default();
-                    pending.queue.push_back(QueuedDelivery {
-                        document: target.document,
-                        channel_id: target.channel_id,
-                        batch_id,
-                    });
-                }
-                Ok(true)
-            }
-            BroadcastOperation::Close => {
-                if let Some(position) = position {
-                    self.channels.remove(position);
-                    let mut removed_batches = Vec::new();
-                    if let Some(pending) = self.pending.get_mut(&tab) {
-                        pending.queue.retain(|delivery| {
-                            if delivery.document == command.document
-                                && delivery.channel_id == command.channel_id
-                            {
-                                removed_batches.push(delivery.batch_id);
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    }
-                    for batch_id in removed_batches {
-                        self.release_batch_reference(batch_id);
-                    }
-                }
-                Ok(true)
-            }
+            });
+        }
+        for batch_id in removed_batches {
+            self.release_batch_reference(batch_id);
         }
     }
 

@@ -1,6 +1,7 @@
 //! Fixed GLES3 transform-feedback ABIs from the existing pinned ANGLE header.
 type Varyings = unsafe extern "system" fn(u32, i32, *const *const i8, u32);
-type Varying = unsafe extern "system" fn(u32, u32, i32, *mut i32, *mut i32, *mut u32, *mut i8);
+pub(super) type Varying =
+    unsafe extern "system" fn(u32, u32, i32, *mut i32, *mut i32, *mut u32, *mut i8);
 type Action = unsafe extern "system" fn();
 pub(super) struct Entries {
     pub gen_objects: super::extensions::GenArrays,

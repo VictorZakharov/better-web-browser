@@ -212,50 +212,42 @@ fn parse_week(value: &str) -> Option<(i64, i64)> {
 /// millis since midnight. Hours, minutes, and seconds are two digits.
 fn parse_time(value: &str) -> Option<i64> {
     let (hour_text, rest) = value.split_once(':')?;
-    if hour_text.len() != 2 {
-        return None;
-    }
-    let hour = digits(hour_text)?;
-    if hour > 23 {
-        return None;
-    }
+    let hour = two_digits(hour_text, 23)?;
     let (minute_text, second_text) = match rest.split_once(':') {
         Some((minute, second)) => (minute, Some(second)),
         None => (rest, None),
     };
-    if minute_text.len() != 2 {
-        return None;
-    }
-    let minute = digits(minute_text)?;
-    if minute > 59 {
-        return None;
-    }
+    let minute = two_digits(minute_text, 59)?;
     let (second, millis) = match second_text {
         None => (0, 0),
-        Some(text) => {
-            let (second_text, fraction) = match text.split_once('.') {
-                Some((second, fraction)) if !fraction.is_empty() => (second, fraction),
-                Some(_) => return None,
-                None => (text, ""),
-            };
-            if second_text.len() != 2 {
-                return None;
-            }
-            let second = digits(second_text)?;
-            if second > 59 {
-                return None;
-            }
-            if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            let mut padded = fraction.to_string();
-            while padded.len() < 3 {
-                padded.push('0');
-            }
-            (second, padded.parse().ok()?)
-        }
+        Some(text) => parse_seconds(text)?,
     };
     Some(((hour * 60 + minute) * 60 + second) * 1000 + millis)
+}
+
+fn two_digits(text: &str, maximum: i64) -> Option<i64> {
+    if text.len() != 2 {
+        return None;
+    }
+    digits(text).filter(|value| *value <= maximum)
+}
+
+/// `SS` with an optional fraction of one to three digits, as seconds and millis.
+fn parse_seconds(text: &str) -> Option<(i64, i64)> {
+    let (second_text, fraction) = match text.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (text, ""),
+    };
+    let second = two_digits(second_text, 59)?;
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut padded = fraction.to_string();
+    while padded.len() < 3 {
+        padded.push('0');
+    }
+    Some((second, padded.parse().ok()?))
 }
 
 /// Valid datetime-local (`date` plus `T`/space plus `time`) as days and

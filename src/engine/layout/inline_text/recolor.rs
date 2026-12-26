@@ -37,38 +37,9 @@ impl LayoutOutput {
         let Some(styles) = page.cached_style_for_viewport(viewport[2], viewport[1]) else {
             return false;
         };
-        let mut changes = Vec::new();
-        for (index, item) in self.items.iter().enumerate() {
-            let DisplayItem::Text {
-                color,
-                color_owner,
-                font,
-                ..
-            } = item
-            else {
-                continue;
-            };
-            // Ellipsis markers and renderer-made text have no owner to read a color from.
-            let Some(style) = color_owner.and_then(|owner| styles.styles.get(&owner)) else {
-                return false;
-            };
-            if style.color == *color {
-                continue;
-            }
-            if font.underline && style.text_decoration != Default::default() {
-                return false;
-            }
-            changes.push((index, style.color));
-            // Inline layout paints a run's underline right after it, in the run's color.
-            if font.underline {
-                match self.items.get(index + 1) {
-                    Some(DisplayItem::SolidRect { color: line, .. }) if line == color => {
-                        changes.push((index + 1, style.color));
-                    }
-                    _ => return false,
-                }
-            }
-        }
+        let Some(changes) = recolored_items(&self.items, styles) else {
+            return false;
+        };
         for (index, value) in changes {
             if let DisplayItem::Text { color, .. } | DisplayItem::SolidRect { color, .. } =
                 &mut self.items[index]
@@ -78,6 +49,42 @@ impl LayoutOutput {
         }
         true
     }
+}
+
+/// The items whose color changed, with their new colors, or `None` when some run cannot be
+/// repainted in place.
+fn recolored_items(items: &[DisplayItem], styles: &StyleSet) -> Option<Vec<(usize, Color)>> {
+    let mut changes = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let DisplayItem::Text {
+            color,
+            color_owner,
+            font,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        // Ellipsis markers and renderer-made text have no owner to read a color from.
+        let style = styles.styles.get(color_owner.as_ref()?)?;
+        if style.color == *color {
+            continue;
+        }
+        changes.push((index, style.color));
+        if font.underline {
+            if style.text_decoration != Default::default() {
+                return None;
+            }
+            // Inline layout paints a run's underline right after it, in the run's color.
+            match items.get(index + 1) {
+                Some(DisplayItem::SolidRect { color: line, .. }) if line == color => {
+                    changes.push((index + 1, style.color));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(changes)
 }
 
 fn only_class_changes(invalidation: &RenderInvalidation) -> bool {

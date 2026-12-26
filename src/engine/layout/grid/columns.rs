@@ -23,64 +23,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> Vec<f32> {
         let available = (width - gap * tracks.len().saturating_sub(1) as f32).max(0.0);
         let mut sizes = self.content_sized_tracks(tracks, items, width, gap, font);
-        // Maximize finite tracks up to their growth limits before expanding flex.
-        let mut remaining = (available - sizes.iter().map(|s| s.base).sum::<f32>()).max(0.0);
-        loop {
-            let growable = sizes
-                .iter()
-                .filter(|s| s.flex == 0.0 && s.limit - s.base > 0.001)
-                .count();
-            if growable == 0 || remaining <= 0.001 {
-                break;
-            }
-            let share = remaining / growable as f32;
-            let mut used = 0.0;
-            for size in &mut sizes {
-                if size.flex == 0.0 {
-                    let growth = share.min((size.limit - size.base).max(0.0));
-                    size.base += growth;
-                    used += growth;
-                }
-            }
-            remaining = (remaining - used).max(0.0);
-        }
-        // Freeze tracks whose intrinsic minimum is larger than their fr share,
-        // then recompute the fraction for the remaining tracks.
-        let mut active = sizes.iter().map(|s| s.flex > 0.0).collect::<Vec<_>>();
-        loop {
-            let factors: f32 = sizes
-                .iter()
-                .zip(&active)
-                .filter(|(_, a)| **a)
-                .map(|(s, _)| s.flex)
-                .sum();
-            if factors == 0.0 {
-                break;
-            }
-            let fixed: f32 = sizes
-                .iter()
-                .zip(&active)
-                .filter(|(_, a)| !**a)
-                .map(|(s, _)| s.base)
-                .sum();
-            let fraction = (available - fixed).max(0.0) / factors.max(1.0);
-            let mut froze = false;
-            for (size, active) in sizes.iter().zip(&mut active) {
-                if *active && size.base > size.flex * fraction {
-                    *active = false;
-                    froze = true;
-                }
-            }
-            if !froze {
-                for (size, active) in sizes.iter_mut().zip(&active) {
-                    if *active {
-                        size.base = size.base.max(size.flex * fraction);
-                    }
-                }
-                break;
-            }
-        }
-        remaining = (available - sizes.iter().map(|s| s.base).sum::<f32>()).max(0.0);
+        maximize_tracks(&mut sizes, available);
+        expand_flexible_tracks(&mut sizes, available);
+        let remaining = (available - sizes.iter().map(|s| s.base).sum::<f32>()).max(0.0);
         let auto_count = sizes.iter().filter(|s| s.stretch).count();
         for size in &mut sizes {
             if size.stretch && auto_count > 0 {
@@ -128,48 +73,141 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let minimum =
                 minimum::contribution(&item.node, self.styles.get(&item.node), available, lo);
             let spacing = gap * range.len().saturating_sub(1) as f32;
+            let contribution = ItemContribution {
+                automatic_minimum: minimum,
+                min_content: lo,
+                max_content: hi,
+            };
             for maximum in [false, true] {
-                let contributors = range
-                    .clone()
-                    .filter_map(|i| {
-                        let max_content = if maximum {
-                            intrinsic_max(&tracks[i])
-                        } else {
-                            intrinsic_min(&tracks[i])
-                        }?;
-                        let contribution = if max_content {
-                            hi
-                        } else if !maximum && minimum::is_automatic(&tracks[i]) {
-                            minimum
-                        } else {
-                            lo
-                        };
-                        Some((i, contribution))
-                    })
-                    .collect::<Vec<_>>();
-                if contributors.is_empty() {
-                    continue;
-                }
-                let requested = contributors
-                    .iter()
-                    .map(|(_, value)| *value)
-                    .fold(0.0, f32::max);
-                let current: f32 = sizes[range.clone()]
-                    .iter()
-                    .map(|s| if maximum { s.limit.max(s.base) } else { s.base })
-                    .sum();
-                let extra = (requested - spacing - current).max(0.0) / contributors.len() as f32;
-                for (index, _) in contributors {
-                    if maximum {
-                        sizes[index].limit = sizes[index].limit.max(sizes[index].base) + extra;
-                    } else {
-                        sizes[index].base += extra;
-                        sizes[index].limit = sizes[index].limit.max(sizes[index].base);
-                    }
-                }
+                contribution.grow(tracks, &mut sizes, range.clone(), spacing, maximum);
             }
         }
         sizes
+    }
+}
+
+/// The widths an item asks of the tracks it spans.
+struct ItemContribution {
+    automatic_minimum: f32,
+    min_content: f32,
+    max_content: f32,
+}
+
+impl ItemContribution {
+    /// Grows the intrinsic tracks of `range`, in their base sizes or their growth limits, until
+    /// the item fits. `spacing` is the width of the gaps inside the range.
+    fn grow(
+        &self,
+        tracks: &[GridTrack],
+        sizes: &mut [TrackSize],
+        range: std::ops::Range<usize>,
+        spacing: f32,
+        maximum: bool,
+    ) {
+        let contributors = range
+            .clone()
+            .filter_map(|i| Some((i, self.to_track(&tracks[i], maximum)?)))
+            .collect::<Vec<_>>();
+        if contributors.is_empty() {
+            return;
+        }
+        let requested = contributors
+            .iter()
+            .map(|(_, value)| *value)
+            .fold(0.0, f32::max);
+        let current: f32 = sizes[range]
+            .iter()
+            .map(|s| if maximum { s.limit.max(s.base) } else { s.base })
+            .sum();
+        let extra = (requested - spacing - current).max(0.0) / contributors.len() as f32;
+        for (index, _) in contributors {
+            let size = &mut sizes[index];
+            if maximum {
+                size.limit = size.limit.max(size.base) + extra;
+            } else {
+                size.base += extra;
+                size.limit = size.limit.max(size.base);
+            }
+        }
+    }
+
+    /// The width asked of one track, or `None` when its size does not depend on content.
+    fn to_track(&self, track: &GridTrack, maximum: bool) -> Option<f32> {
+        let max_content = if maximum {
+            intrinsic_max(track)
+        } else {
+            intrinsic_min(track)
+        }?;
+        Some(if max_content {
+            self.max_content
+        } else if !maximum && minimum::is_automatic(track) {
+            self.automatic_minimum
+        } else {
+            self.min_content
+        })
+    }
+}
+
+/// Grows finite tracks up to their growth limits, before flexible tracks expand.
+fn maximize_tracks(sizes: &mut [TrackSize], available: f32) {
+    let mut remaining = (available - sizes.iter().map(|s| s.base).sum::<f32>()).max(0.0);
+    loop {
+        let growable = sizes
+            .iter()
+            .filter(|s| s.flex == 0.0 && s.limit - s.base > 0.001)
+            .count();
+        if growable == 0 || remaining <= 0.001 {
+            break;
+        }
+        let share = remaining / growable as f32;
+        let mut used = 0.0;
+        for size in sizes.iter_mut() {
+            if size.flex == 0.0 {
+                let growth = share.min((size.limit - size.base).max(0.0));
+                size.base += growth;
+                used += growth;
+            }
+        }
+        remaining = (remaining - used).max(0.0);
+    }
+}
+
+/// Freezes tracks whose intrinsic minimum is larger than their fr share,
+/// then recomputes the fraction for the remaining tracks.
+fn expand_flexible_tracks(sizes: &mut [TrackSize], available: f32) {
+    let mut active = sizes.iter().map(|s| s.flex > 0.0).collect::<Vec<_>>();
+    loop {
+        let factors: f32 = sizes
+            .iter()
+            .zip(&active)
+            .filter(|(_, a)| **a)
+            .map(|(s, _)| s.flex)
+            .sum();
+        if factors == 0.0 {
+            break;
+        }
+        let fixed: f32 = sizes
+            .iter()
+            .zip(&active)
+            .filter(|(_, a)| !**a)
+            .map(|(s, _)| s.base)
+            .sum();
+        let fraction = (available - fixed).max(0.0) / factors.max(1.0);
+        let mut froze = false;
+        for (size, active) in sizes.iter().zip(&mut active) {
+            if *active && size.base > size.flex * fraction {
+                *active = false;
+                froze = true;
+            }
+        }
+        if !froze {
+            for (size, active) in sizes.iter_mut().zip(&active) {
+                if *active {
+                    size.base = size.base.max(size.flex * fraction);
+                }
+            }
+            break;
+        }
     }
 }
 

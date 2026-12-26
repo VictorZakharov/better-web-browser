@@ -36,55 +36,66 @@ pub(super) fn dispatch(
     if let Some(value) = elements::dispatch(operation, args, host)? {
         return Ok(Some(value));
     }
-    Ok(Some(match operation {
-        "observeParserMutations" => {
-            if let Some(node) = host.node(argument_id(args, 1)) {
-                node.observe_parser_mutations(argument_id(args, 2) != 0);
-                if argument_id(args, 3) != 0 {
-                    node.observe_parser_old_text(argument_id(args, 2) != 0);
-                }
-            }
-            JsValue::undefined()
-        }
-        "parserWriteBegin" => {
-            let id = argument_id(args, 1);
-            if host
-                .write_session(id)
-                .is_none_or(|session| !session.insertion_point || session.parser.ended())
-            {
-                return Ok(Some(JsValue::from(false)));
-            }
-            let text = argument_string(args, 2)?;
-            host.ensure_node_capacity(super::mutation_host::estimated_markup_nodes(&text))?;
-            let session = host.write_session(id).unwrap();
-            session.parser.begin_write(text).map_err(limit_error)?;
-            JsValue::from(true)
-        }
-        "parserWriteStep" => step(host, argument_id(args, 1), false)?,
-        "parserStreamStep" => step(host, argument_id(args, 1), true)?,
-        "parserWritePrepare" => prepare(host, argument_id(args, 1), argument_id(args, 2))?,
-        "parserWriteEnd" => {
-            if let Some(session) = host.write_session(argument_id(args, 1)) {
-                session.parser.end_write();
-            }
-            JsValue::undefined()
-        }
+    let id = argument_id(args, 1);
+    let value = match operation {
+        "observeParserMutations" => Ok(observe(host, args)),
+        "parserWriteBegin" => begin(host, args),
+        "parserWriteStep" | "parserStreamStep" => step(host, id, operation == "parserStreamStep"),
+        "parserWritePrepare" => prepare(host, id, argument_id(args, 2)),
+        "parserWriteEnd" => Ok(end(host, id)),
         "parserWriteExecuted" => {
             host.executed += 1;
-            JsValue::undefined()
+            Ok(JsValue::undefined())
         }
         "parserScriptEnter" | "parserScriptLeave" => {
-            if let Some(session) = host.write_session(argument_id(args, 1)) {
-                if operation == "parserScriptEnter" {
-                    session.nesting += 1;
-                } else {
-                    session.nesting = session.nesting.saturating_sub(1);
-                }
-            }
-            JsValue::undefined()
+            Ok(nest(host, id, operation == "parserScriptEnter"))
         }
         _ => return Ok(None),
-    }))
+    };
+    value.map(Some)
+}
+
+fn observe(host: &HostState, args: &[JsValue]) -> JsValue {
+    if let Some(node) = host.node(argument_id(args, 1)) {
+        node.observe_parser_mutations(argument_id(args, 2) != 0);
+        if argument_id(args, 3) != 0 {
+            node.observe_parser_old_text(argument_id(args, 2) != 0);
+        }
+    }
+    JsValue::undefined()
+}
+
+fn begin(host: &mut HostState, args: &[JsValue]) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    if host
+        .write_session(id)
+        .is_none_or(|session| !session.insertion_point || session.parser.ended())
+    {
+        return Ok(JsValue::from(false));
+    }
+    let text = argument_string(args, 2)?;
+    host.ensure_node_capacity(super::mutation_host::estimated_markup_nodes(&text))?;
+    let session = host.write_session(id).unwrap();
+    session.parser.begin_write(text).map_err(limit_error)?;
+    Ok(JsValue::from(true))
+}
+
+fn end(host: &mut HostState, id: u32) -> JsValue {
+    if let Some(session) = host.write_session(id) {
+        session.parser.end_write();
+    }
+    JsValue::undefined()
+}
+
+fn nest(host: &mut HostState, id: u32, enters: bool) -> JsValue {
+    if let Some(session) = host.write_session(id) {
+        if enters {
+            session.nesting += 1;
+        } else {
+            session.nesting = session.nesting.saturating_sub(1);
+        }
+    }
+    JsValue::undefined()
 }
 
 fn step(host: &mut HostState, id: u32, stream: bool) -> JsResult<JsValue> {
@@ -99,10 +110,7 @@ fn step(host: &mut HostState, id: u32, stream: bool) -> JsResult<JsValue> {
     }
     let version = session.parser.dom().mutation_version();
     let target = session.target.clone();
-    let previous: Vec<_> = Node::descendants(&target)
-        .filter(crate::engine::page::is_stylesheet)
-        .map(|node| (node.id(), node.subtree_mutation_version()))
-        .collect();
+    let previous = stylesheet_versions(&target);
     let step = if stream {
         session.parser.advance()
     } else {
@@ -111,16 +119,7 @@ fn step(host: &mut HostState, id: u32, stream: bool) -> JsResult<JsValue> {
     let changed = version != session.parser.dom().mutation_version();
     session.mutated |= changed;
     if changed {
-        for node in Node::descendants(&target).filter(crate::engine::page::is_stylesheet) {
-            if !previous.contains(&(node.id(), node.subtree_mutation_version()))
-                && !session
-                    .stylesheets
-                    .iter()
-                    .any(|sheet| sheet.id() == node.id())
-            {
-                session.stylesheets.push(node);
-            }
-        }
+        note_stylesheets(session, &target, &previous);
     }
     let quirks =
         session.parser.dom().quirks_mode.get() != html5ever::tree_builder::QuirksMode::NoQuirks;
@@ -129,15 +128,10 @@ fn step(host: &mut HostState, id: u32, stream: bool) -> JsResult<JsValue> {
     if target.id() == host.document.id() {
         host.quirks_mode = quirks;
     }
-    let node = if let ParserStep::Script(node) = &step {
-        host.id_for(node)
-    } else {
-        0
-    };
-    let custom_element = if let ParserStep::CustomElement(node) = &step {
-        host.id_for(node)
-    } else {
-        0
+    let (node, custom_element) = match &step {
+        ParserStep::Script(node) => (host.id_for(node), 0),
+        ParserStep::CustomElement(node) => (0, host.id_for(node)),
+        _ => (0, 0),
     };
     let (ids, names) = if changed {
         let changes = host.register_parser_changes_in(&target);
@@ -159,6 +153,31 @@ fn step(host: &mut HostState, id: u32, stream: bool) -> JsResult<JsValue> {
             JsValue::from(matches!(step, ParserStep::NeedInput | ParserStep::End)),
         ),
     ]))
+}
+
+fn stylesheet_versions(target: &NodeRef) -> Vec<(NodeId, u64)> {
+    Node::descendants(target)
+        .filter(crate::engine::page::is_stylesheet)
+        .map(|node| (node.id(), node.subtree_mutation_version()))
+        .collect()
+}
+
+/// Remembers the stylesheets that a parser step added or changed.
+fn note_stylesheets(
+    session: &mut ParserWriteSession,
+    target: &NodeRef,
+    previous: &[(NodeId, u64)],
+) {
+    for node in Node::descendants(target).filter(crate::engine::page::is_stylesheet) {
+        if !previous.contains(&(node.id(), node.subtree_mutation_version()))
+            && !session
+                .stylesheets
+                .iter()
+                .any(|sheet| sheet.id() == node.id())
+        {
+            session.stylesheets.push(node);
+        }
+    }
 }
 
 fn prepare(host: &mut HostState, target: u32, id: u32) -> JsResult<JsValue> {

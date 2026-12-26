@@ -1,6 +1,7 @@
 //! Column flex main-size resolution and physical-axis placement.
 
 use super::super::*;
+use super::alignment::{MainSpacing, cross_offset};
 use super::flexible_lengths::{self, FlexibleSize};
 
 struct ColumnItem {
@@ -11,6 +12,27 @@ struct ColumnItem {
     auto_top: bool,
     auto_bottom: bool,
     flexible: FlexibleSize,
+}
+
+impl ColumnItem {
+    /// An inflexible run of text as wide as the column.
+    fn anonymous(width: f32, natural: f32) -> Self {
+        Self {
+            width,
+            offset_x: 0.0,
+            insets: 0.0,
+            margins: 0.0,
+            auto_top: false,
+            auto_bottom: false,
+            flexible: FlexibleSize {
+                base: natural,
+                minimum: natural,
+                maximum: f32::INFINITY,
+                grow: 0.0,
+                shrink: 0.0,
+            },
+        }
+    }
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
@@ -51,36 +73,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             .iter()
             .map(|item| item.auto_top as usize + item.auto_bottom as usize)
             .sum();
-        let auto_share = if auto_count > 0 {
-            free / auto_count as f32
-        } else {
-            0.0
-        };
-        let justify = if auto_count > 0 { 0.0 } else { free };
+        let spacing = MainSpacing::new(style, free, auto_count, items.len());
         let reverse = style.flex_direction.is_reverse();
-        let (offset, extra_gap) = match style.justify_content {
-            JustifyContent::Start if reverse => (justify, 0.0),
-            JustifyContent::End if !reverse => (justify, 0.0),
-            JustifyContent::Center => (justify / 2.0, 0.0),
-            JustifyContent::SpaceBetween if items.len() > 1 => {
-                (0.0, justify / (items.len() - 1) as f32)
-            }
-            JustifyContent::SpaceAround => {
-                let share = justify / items.len() as f32;
-                (share / 2.0, share)
-            }
-            JustifyContent::SpaceEvenly => {
-                let share = justify / (items.len() + 1) as f32;
-                (share, share)
-            }
-            _ => (0.0, 0.0),
-        };
-        let mut cursor = y + offset;
+        let mut cursor = y + spacing.offset;
         for index in (0..items.len()).map(|i| if reverse { items.len() - 1 - i } else { i }) {
             let item = &items[index];
             let column = &columns[index];
             if column.auto_top {
-                cursor += auto_share;
+                cursor += spacing.auto_margin;
             }
             self.layout_flex_item(
                 item,
@@ -94,9 +94,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             );
             cursor += sizes[index] + column.insets + column.margins;
             if column.auto_bottom {
-                cursor += auto_share;
+                cursor += spacing.auto_margin;
             }
-            cursor += gap + extra_gap;
+            cursor += gap + spacing.extra_gap;
         }
         y + height.unwrap_or(occupied)
     }
@@ -110,23 +110,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> ColumnItem {
         let Some(node) = item.node.as_ref() else {
             let natural = self.layout_flex_item_height(item, width, container);
-            return ColumnItem {
-                width,
-                offset_x: 0.0,
-                insets: 0.0,
-                margins: 0.0,
-                auto_top: false,
-                auto_bottom: false,
-                flexible: FlexibleSize {
-                    base: natural,
-                    minimum: natural,
-                    maximum: f32::INFINITY,
-                    grow: 0.0,
-                    shrink: 0.0,
-                },
-            };
+            return ColumnItem::anonymous(width, natural);
         };
-        let style = self.styles.get(node).clone();
+        let style = self.styles.get(node);
         let alignment = style.align_self.unwrap_or(container.align_items);
         let auto_left = style.margin.left == Length::Auto;
         let auto_right = style.margin.right == Length::Auto;
@@ -140,21 +126,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             item.basis.min(width).max(0.0)
         };
         let cross_free = (width - item_width).max(0.0);
-        let offset_x = if auto_left || auto_right {
-            if auto_left {
-                cross_free / (auto_left as u8 + auto_right as u8) as f32
-            } else {
-                0.0
-            }
-        } else {
-            match alignment {
-                AlignItems::Center => cross_free / 2.0,
-                AlignItems::End => cross_free,
-                _ => 0.0,
-            }
-        };
         let margin = style.margin.resolve(width, style.font_size);
-        let border = table::resolved_table_borders(node, &style, width);
+        let border = table::resolved_table_borders(node, style, width);
         let padding = style.padding.resolve(width, style.font_size);
         let insets = border.vertical() + padding.vertical();
         let margins = margin.vertical();
@@ -169,9 +142,29 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         ) - insets
             - margins)
             .max(0.0);
-        let resolve = |length| {
+        ColumnItem {
+            width: item_width,
+            offset_x: cross_offset(auto_left, auto_right, alignment, cross_free),
+            insets,
+            margins,
+            auto_top: style.margin.top == Length::Auto,
+            auto_bottom: style.margin.bottom == Length::Auto,
+            flexible: self.column_item_size(item, style, natural, insets, height),
+        }
+    }
+
+    /// An item's main size and its limits, given the height of its contents.
+    fn column_item_size(
+        &self,
+        item: &FlexItem,
+        style: &ComputedStyle,
+        natural: f32,
+        insets: f32,
+        height: Option<f32>,
+    ) -> FlexibleSize {
+        let resolve = |length: &Length| {
             resolve_content_height(
-                length,
+                length.clone(),
                 height,
                 &self.viewport,
                 style.font_size,
@@ -179,10 +172,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 style.box_sizing,
             )
         };
-        let specified = resolve(style.height.clone());
-        let base = resolve(style.flex_basis.clone())
-            .or(specified)
-            .unwrap_or(natural);
+        let specified = resolve(&style.height);
+        let base = resolve(&style.flex_basis).or(specified).unwrap_or(natural);
         // Scroll containers have a zero automatic minimum; other items retain their
         // content contribution, capped by a definite authored main size (Flexbox 4.5).
         let auto_min = if style.overflow_axes().1.scrollable() {
@@ -190,24 +181,16 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         } else {
             specified.map_or(natural, |size| natural.min(size))
         };
-        let minimum = resolve(style.min_height.clone()).unwrap_or(auto_min);
-        let maximum = resolve(style.max_height.clone())
+        let minimum = resolve(&style.min_height).unwrap_or(auto_min);
+        let maximum = resolve(&style.max_height)
             .unwrap_or(f32::INFINITY)
             .max(minimum);
-        ColumnItem {
-            width: item_width,
-            offset_x,
-            insets,
-            margins,
-            auto_top: style.margin.top == Length::Auto,
-            auto_bottom: style.margin.bottom == Length::Auto,
-            flexible: FlexibleSize {
-                base,
-                minimum,
-                maximum,
-                grow: item.grow,
-                shrink: item.shrink,
-            },
+        FlexibleSize {
+            base,
+            minimum,
+            maximum,
+            grow: item.grow,
+            shrink: item.shrink,
         }
     }
 

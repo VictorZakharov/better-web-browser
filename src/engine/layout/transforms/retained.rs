@@ -151,23 +151,20 @@ impl LayoutOutput {
                 }
                 DisplayItem::BeginTransform { matrix, motion, .. } => {
                     if let Some(node) = self.transform_owner(styles, index) {
-                        let style = styles.get(&node);
-                        let used = self.used_transform(&node, style, *matrix, motion.as_deref())?;
+                        let used = self.used_transform(
+                            &node,
+                            styles.get(&node),
+                            *matrix,
+                            motion.as_deref(),
+                        )?;
                         if (used.matrix, &used.motion) != (*matrix, motion) {
-                            let end = self.group_end(index)?;
-                            let embeds = |item: &DisplayItem| {
-                                matches!(item, DisplayItem::EmbeddedFrame { .. })
-                            };
-                            if !enclosing.is_empty()
-                                || self.items[index..end].iter().any(embeds)
-                                || is_viewport_positioned(styles, &node)
-                            {
+                            if !enclosing.is_empty() || is_viewport_positioned(styles, &node) {
                                 return None;
                             }
                             moved.push(Moved {
                                 delta: used.matrix.then_local(matrix.inverse()?),
                                 node,
-                                items: [index, end],
+                                items: [index, self.frameless_group_end(index)?],
                                 transform: used,
                             });
                         }
@@ -192,6 +189,13 @@ impl LayoutOutput {
             } => styles.node(*node_id),
             _ => None,
         }
+    }
+
+    /// The end of the group, or `None` when it shows a nested document.
+    fn frameless_group_end(&self, begin: usize) -> Option<usize> {
+        let end = self.group_end(begin)?;
+        let embeds = |item: &DisplayItem| matches!(item, DisplayItem::EmbeddedFrame { .. });
+        (!self.items[begin..end].iter().any(embeds)).then_some(end)
     }
 
     fn group_end(&self, begin: usize) -> Option<usize> {

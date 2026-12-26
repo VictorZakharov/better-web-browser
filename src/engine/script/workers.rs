@@ -65,148 +65,170 @@ pub(super) fn worker_host_call(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    match operation {
-        "workerStart" => {
-            let url = state.resolved_url(&argument_string(args, 1)?);
-            if state
-                .policy
-                .check_request(RequestDestination::Worker, &url, 0)
-                .is_err()
-            {
-                return Err(JsNativeError::typ()
-                    .with_message("Content Security Policy blocked Worker script")
-                    .into());
-            }
-            let options: WorkerOptions =
-                serde_json::from_str(&argument_string(args, 2)?).map_err(|error| {
-                    JsNativeError::typ().with_message(format!("invalid Worker options: {error}"))
-                })?;
-            let kind = match options.worker_type.as_str() {
-                "classic" => ScriptKind::Classic,
-                "module" => ScriptKind::Module,
-                other => {
-                    return Err(JsNativeError::typ()
-                        .with_message(format!("unsupported Worker type `{other}`"))
-                        .into());
-                }
-            };
-            let credentials = match options.credentials.as_str() {
-                "omit" => CredentialsMode::Omit,
-                "same-origin" => CredentialsMode::SameOrigin,
-                "include" => CredentialsMode::Include,
-                other => {
-                    return Err(JsNativeError::typ()
-                        .with_message(format!("unsupported Worker credentials `{other}`"))
-                        .into());
-                }
-            };
-            let id = state
-                .worker_identifiers
-                .borrow_mut()
-                .allocate(state.document.id())?;
-            // Keep Worker clients outside the u32 child-frame client namespace.
-            // Both counters are bounded by their owning document and broker quotas.
-            let parent_id = u32::try_from(state.fetch_client.id)
-                .ok()
-                .filter(|id| *id < 0x8000_0000)
-                .ok_or_else(|| {
-                    JsNativeError::range().with_message("Worker client identifier exhausted")
-                })?;
-            let worker_client = crate::fetch::RequestClient {
-                id: (1_u64 << 63) | (u64::from(parent_id) << 32) | u64::from(id),
-                opaque: state.fetch_client.opaque,
-            };
-            state
-                .pending_worker_actions
-                .push(ScriptWorkerAction::Start {
-                    id,
-                    url,
-                    kind,
-                    name: options.name,
-                    credentials,
-                    document_url: state
-                        .inherited_url
-                        .as_ref()
-                        .unwrap_or(&state.document_url)
-                        .clone(),
-                    // Secure Contexts requires both a trustworthy Worker origin and
-                    // a secure owner. Until ancestor trust is tracked, embedded
-                    // documents fail closed just like their Window caches binding.
-                    creator_secure_context: !state.embedded
-                        && !state.fetch_client.opaque
-                        && state.document_origin.is_potentially_trustworthy(),
-                    client: state.fetch_client,
-                    worker_client,
-                });
-            Ok(Some(JsValue::from(id)))
-        }
-        "workerServiceSend" => worker_service_send(args, state).map(Some),
-        // The controller's record, or `null`. An empty reply means this document has no service
-        // workers: they need a secure context, and a frame's ancestors are not checked yet.
-        "serviceWorkerContext" => {
-            let available = !state.embedded
-                && !state.fetch_client.opaque
-                && state.document_origin.is_potentially_trustworthy()
-                && state.document_url.starts_with("http");
-            Ok(Some(js_string(if !available {
-                String::new()
-            } else if state.service_worker_controller.is_empty() {
-                "null".into()
-            } else {
-                state.service_worker_controller.clone()
-            })))
-        }
-        "workerPostMessage" => {
-            let id = argument_id(args, 1);
-            if state.worker_identifiers.borrow().owner(id) != Some(state.document.id()) {
-                return Ok(Some(JsValue::undefined()));
-            }
-            state
-                .pending_worker_actions
-                .push(ScriptWorkerAction::PostMessage {
-                    id,
-                    serialized: argument_string(args, 2)?.into(),
-                });
-            Ok(Some(JsValue::undefined()))
-        }
-        "workerPortPostMessage" => {
-            let id = argument_id(args, 1);
-            if state.worker_identifiers.borrow().owner(id) == Some(state.document.id()) {
-                state
-                    .pending_worker_actions
-                    .push(ScriptWorkerAction::PortPostMessage {
-                        id,
-                        endpoint: argument_id(args, 2),
-                        serialized: argument_string(args, 3)?,
-                    });
-            }
-            Ok(Some(JsValue::undefined()))
-        }
-        "workerPortClose" => {
-            let id = argument_id(args, 1);
-            if state.worker_identifiers.borrow().owner(id) == Some(state.document.id()) {
-                state
-                    .pending_worker_actions
-                    .push(ScriptWorkerAction::PortClose {
-                        id,
-                        endpoint: argument_id(args, 2),
-                    });
-            }
-            Ok(Some(JsValue::undefined()))
-        }
-        "workerTerminate" => {
-            let id = argument_id(args, 1);
-            if state.worker_identifiers.borrow().owner(id) != Some(state.document.id()) {
-                return Ok(Some(JsValue::undefined()));
-            }
-            state.worker_identifiers.borrow_mut().finish(id);
-            state
-                .pending_worker_actions
-                .push(ScriptWorkerAction::Terminate { id });
-            Ok(Some(JsValue::undefined()))
-        }
-        _ => Ok(None),
+    let answer = match operation {
+        "workerStart" => start_worker(args, state),
+        "workerServiceSend" => worker_service_send(args, state),
+        "serviceWorkerContext" => Ok(service_worker_context(state)),
+        "workerPostMessage" => post_to_worker(args, state),
+        "workerPortPostMessage" => post_to_worker_port(args, state),
+        "workerPortClose" => Ok(close_worker_port(args, state)),
+        "workerTerminate" => Ok(terminate_worker(args, state)),
+        _ => return Ok(None),
+    };
+    answer.map(Some)
+}
+
+fn start_worker(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let url = state.resolved_url(&argument_string(args, 1)?);
+    if state
+        .policy
+        .check_request(RequestDestination::Worker, &url, 0)
+        .is_err()
+    {
+        return Err(JsNativeError::typ()
+            .with_message("Content Security Policy blocked Worker script")
+            .into());
     }
+    let options: WorkerOptions =
+        serde_json::from_str(&argument_string(args, 2)?).map_err(|error| {
+            JsNativeError::typ().with_message(format!("invalid Worker options: {error}"))
+        })?;
+    let kind = worker_script_kind(&options.worker_type)?;
+    let credentials = worker_credentials(&options.credentials)?;
+    let id = state
+        .worker_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    let worker_client = worker_client(state, id)?;
+    state
+        .pending_worker_actions
+        .push(ScriptWorkerAction::Start {
+            id,
+            url,
+            kind,
+            name: options.name,
+            credentials,
+            document_url: state
+                .inherited_url
+                .as_ref()
+                .unwrap_or(&state.document_url)
+                .clone(),
+            creator_secure_context: is_secure_unembedded_context(state),
+            client: state.fetch_client,
+            worker_client,
+        });
+    Ok(JsValue::from(id))
+}
+
+fn worker_script_kind(text: &str) -> JsResult<ScriptKind> {
+    match text {
+        "classic" => Ok(ScriptKind::Classic),
+        "module" => Ok(ScriptKind::Module),
+        other => Err(JsNativeError::typ()
+            .with_message(format!("unsupported Worker type `{other}`"))
+            .into()),
+    }
+}
+
+fn worker_credentials(text: &str) -> JsResult<CredentialsMode> {
+    match text {
+        "omit" => Ok(CredentialsMode::Omit),
+        "same-origin" => Ok(CredentialsMode::SameOrigin),
+        "include" => Ok(CredentialsMode::Include),
+        other => Err(JsNativeError::typ()
+            .with_message(format!("unsupported Worker credentials `{other}`"))
+            .into()),
+    }
+}
+
+fn worker_client(state: &HostState, id: u32) -> JsResult<crate::fetch::RequestClient> {
+    // Keep Worker clients outside the u32 child-frame client namespace.
+    // Both counters are bounded by their owning document and broker quotas.
+    let parent_id = u32::try_from(state.fetch_client.id)
+        .ok()
+        .filter(|id| *id < 0x8000_0000)
+        .ok_or_else(|| JsNativeError::range().with_message("Worker client identifier exhausted"))?;
+    Ok(crate::fetch::RequestClient {
+        id: (1_u64 << 63) | (u64::from(parent_id) << 32) | u64::from(id),
+        opaque: state.fetch_client.opaque,
+    })
+}
+
+/// Secure Contexts requires both a trustworthy Worker origin and
+/// a secure owner. Until ancestor trust is tracked, embedded
+/// documents fail closed just like their Window caches binding.
+fn is_secure_unembedded_context(state: &HostState) -> bool {
+    !state.embedded
+        && !state.fetch_client.opaque
+        && state.document_origin.is_potentially_trustworthy()
+}
+
+/// The controller's record, or `null`. An empty reply means this document has no service
+/// workers: they need a secure context, and a frame's ancestors are not checked yet.
+fn service_worker_context(state: &HostState) -> JsValue {
+    let available = is_secure_unembedded_context(state) && state.document_url.starts_with("http");
+    js_string(if !available {
+        String::new()
+    } else if state.service_worker_controller.is_empty() {
+        "null".into()
+    } else {
+        state.service_worker_controller.clone()
+    })
+}
+
+fn owns_worker(state: &HostState, id: u32) -> bool {
+    state.worker_identifiers.borrow().owner(id) == Some(state.document.id())
+}
+
+fn post_to_worker(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    if owns_worker(state, id) {
+        state
+            .pending_worker_actions
+            .push(ScriptWorkerAction::PostMessage {
+                id,
+                serialized: argument_string(args, 2)?.into(),
+            });
+    }
+    Ok(JsValue::undefined())
+}
+
+fn post_to_worker_port(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let id = argument_id(args, 1);
+    if owns_worker(state, id) {
+        state
+            .pending_worker_actions
+            .push(ScriptWorkerAction::PortPostMessage {
+                id,
+                endpoint: argument_id(args, 2),
+                serialized: argument_string(args, 3)?,
+            });
+    }
+    Ok(JsValue::undefined())
+}
+
+fn close_worker_port(args: &[JsValue], state: &mut HostState) -> JsValue {
+    let id = argument_id(args, 1);
+    if owns_worker(state, id) {
+        state
+            .pending_worker_actions
+            .push(ScriptWorkerAction::PortClose {
+                id,
+                endpoint: argument_id(args, 2),
+            });
+    }
+    JsValue::undefined()
+}
+
+fn terminate_worker(args: &[JsValue], state: &mut HostState) -> JsValue {
+    let id = argument_id(args, 1);
+    if owns_worker(state, id) {
+        state.worker_identifiers.borrow_mut().finish(id);
+        state
+            .pending_worker_actions
+            .push(ScriptWorkerAction::Terminate { id });
+    }
+    JsValue::undefined()
 }
 
 fn worker_service_send(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {

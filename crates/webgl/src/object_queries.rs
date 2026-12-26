@@ -23,17 +23,22 @@ impl WebGl {
         else {
             return Ok(json!(false));
         };
-        let value = unsafe {
-            match kind {
-                Kind::Buffer => gl::IsBuffer(native),
-                Kind::Texture => gl::IsTexture(native),
-                Kind::Framebuffer => gl::IsFramebuffer(native),
-                Kind::Renderbuffer => gl::IsRenderbuffer(native),
-                Kind::Shader => gl::IsShader(native),
-                Kind::Program => gl::IsProgram(native),
-                Kind::VertexArray | Kind::Sampler | Kind::Query | Kind::TransformFeedback => 0,
-            }
-        };
-        Ok(json!(value != 0))
+        Ok(json!(unsafe { is_native(kind, native) } != 0))
+    }
+}
+
+/// # Safety
+/// The context that owns `native` is current.
+unsafe fn is_native(kind: Kind, native: u32) -> u8 {
+    unsafe {
+        match kind {
+            Kind::Buffer => gl::IsBuffer(native),
+            Kind::Texture => gl::IsTexture(native),
+            Kind::Framebuffer => gl::IsFramebuffer(native),
+            Kind::Renderbuffer => gl::IsRenderbuffer(native),
+            Kind::Shader => gl::IsShader(native),
+            Kind::Program => gl::IsProgram(native),
+            Kind::VertexArray | Kind::Sampler | Kind::Query | Kind::TransformFeedback => 0,
+        }
     }
 }

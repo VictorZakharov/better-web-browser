@@ -1,5 +1,7 @@
 //! Internal selector representation and specificity ordering.
 
+mod pseudo_class;
+pub(super) use pseudo_class::{PseudoClass, PseudoClasses};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -34,39 +36,18 @@ pub(super) struct CompoundSelector {
     pub(super) nth: Vec<NthSelector>,
     pub(super) languages: Vec<Vec<String>>,
     pub(super) directions: Vec<TextDirection>,
-    pub(super) requires_link: bool,
-    /// `:link` and `:visited` further split `:any-link` by the visited-style pass.
-    pub(super) requires_unvisited: bool,
-    pub(super) requires_visited: bool,
-    pub(super) requires_first_child: bool,
-    pub(super) requires_first_of_type: bool,
-    pub(super) requires_last_child: bool,
-    pub(super) requires_last_of_type: bool,
-    pub(super) requires_only_child: bool,
-    pub(super) requires_only_of_type: bool,
-    pub(super) requires_empty: bool,
-    pub(super) requires_has_slotted: bool,
-    pub(super) requires_root: bool,
-    pub(super) requires_scope: bool,
-    pub(super) requires_enabled: bool,
-    pub(super) requires_disabled: bool,
-    pub(super) requires_read_write: bool,
-    pub(super) requires_read_only: bool,
-    pub(super) requires_fullscreen: bool,
-    pub(super) requires_popover_open: bool,
-    pub(super) requires_hover: bool,
-    pub(super) requires_focus: bool,
-    pub(super) requires_focus_within: bool,
-    pub(super) requires_checked: bool,
-    pub(super) requires_indeterminate: bool,
-    pub(super) requires_valid: bool,
-    pub(super) requires_placeholder_shown: bool,
-    pub(super) requires_invalid: bool,
-    pub(super) requires_required: bool,
-    pub(super) requires_optional: bool,
-    pub(super) requires_in_range: bool,
-    pub(super) requires_out_of_range: bool,
+    pub(super) pseudo_classes: PseudoClasses,
     pub(super) never_matches: bool,
+}
+
+impl CompoundSelector {
+    pub(super) fn requires(&self, class: PseudoClass) -> bool {
+        self.requires_any(PseudoClasses::of(&[class]))
+    }
+
+    pub(super) fn requires_any(&self, classes: PseudoClasses) -> bool {
+        self.pseudo_classes.intersects(classes)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

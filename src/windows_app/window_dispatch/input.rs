@@ -79,41 +79,10 @@ pub(in crate::windows_app) unsafe fn dispatch_browser_input(
     if message.hwnd != browser_window && parent != browser_window && !in_tab_search {
         return false;
     }
-    if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-        if message.wparam == VK_F11 {
-            state.toggle_browser_fullscreen();
-            return true;
-        }
-        if message.wparam == VK_ESCAPE && state.exit_pointer_lock() {
-            return true;
-        }
-        if message.wparam == VK_ESCAPE && state.exit_page_fullscreen() {
-            return true;
-        }
-        if is_diagnostics_shortcut(message.message, message.wparam) {
-            state.toggle_performance_panel();
-            return true;
-        }
-        let modifiers = KeyModifiers {
-            control: GetKeyState(VK_CONTROL) < 0,
-            shift: GetKeyState(VK_SHIFT) < 0,
-            alt: GetKeyState(VK_MENU) < 0,
-        };
-        if let Some(shortcut) = tabs::shortcut_for_key(message.wparam, modifiers) {
-            state.handle_shortcut(shortcut);
-            return true;
-        }
-        if message.message == WM_KEYDOWN
-            && GetDlgCtrlID(message.hwnd) == ID_ADDRESS as i32
-            && is_select_all_shortcut(message.wparam, modifiers)
-        {
-            // EM_SETSEL documents (0, -1) as selecting all text in a Win32 edit control.
-            SendMessageW(message.hwnd, EM_SETSEL, 0, -1);
-            return true;
-        }
-        if in_tab_search && state.handle_tab_search_key(message.wparam) {
-            return true;
-        }
+    if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && handle_browser_key(message, state, in_tab_search)
+    {
+        return true;
     }
     if matches!(
         message.message,
@@ -136,6 +105,38 @@ pub(in crate::windows_app) unsafe fn dispatch_browser_input(
         return true;
     }
     false
+}
+
+unsafe fn handle_browser_key(message: &Msg, state: &mut BrowserState, in_tab_search: bool) -> bool {
+    if message.wparam == VK_F11 {
+        state.toggle_browser_fullscreen();
+        return true;
+    }
+    if message.wparam == VK_ESCAPE && (state.exit_pointer_lock() || state.exit_page_fullscreen()) {
+        return true;
+    }
+    if is_diagnostics_shortcut(message.message, message.wparam) {
+        state.toggle_performance_panel();
+        return true;
+    }
+    let modifiers = KeyModifiers {
+        control: GetKeyState(VK_CONTROL) < 0,
+        shift: GetKeyState(VK_SHIFT) < 0,
+        alt: GetKeyState(VK_MENU) < 0,
+    };
+    if let Some(shortcut) = tabs::shortcut_for_key(message.wparam, modifiers) {
+        state.handle_shortcut(shortcut);
+        return true;
+    }
+    if message.message == WM_KEYDOWN
+        && GetDlgCtrlID(message.hwnd) == ID_ADDRESS as i32
+        && is_select_all_shortcut(message.wparam, modifiers)
+    {
+        // EM_SETSEL documents (0, -1) as selecting all text in a Win32 edit control.
+        SendMessageW(message.hwnd, EM_SETSEL, 0, -1);
+        return true;
+    }
+    in_tab_search && state.handle_tab_search_key(message.wparam)
 }
 
 pub(in crate::windows_app) unsafe extern "system" fn chrome_control_proc(
@@ -176,6 +177,42 @@ pub(in crate::windows_app) unsafe extern "system" fn chrome_control_proc(
     DefSubclassProc(window, message, wparam, lparam)
 }
 
+/// Tells the page's window when focus enters or leaves its controls, not when it moves
+/// between them.
+unsafe fn notify_control_focus(window: Hwnd, message: u32, wparam: Wparam, control_id: usize) {
+    let parent = GetParent(window);
+    let next = wparam as Hwnd;
+    let moves_between_page_controls = message == WM_KILLFOCUS
+        && !next.is_null()
+        && GetParent(next) == parent
+        && GetDlgCtrlID(next) >= ID_PAGE_CONTROL_BASE as i32;
+    if !parent.is_null() && !moves_between_page_controls {
+        SendMessageW(
+            parent,
+            WM_APP_PAGE_CONTROL_FOCUS,
+            control_id,
+            isize::from(message == WM_SETFOCUS),
+        );
+    }
+}
+
+unsafe fn edited_selection(window: Hwnd, intent: TextEditIntent) -> Option<PageEditSelection> {
+    (intent != TextEditIntent::Unspecified)
+        .then(|| {
+            let (start, end) = edit_selection(window);
+            PageEditSelection {
+                window: window as usize,
+                start,
+                end,
+            }
+        })
+        .filter(|selection| {
+            selection.start <= selection.end
+                && selection.end as usize
+                    <= better_web_browser::limits::MAX_RENDERER_TEXT_INPUT_BYTES
+        })
+}
+
 pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
     window: Hwnd,
     message: u32,
@@ -189,20 +226,7 @@ pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
     }
     let selection_may_change = page_controls::selection::selection_may_change(message, wparam);
     if matches!(message, WM_SETFOCUS | WM_KILLFOCUS) {
-        let parent = GetParent(window);
-        let next = wparam as Hwnd;
-        let moves_between_page_controls = message == WM_KILLFOCUS
-            && !next.is_null()
-            && GetParent(next) == parent
-            && GetDlgCtrlID(next) >= ID_PAGE_CONTROL_BASE as i32;
-        if !parent.is_null() && !moves_between_page_controls {
-            SendMessageW(
-                parent,
-                WM_APP_PAGE_CONTROL_FOCUS,
-                control_id,
-                isize::from(message == WM_SETFOCUS),
-            );
-        }
+        notify_control_focus(window, message, wparam, control_id);
     }
     let intent = page_edit_intent(
         message,
@@ -215,20 +239,7 @@ pub(in crate::windows_app) unsafe extern "system" fn page_control_proc(
         },
     );
     let previous = PAGE_EDIT_INTENT.with(|current| current.replace(intent));
-    let selection = (intent != TextEditIntent::Unspecified)
-        .then(|| {
-            let (start, end) = edit_selection(window);
-            PageEditSelection {
-                window: window as usize,
-                start,
-                end,
-            }
-        })
-        .filter(|selection| {
-            selection.start <= selection.end
-                && selection.end as usize
-                    <= better_web_browser::limits::MAX_RENDERER_TEXT_INPUT_BYTES
-        });
+    let selection = edited_selection(window, intent);
     let previous_selection = PAGE_EDIT_SELECTION.with(|current| current.replace(selection));
     let result = DefSubclassProc(window, message, wparam, lparam);
     PAGE_EDIT_SELECTION.with(|current| current.set(previous_selection));

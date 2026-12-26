@@ -1,10 +1,8 @@
-use super::{
-    PageLoadReport, RendererPresentation, RendererRuntimeUpdate, RuntimeReport, StyleReport,
-};
-use crate::limits::MAX_RUNTIME_REPORT_ENTRIES;
+use super::{PageLoadReport, RendererPresentation, RendererRuntimeUpdate, StyleReport};
 use crate::renderer_protocol::ProtocolError;
 mod metadata;
 mod resources;
+mod runtime;
 
 impl RendererPresentation {
     /// Combines queued renderer output while preserving the observable effect of processing each
@@ -40,90 +38,6 @@ impl RendererPresentation {
 
     pub(crate) fn one_shot_resource_bytes(&self) -> usize {
         resources::resource_bytes(self).saturating_add(metadata::runtime_bytes(&self.runtime))
-    }
-}
-
-impl RuntimeReport {
-    pub(crate) fn coalesce(mut self, mut next: Self) -> Result<Self, ProtocolError> {
-        super::wheel::validate(&self.wheel_acknowledgements)?;
-        if next.viewport_scroll_y.is_some() {
-            // The same absolute-position barrier resets the aggregate below. Keep
-            // verdicts observable, but do not reapply their superseded defaults.
-            // Incoming contributions follow the new anchor and remain intact.
-            for value in &mut self.wheel_acknowledgements {
-                value.viewport_delta_y = 0.0;
-            }
-        }
-        self.wheel_acknowledgements
-            .append(&mut next.wheel_acknowledgements);
-        super::wheel::validate(&self.wheel_acknowledgements)?;
-        next.wheel_acknowledgements = self.wheel_acknowledgements;
-        for (prior, incoming) in [
-            (self.errors.len(), next.errors.len()),
-            (self.console.len(), next.console.len()),
-            (self.diagnostics.len(), next.diagnostics.len()),
-            (self.history_actions.len(), next.history_actions.len()),
-            (self.cookie_updates.len(), next.cookie_updates.len()),
-        ] {
-            if prior
-                .checked_add(incoming)
-                .is_none_or(|total| total > MAX_RUNTIME_REPORT_ENTRIES)
-            {
-                return Err(ProtocolError::InvalidPayload(
-                    "coalesced runtime entry count",
-                ));
-            }
-        }
-        if self.history_traversal_ack.is_some()
-            && next.history_traversal_ack.is_some()
-            && self.history_traversal_ack != next.history_traversal_ack
-        {
-            return Err(ProtocolError::InvalidPayload(
-                "coalesced history acknowledgements",
-            ));
-        }
-        if self.native_text_rejection.is_some() && next.native_text_rejection.is_some() {
-            return Err(ProtocolError::InvalidPayload(
-                "coalesced native text rejections",
-            ));
-        }
-        next.scripts_executed = self.scripts_executed.saturating_add(next.scripts_executed);
-        next.dom_mutations = self.dom_mutations.saturating_add(next.dom_mutations);
-        self.errors.append(&mut next.errors);
-        next.errors = self.errors;
-        self.console.append(&mut next.console);
-        next.console = self.console;
-        self.diagnostics.append(&mut next.diagnostics);
-        next.diagnostics = self.diagnostics;
-        if next.navigation_url.is_none() {
-            next.navigation_url = self.navigation_url;
-            next.navigation_options = self.navigation_options;
-        }
-        if next.viewport_scroll_y.is_none() {
-            next.viewport_scroll_y = self.viewport_scroll_y;
-            next.viewport_wheel_delta_y =
-                (self.viewport_wheel_delta_y as f64 + next.viewport_wheel_delta_y as f64)
-                    .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32;
-        }
-        if next.wheel_has_blocking_listeners.is_none() {
-            next.wheel_has_blocking_listeners = self.wheel_has_blocking_listeners;
-        }
-        if next.wheel_has_nested_scroll.is_none() {
-            next.wheel_has_nested_scroll = self.wheel_has_nested_scroll;
-        }
-        self.history_actions.append(&mut next.history_actions);
-        next.history_actions = self.history_actions;
-        if next.history_traversal_ack.is_none() {
-            next.history_traversal_ack = self.history_traversal_ack;
-        }
-        if next.native_text_rejection.is_none() {
-            next.native_text_rejection = self.native_text_rejection;
-        }
-        self.cookie_updates.append(&mut next.cookie_updates);
-        next.cookie_updates = self.cookie_updates;
-        next.runtime_stopped |= self.runtime_stopped;
-        next.render_requested |= self.render_requested;
-        Ok(next)
     }
 }
 

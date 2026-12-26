@@ -38,59 +38,77 @@ pub(super) fn dispatch(
     }
 }
 
+type Conversion<'s> = Result<v8::Local<'s, v8::Value>, &'static str>;
+
 fn convert<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     operation: &str,
     input: v8::Local<'s, v8::Value>,
-) -> Result<v8::Local<'s, v8::Value>, &'static str> {
-    if operation == "cloneBinaryView" {
-        return view::snapshot(scope, input);
+) -> Conversion<'s> {
+    match operation {
+        "cloneBinaryView" => view::snapshot(scope, input),
+        "cloneBufferEncode" => encode_buffer(scope, input),
+        "arrayBufferDetach" => detach(scope, input),
+        "cloneBinaryEncode" => encode_view(scope, input),
+        _ => decode(scope, input),
     }
-    if operation == "cloneBufferEncode" {
-        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(input)
-            .map_err(|_| "clone value is not an ArrayBuffer")?;
-        if buffer.was_detached() {
-            return Err("clone buffer is detached");
-        }
-        let length = buffer.byte_length();
-        if length > MAX_BYTES {
-            return Err("clone buffer exceeds the 16 MiB limit");
-        }
-        let bytes = v8::Uint8Array::new(scope, buffer, 0, length)
-            .ok_or("clone buffer view allocation failed")?;
-        return convert(scope, "cloneBinaryEncode", bytes.into());
+}
+
+fn encode_buffer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    input: v8::Local<'s, v8::Value>,
+) -> Conversion<'s> {
+    let buffer = v8::Local::<v8::ArrayBuffer>::try_from(input)
+        .map_err(|_| "clone value is not an ArrayBuffer")?;
+    if buffer.was_detached() {
+        return Err("clone buffer is detached");
     }
-    if operation == "arrayBufferDetach" {
-        let buffer = v8::Local::<v8::ArrayBuffer>::try_from(input)
-            .map_err(|_| "transfer value is not an ArrayBuffer")?;
-        return match buffer.detach(None) {
-            Some(true) => Ok(v8::undefined(scope).into()),
-            _ => Err("transfer value cannot be detached"),
-        };
+    let length = buffer.byte_length();
+    if length > MAX_BYTES {
+        return Err("clone buffer exceeds the 16 MiB limit");
     }
-    if operation == "cloneBinaryEncode" {
-        let view = v8::Local::<v8::ArrayBufferView>::try_from(input)
-            .map_err(|_| "clone byte input is not an ArrayBufferView")?;
-        if view.byte_length() > MAX_BYTES {
-            return Err("clone byte input exceeds the 16 MiB limit");
-        }
-        if view
-            .buffer(scope)
-            .is_some_and(|buffer| buffer.was_detached())
-        {
-            return Err("clone byte input is detached");
-        }
-        let mut bytes = vec![0; view.byte_length()];
-        // V8 handles view offsets and backing-store lifetime. Do not consult
-        // author getters, constructors or typed-array iteration overrides.
-        if view.copy_contents(&mut bytes) != bytes.len() {
-            return Err("clone byte input could not be copied");
-        }
-        let encoded = STANDARD.encode(bytes);
-        return v8::String::new(scope, &encoded)
-            .map(Into::into)
-            .ok_or("clone byte string allocation failed");
+    let bytes = v8::Uint8Array::new(scope, buffer, 0, length)
+        .ok_or("clone buffer view allocation failed")?;
+    encode_view(scope, bytes.into())
+}
+
+fn detach<'s>(scope: &mut v8::PinScope<'s, '_>, input: v8::Local<'s, v8::Value>) -> Conversion<'s> {
+    let buffer = v8::Local::<v8::ArrayBuffer>::try_from(input)
+        .map_err(|_| "transfer value is not an ArrayBuffer")?;
+    match buffer.detach(None) {
+        Some(true) => Ok(v8::undefined(scope).into()),
+        _ => Err("transfer value cannot be detached"),
     }
+}
+
+fn encode_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    input: v8::Local<'s, v8::Value>,
+) -> Conversion<'s> {
+    let view = v8::Local::<v8::ArrayBufferView>::try_from(input)
+        .map_err(|_| "clone byte input is not an ArrayBufferView")?;
+    if view.byte_length() > MAX_BYTES {
+        return Err("clone byte input exceeds the 16 MiB limit");
+    }
+    if view
+        .buffer(scope)
+        .is_some_and(|buffer| buffer.was_detached())
+    {
+        return Err("clone byte input is detached");
+    }
+    let mut bytes = vec![0; view.byte_length()];
+    // V8 handles view offsets and backing-store lifetime. Do not consult
+    // author getters, constructors or typed-array iteration overrides.
+    if view.copy_contents(&mut bytes) != bytes.len() {
+        return Err("clone byte input could not be copied");
+    }
+    let encoded = STANDARD.encode(bytes);
+    v8::String::new(scope, &encoded)
+        .map(Into::into)
+        .ok_or("clone byte string allocation failed")
+}
+
+fn decode<'s>(scope: &mut v8::PinScope<'s, '_>, input: v8::Local<'s, v8::Value>) -> Conversion<'s> {
     let text =
         v8::Local::<v8::String>::try_from(input).map_err(|_| "clone byte input is not a string")?;
     // Check before copying a page-controlled string or allocating decoded bytes.

@@ -33,6 +33,34 @@ impl Sessions {
     }
 }
 
+fn start(
+    service: &HardwareService,
+    key: (TabId, DocumentId, u64),
+    reply: Reply,
+    language: String,
+    alternatives: u8,
+) {
+    let session = key.2;
+    let sound = Arc::new(Sound::default());
+    let sessions = &mut service.state().speech.0;
+    if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&key) {
+        return reply.answer(Err(Failure::network("Too many pages are listening.")));
+    }
+    sessions.insert(key, sound.clone());
+    let service = service.clone();
+    spawn(reply, move |reply| {
+        let tell = |progress| reply.event(DeviceEvent::Speech { session, progress });
+        let started = || reply.send(Ok(DeviceValue::Done));
+        let outcome = engine::listen(&sound, &language, alternatives, started, tell);
+        sound.abandon();
+        service.state().speech.0.remove(&key);
+        match outcome {
+            Ok(()) => tell(RecognitionProgress::Ended),
+            Err(failure) => reply.send(Err(failure)),
+        }
+    });
+}
+
 pub(super) fn handle(
     service: &HardwareService,
     tab: TabId,
@@ -49,26 +77,7 @@ pub(super) fn handle(
             session,
             language,
             alternatives,
-        } => {
-            let sound = Arc::new(Sound::default());
-            let sessions = &mut service.state().speech.0;
-            if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&key(session)) {
-                return reply.answer(Err(Failure::network("Too many pages are listening.")));
-            }
-            sessions.insert(key(session), sound.clone());
-            let (service, key) = (service.clone(), key(session));
-            spawn(reply, move |reply| {
-                let tell = |progress| reply.event(DeviceEvent::Speech { session, progress });
-                let started = || reply.send(Ok(DeviceValue::Done));
-                let outcome = engine::listen(&sound, &language, alternatives, started, tell);
-                sound.abandon();
-                service.state().speech.0.remove(&key);
-                match outcome {
-                    Ok(()) => tell(RecognitionProgress::Ended),
-                    Err(failure) => reply.send(Err(failure)),
-                }
-            });
-        }
+        } => start(service, key(session), reply, language, alternatives),
         RecognitionAction::Audio {
             session,
             rate,

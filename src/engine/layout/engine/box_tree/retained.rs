@@ -149,11 +149,9 @@ impl BoxTree<'_> {
                 .any(|inner| inner.represents_content_navigable())
     }
 
-    fn rebuild_children(&mut self, node: &NodeRef) {
-        let id = node.id();
-        self.rebuilt += 1;
-        // Release the previous children: anonymous boxes go to the pool for reuse, and each other
-        // child is remembered with its owner, to be removed unless it is placed again.
+    /// Releases the children of `id`: anonymous boxes go to the pool for reuse, and each other
+    /// child is returned with its owner, to be removed unless it is placed again.
+    fn release_children(&mut self, id: NodeId) -> Vec<(NodeId, NodeId)> {
         let mut previous = Vec::new();
         let mut released = self
             .boxes
@@ -185,6 +183,13 @@ impl BoxTree<'_> {
             self.pool
                 .insert((owner, wrapper.first), (wrapper.style.display, child));
         }
+        previous
+    }
+
+    fn rebuild_children(&mut self, node: &NodeRef) {
+        let id = node.id();
+        self.rebuilt += 1;
+        let previous = self.release_children(id);
         self.placed.clear();
         let omitted =
             !self.boxes.wants_all && !self.boxes.wanted.contains(&id) && self.confines_unseen(node);

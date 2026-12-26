@@ -11,6 +11,7 @@ mod inline_key;
 mod keys;
 mod records;
 mod types;
+mod upgrade;
 mod usage;
 pub use keys::{Key, KeyRange};
 pub use types::{
@@ -180,43 +181,9 @@ impl IndexedDb {
             if db.version != previous_version {
                 return Err(DbError::Version);
             }
-            for store in remove {
-                if db.stores.remove(store).is_none() {
-                    return Err(DbError::InvalidState("object store does not exist"));
-                }
-            }
-            for definition in create {
-                definition.validate()?;
-                if db.stores.contains_key(&definition.name) {
-                    return Err(DbError::Constraint("object store already exists"));
-                }
-                db.stores.insert(
-                    definition.name.clone(),
-                    ObjectStore {
-                        definition: definition.clone(),
-                        next_key: 1,
-                        records: Vec::new(),
-                    },
-                );
-            }
-            if !definitions.is_empty() {
-                if definitions.len() != db.stores.len() {
-                    return Err(DbError::Data("incomplete object-store schema"));
-                }
-                for definition in definitions {
-                    definition.validate()?;
-                    let store = db
-                        .stores
-                        .get_mut(&definition.name)
-                        .ok_or(DbError::Data("object-store schema names do not match"))?;
-                    if store.definition.key_path != definition.key_path
-                        || store.definition.auto_increment != definition.auto_increment
-                    {
-                        return Err(DbError::Data("object-store key configuration changed"));
-                    }
-                    store.definition.indexes = definition.indexes.clone();
-                }
-            }
+            db.remove_stores(remove)?;
+            db.create_stores(create)?;
+            db.replace_indexes(definitions)?;
             let results = db.apply(TransactionMode::ReadWrite, writes)?;
             validate_results(&results)?;
             db.validate_indexes()?;

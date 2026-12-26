@@ -90,29 +90,7 @@ impl WebGl {
             return Err(gl::INVALID_OPERATION);
         }
         let source = c.u(0)?;
-        // GLES3.0 §4.3.1 distinguishes an unknown enum from a recognized
-        // read selector which is incompatible with this framebuffer.
-        if source != gl::NONE
-            && source != gl::BACK
-            && !(gl::COLOR_ATTACHMENT0..=gl::COLOR_ATTACHMENT0 + 31).contains(&source)
-        {
-            return Err(gl::INVALID_ENUM);
-        }
-        let native = if self.read_framebuffer == 0 {
-            if ![gl::BACK, gl::NONE].contains(&source) {
-                return Err(gl::INVALID_OPERATION);
-            }
-            if source == gl::BACK {
-                gl::COLOR_ATTACHMENT0
-            } else {
-                gl::NONE
-            }
-        } else {
-            if source != gl::NONE && !self.color_attachment_allowed(source) {
-                return Err(gl::INVALID_OPERATION);
-            }
-            source
-        };
+        let native = self.native_read_route(source)?;
         unsafe {
             (self.core.as_ref().ok_or(gl::INVALID_OPERATION)?.read_buffer)(native);
         }
@@ -125,6 +103,30 @@ impl WebGl {
                 .read_buffer = source;
         }
         Ok(Value::Null)
+    }
+    fn native_read_route(&self, source: u32) -> Result<u32> {
+        // GLES3.0 §4.3.1 distinguishes an unknown enum from a recognized
+        // read selector which is incompatible with this framebuffer.
+        if source != gl::NONE
+            && source != gl::BACK
+            && !(gl::COLOR_ATTACHMENT0..=gl::COLOR_ATTACHMENT0 + 31).contains(&source)
+        {
+            return Err(gl::INVALID_ENUM);
+        }
+        if source == gl::NONE {
+            return Ok(gl::NONE);
+        }
+        if self.read_framebuffer == 0 {
+            return if source == gl::BACK {
+                Ok(gl::COLOR_ATTACHMENT0)
+            } else {
+                Err(gl::INVALID_OPERATION)
+            };
+        }
+        if !self.color_attachment_allowed(source) {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok(source)
     }
     pub(super) fn core_framebuffer_parameter(&self, pname: u32) -> Result<Option<Value>> {
         if ![READ_BINDING, 0x0c02].contains(&pname) {

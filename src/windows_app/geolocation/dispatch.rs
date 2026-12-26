@@ -8,6 +8,27 @@ use crate::windows_app::{
 };
 
 impl BrowserState {
+    /// Asks the person once for each origin and browser session.
+    fn geolocation_permission(&mut self, origin: &str) -> bool {
+        let decided = self.app.geolocation.borrow().permission(origin);
+        if let Some(granted) = decided {
+            return granted;
+        }
+        let question = wide(&format!(
+            "Allow {origin} to access your location for this browser session?"
+        ));
+        let title = wide("Breeze location permission");
+        // Win32 MB_YESNO | MB_ICONQUESTION. Never display in automation.
+        let granted =
+            unsafe { MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24) == 6 };
+        self.app
+            .geolocation
+            .borrow_mut()
+            .decide(origin.to_owned(), granted);
+        self.broadcast_permission_changes(origin);
+        granted
+    }
+
     pub(in crate::windows_app) fn handle_geolocation_request(
         &mut self,
         tab_id: TabId,
@@ -65,27 +86,7 @@ impl BrowserState {
             self.app.geolocation.borrow_mut().defer(context);
             return;
         }
-        let permission = self.app.geolocation.borrow().permission(&context.origin);
-        let granted = match permission {
-            Some(granted) => granted,
-            None => {
-                let question = wide(&format!(
-                    "Allow {origin} to access your location for this browser session?",
-                    origin = context.origin
-                ));
-                let title = wide("Breeze location permission");
-                // Win32 MB_YESNO | MB_ICONQUESTION. Never display in automation.
-                let granted = unsafe {
-                    MessageBoxW(self.window, question.as_ptr(), title.as_ptr(), 0x24) == 6
-                };
-                self.app
-                    .geolocation
-                    .borrow_mut()
-                    .decide(context.origin.clone(), granted);
-                self.broadcast_permission_changes(&context.origin);
-                granted
-            }
-        };
+        let granted = self.geolocation_permission(&context.origin);
         if !granted {
             context.emit(error(GeoFailure::PermissionDenied), true);
             return;

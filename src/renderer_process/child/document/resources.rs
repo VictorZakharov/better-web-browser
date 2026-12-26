@@ -127,34 +127,31 @@ impl DocumentRuntime {
         if let Some(runtime) = self.script_runtime.as_mut() {
             self.parser_scripts.prepare_modules(runtime);
         }
+        let mut resources = self.unrequested_resources();
+        // Hints are opportunistic and must not take a transport slot ahead of resources needed
+        // to render this document. The broker still enforces its global concurrent-fetch cap.
+        resources.sort_by_key(is_network_hint);
+        let resources = self.admit_cached_preloads(connection, resources)?;
+        let (requests, by_request, integrity_by_request) =
+            resource_requests(connection, self.id, resources, Some(&self.page));
+        if let Some(batch) = connection.start_fetch_batch(self.id, requests)? {
+            self.track_resource_batch(batch, by_request, integrity_by_request)?;
+        }
+        self.register_document_load_resources();
+        Ok(())
+    }
+
+    /// Presentational resources that are neither loaded nor on their way, within the hint limits.
+    fn unrequested_resources(&self) -> Vec<PageResource> {
         let live_hints = std::cell::OnceCell::new();
-        let already_admitted = self
-            .loaded_resources
-            .iter()
-            .filter(|resource| matches!(resource, PageResource::OriginHint { .. }))
-            .count()
-            + self
-                .pending_resource_preloads
-                .iter()
-                .flat_map(|pending| pending.by_request.values())
-                .filter(|resource| matches!(resource, PageResource::OriginHint { .. }))
-                .count();
-        let mut available_hints = 2_usize.saturating_sub(already_admitted);
-        let already_prefetched = self
-            .loaded_resources
-            .iter()
-            .filter(|resource| matches!(resource, PageResource::Prefetch { .. }))
-            .count()
-            + self
-                .pending_resource_preloads
-                .iter()
-                .flat_map(|pending| pending.by_request.values())
-                .filter(|resource| matches!(resource, PageResource::Prefetch { .. }))
-                .count();
-        let mut available_prefetches = 2_usize.saturating_sub(already_prefetched);
+        let mut available_hints = 2_usize.saturating_sub(
+            self.requested_count(|resource| matches!(resource, PageResource::OriginHint { .. })),
+        );
+        let mut available_prefetches = 2_usize.saturating_sub(
+            self.requested_count(|resource| matches!(resource, PageResource::Prefetch { .. })),
+        );
         let mut seen = HashSet::new();
-        let mut resources = self
-            .page
+        self.page
             .resources
             .iter()
             .filter(|resource| is_presentational_resource(resource))
@@ -195,28 +192,40 @@ impl DocumentRuntime {
                     _ => false,
                 }
             })
-            .collect::<Vec<_>>();
-        // Hints are opportunistic and must not take a transport slot ahead of resources needed
-        // to render this document. The broker still enforces its global concurrent-fetch cap.
-        resources.sort_by_key(is_network_hint);
-        let resources = self.admit_cached_preloads(connection, resources)?;
-        let (requests, by_request, integrity_by_request) =
-            resource_requests(connection, self.id, resources, Some(&self.page));
-        if let Some(batch) = connection.start_fetch_batch(self.id, requests)? {
-            for resource in by_request.values() {
-                if let PageResource::Media { url, node, .. } = resource {
-                    self.dispatch_media_source(*node, "selected", url, "")?;
-                }
+            .collect::<Vec<_>>()
+    }
+
+    fn requested_count(&self, is_kind: impl Fn(&PageResource) -> bool) -> usize {
+        self.loaded_resources
+            .iter()
+            .filter(|resource| is_kind(resource))
+            .count()
+            + self
+                .pending_resource_preloads
+                .iter()
+                .flat_map(|pending| pending.by_request.values())
+                .filter(|resource| is_kind(resource))
+                .count()
+    }
+
+    fn track_resource_batch(
+        &mut self,
+        batch: PendingFetchBatch,
+        by_request: HashMap<u64, PageResource>,
+        integrity_by_request: HashMap<u64, Vec<String>>,
+    ) -> Result<(), String> {
+        for resource in by_request.values() {
+            if let PageResource::Media { url, node, .. } = resource {
+                self.dispatch_media_source(*node, "selected", url, "")?;
             }
-            self.pending_resource_preloads.push(PendingResourceFetch {
-                batch,
-                by_request,
-                integrity_by_request,
-                load_blockers: HashSet::new(),
-                decodes: Default::default(),
-            });
         }
-        self.register_document_load_resources();
+        self.pending_resource_preloads.push(PendingResourceFetch {
+            batch,
+            by_request,
+            integrity_by_request,
+            load_blockers: HashSet::new(),
+            decodes: Default::default(),
+        });
         Ok(())
     }
 
@@ -283,25 +292,7 @@ impl DocumentRuntime {
             let (responses, pictures) = pending.decodes.exchange(responses, &pending.by_request);
             self.decoded_images.extend(pictures);
             if !responses.is_empty() {
-                let style = responses.iter().any(|response| {
-                    pending
-                        .by_request
-                        .get(&response.head.request_id)
-                        .is_some_and(|resource| matches!(resource, PageResource::Stylesheet { .. }))
-                });
-                let non_style = responses.iter().any(|response| {
-                    pending
-                        .by_request
-                        .get(&response.head.request_id)
-                        .is_some_and(|resource| {
-                            matches!(
-                                resource,
-                                PageResource::Image { .. }
-                                    | PageResource::Media { .. }
-                                    | PageResource::Font { .. }
-                            )
-                        })
-                });
+                let (style, non_style) = resource_kinds(&responses, &pending.by_request);
                 let render = self.install_resource_responses(
                     connection,
                     responses,
@@ -324,6 +315,28 @@ impl DocumentRuntime {
         }
         Ok(changed)
     }
+}
+
+/// Whether the responses include a stylesheet, and whether they include other visible resources.
+fn resource_kinds(
+    responses: &[BrowserFetchResponse],
+    by_request: &HashMap<u64, PageResource>,
+) -> (bool, bool) {
+    let answers = |is_kind: fn(&PageResource) -> bool| {
+        responses.iter().any(|response| {
+            by_request
+                .get(&response.head.request_id)
+                .is_some_and(is_kind)
+        })
+    };
+    let style = answers(|resource| matches!(resource, PageResource::Stylesheet { .. }));
+    let non_style = answers(|resource| {
+        matches!(
+            resource,
+            PageResource::Image { .. } | PageResource::Media { .. } | PageResource::Font { .. }
+        )
+    });
+    (style, non_style)
 }
 
 fn is_presentational_resource(resource: &PageResource) -> bool {

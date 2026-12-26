@@ -98,39 +98,28 @@ impl PreloadState {
         if self.template_depth > 0 {
             return;
         }
-        if name == "base" && !self.base_seen {
-            if let Some(href) = attribute(tag, "href") {
-                self.base_seen = true;
-                if let Some(url) = resolve_url(&self.base_url, href) {
-                    self.base_url = url;
-                }
+        match name {
+            "base" if !self.base_seen => self.record_base(tag),
+            "link" => self.record_module_hint(tag),
+            "script" if self.script_count < MAX_PAGE_SCRIPTS => self.record_script(tag),
+            _ => {}
+        }
+    }
+
+    fn record_base(&mut self, tag: &Tag) {
+        if let Some(href) = attribute(tag, "href") {
+            self.base_seen = true;
+            if let Some(url) = resolve_url(&self.base_url, href) {
+                self.base_url = url;
             }
-            return;
         }
-        if name == "link" {
-            self.record_module_hint(tag);
-            return;
-        }
-        if name != "script" || self.script_count >= MAX_PAGE_SCRIPTS {
-            return;
-        }
-        let script_type = attribute(tag, "type").unwrap_or_default();
-        let kind = if script_type.trim().eq_ignore_ascii_case("module") {
-            ScriptKind::Module
-        } else if script::is_classic_javascript_type(script_type) {
-            ScriptKind::Classic
-        } else {
+    }
+
+    fn record_script(&mut self, tag: &Tag) {
+        let Some(kind) = script_kind(tag) else {
             return;
         };
-        if kind == ScriptKind::Classic && attribute(tag, "nomodule").is_some() {
-            return;
-        }
         self.script_count += 1;
-        let fetch_options = ScriptFetchOptions::for_element(
-            kind,
-            attribute(tag, "crossorigin"),
-            attribute(tag, "referrerpolicy"),
-        );
         let Some(source) = attribute(tag, "src").filter(|source| !source.trim().is_empty()) else {
             return;
         };
@@ -146,7 +135,11 @@ impl PreloadState {
         let resource = PageResource::Script {
             url,
             kind,
-            fetch_options,
+            fetch_options: ScriptFetchOptions::for_element(
+                kind,
+                attribute(tag, "crossorigin"),
+                attribute(tag, "referrerpolicy"),
+            ),
             script_source: crate::fetch::csp::ScriptSource {
                 nonce: attribute(tag, "nonce").map(str::to_owned),
                 parser_inserted: true,
@@ -155,6 +148,10 @@ impl PreloadState {
         let blocks_first_paint = kind == ScriptKind::Classic
             && attribute(tag, "async").is_none()
             && attribute(tag, "defer").is_none();
+        self.push(resource, blocks_first_paint);
+    }
+
+    fn push(&mut self, resource: PageResource, blocks_first_paint: bool) {
         if let Some(index) = self.seen.get(&resource).copied() {
             self.resources[index].blocks_first_paint |= blocks_first_paint;
         } else {
@@ -227,6 +224,16 @@ impl TokenSink for PreloadSink {
             _ => TokenSinkResult::Continue,
         }
     }
+}
+
+/// The kind of a script tag that runs in this browser.
+fn script_kind(tag: &Tag) -> Option<ScriptKind> {
+    let script_type = attribute(tag, "type").unwrap_or_default();
+    if script_type.trim().eq_ignore_ascii_case("module") {
+        return Some(ScriptKind::Module);
+    }
+    (script::is_classic_javascript_type(script_type) && attribute(tag, "nomodule").is_none())
+        .then_some(ScriptKind::Classic)
 }
 
 fn attribute<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {

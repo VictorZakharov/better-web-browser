@@ -122,6 +122,64 @@ pub struct SensorUpdate {
     pub event: SensorEvent,
 }
 
+impl SensorReading {
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Orientation {
+                alpha, beta, gamma, ..
+            } => alpha
+                .iter()
+                .chain(beta.iter())
+                .chain(gamma.iter())
+                .copied()
+                .all(f64::is_finite),
+            Self::Motion {
+                acceleration,
+                acceleration_including_gravity,
+                rotation_rate,
+                interval_ms,
+            } => {
+                nonnegative(*interval_ms)
+                    && acceleration.as_ref().is_none_or(|values| finite(values))
+                    && acceleration_including_gravity
+                        .as_ref()
+                        .is_none_or(|values| finite(values))
+                    && rotation_rate.as_ref().is_none_or(|values| finite(values))
+            }
+            Self::ThreeAxis {
+                x,
+                y,
+                z,
+                timestamp_ms,
+            } => finite(&[*x, *y, *z]) && nonnegative(*timestamp_ms),
+            Self::Quaternion {
+                x,
+                y,
+                z,
+                w,
+                timestamp_ms,
+            } => {
+                let values = [*x, *y, *z, *w];
+                finite(&values)
+                    && nonnegative(*timestamp_ms)
+                    && values.into_iter().map(|value| value * value).sum::<f64>() > 0.0
+            }
+            Self::Illuminance {
+                illuminance,
+                timestamp_ms,
+            } => nonnegative(*illuminance) && nonnegative(*timestamp_ms),
+        }
+    }
+}
+
+fn finite(values: &[f64]) -> bool {
+    values.iter().all(|value| value.is_finite())
+}
+
+fn nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
 impl SensorRequest {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         if self.request_id == 0 {
@@ -149,62 +207,10 @@ impl SensorUpdate {
         if self.request_id == 0 {
             return Err(ProtocolError::InvalidPayload("sensor update identifier"));
         }
-        if let SensorEvent::Reading(reading) = &self.event {
-            let finite = |value: f64| value.is_finite();
-            let vector = |values: &[f64; 3]| values.iter().copied().all(finite);
-            let valid = match reading {
-                SensorReading::Orientation {
-                    alpha, beta, gamma, ..
-                } => alpha
-                    .iter()
-                    .chain(beta.iter())
-                    .chain(gamma.iter())
-                    .copied()
-                    .all(finite),
-                SensorReading::Motion {
-                    acceleration,
-                    acceleration_including_gravity,
-                    rotation_rate,
-                    interval_ms,
-                } => {
-                    finite(*interval_ms)
-                        && *interval_ms >= 0.0
-                        && acceleration.as_ref().is_none_or(vector)
-                        && acceleration_including_gravity.as_ref().is_none_or(vector)
-                        && rotation_rate.as_ref().is_none_or(vector)
-                }
-                SensorReading::ThreeAxis {
-                    x,
-                    y,
-                    z,
-                    timestamp_ms,
-                } => [*x, *y, *z, *timestamp_ms].into_iter().all(finite) && *timestamp_ms >= 0.0,
-                SensorReading::Quaternion {
-                    x,
-                    y,
-                    z,
-                    w,
-                    timestamp_ms,
-                } => {
-                    let values = [*x, *y, *z, *w];
-                    values.into_iter().all(finite)
-                        && finite(*timestamp_ms)
-                        && *timestamp_ms >= 0.0
-                        && values.into_iter().map(|value| value * value).sum::<f64>() > 0.0
-                }
-                SensorReading::Illuminance {
-                    illuminance,
-                    timestamp_ms,
-                } => {
-                    finite(*illuminance)
-                        && *illuminance >= 0.0
-                        && finite(*timestamp_ms)
-                        && *timestamp_ms >= 0.0
-                }
-            };
-            if !valid {
-                return Err(ProtocolError::InvalidPayload("sensor reading"));
-            }
+        if let SensorEvent::Reading(reading) = &self.event
+            && !reading.is_valid()
+        {
+            return Err(ProtocolError::InvalidPayload("sensor reading"));
         }
         Ok(())
     }

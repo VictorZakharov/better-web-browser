@@ -95,13 +95,12 @@ impl Owner {
             timeout: Some(READ_TIMEOUT),
         });
         let mapping = readback.get_mapped_range(0, None).ok()?;
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(row as usize * height as usize)
-            .ok()?;
-        for line in mapping.read_slice().chunks(stride as usize) {
-            pixels.extend_from_slice(&line[..row as usize]);
-        }
+        let mut pixels = tight_rows(
+            mapping.read_slice(),
+            stride as usize,
+            row as usize,
+            height as usize,
+        )?;
         drop(mapping);
         readback.destroy();
         breeze_platform::pixels::unpremultiply_rgba(&mut pixels);
@@ -113,4 +112,14 @@ impl Owner {
             pixels,
         })
     }
+}
+
+/// The first `row` bytes of each stride. None when there is no memory for them.
+fn tight_rows(source: &[u8], stride: usize, row: usize, height: usize) -> Option<Vec<u8>> {
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(row * height).ok()?;
+    for line in source.chunks(stride) {
+        pixels.extend_from_slice(&line[..row]);
+    }
+    Some(pixels)
 }

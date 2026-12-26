@@ -1,7 +1,7 @@
 //! Bounded frame navigation/script fetches routed over the existing streaming Fetch transport.
 use super::*;
 use crate::engine::page::PageResource;
-use crate::fetch::FetchResponse;
+use crate::fetch::{FetchError, FetchRequest, FetchResponse};
 
 pub(super) enum ScriptOwner {
     Parser,
@@ -97,6 +97,67 @@ impl FrameFetch {
     }
 }
 
+/// Queues a child document's fetch and returns its identifier.
+pub(super) fn queue_fetch(
+    host: &RefCell<HostState>,
+    document: NodeId,
+    request: impl FnOnce(&HostState) -> Result<FetchRequest, FetchError>,
+) -> Result<u32, String> {
+    let mut host = host.borrow_mut();
+    let request = request(&host).map_err(|error| error.to_string())?;
+    let id = host
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(document)
+        .map_err(|error| error.to_string())?;
+    host.pending_fetch_actions.push(ScriptFetchAction::Start {
+        id,
+        request: Box::new(request),
+    });
+    Ok(id)
+}
+
+impl Purpose {
+    fn byte_limit(&self) -> usize {
+        match self {
+            Self::Navigation(_) => crate::limits::MAX_HTML_INPUT_BYTES,
+            Self::Style { .. } => crate::limits::MAX_CSS_SOURCE_BYTES,
+            Self::Image { .. } => crate::limits::MAX_IMAGE_SOURCE_BYTES,
+            Self::Script { .. } => MAX_SCRIPT_BYTES,
+        }
+    }
+}
+
+/// A complete response, or `None` for a failed fetch.
+fn response(head: Option<FetchResponse>, bytes: Vec<u8>, success: bool) -> Option<FetchResponse> {
+    head.filter(|_| success).map(|mut head| {
+        head.body = crate::fetch::Body::from_bytes(bytes);
+        head
+    })
+}
+
+fn script_source(
+    response: Option<FetchResponse>,
+    kind: ScriptKind,
+    integrity: &[String],
+) -> Result<(String, String), String> {
+    let response = response
+        .filter(FetchResponse::is_success)
+        .ok_or("iframe script fetch failed")?;
+    for value in integrity {
+        crate::fetch::integrity::verify(
+            value,
+            response.body.as_bytes(),
+            matches!(
+                response.response_type,
+                crate::fetch::ResponseType::Basic | crate::fetch::ResponseType::Cors
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    crate::engine::script::network::response::decode(response, kind)
+}
+
 impl ScriptRuntime {
     pub(in crate::engine::script::runtime) fn is_frame_fetch(&self, id: u32) -> bool {
         self.frames
@@ -117,55 +178,7 @@ impl ScriptRuntime {
         else {
             return outcome;
         };
-        let result = (|| -> Result<bool, String> {
-            match event {
-                ScriptFetchEvent::Head(Ok(head)) => {
-                    if let Purpose::Navigation(navigation) = &mut fetch.purpose {
-                        self.start_frame_stream(navigation, id, &head)?;
-                        // The object now renders its document instead of its fallback.
-                        if navigation.object {
-                            outcome.request_full_render();
-                        }
-                    }
-                    fetch.head = Some(head);
-                    Ok(false)
-                }
-                ScriptFetchEvent::Head(Err(error)) | ScriptFetchEvent::Abort(error) => {
-                    Err(error.to_string())
-                }
-                ScriptFetchEvent::Chunk(bytes) => {
-                    let limit = if matches!(fetch.purpose, Purpose::Navigation(_)) {
-                        crate::limits::MAX_HTML_INPUT_BYTES
-                    } else if matches!(fetch.purpose, Purpose::Style { .. }) {
-                        crate::limits::MAX_CSS_SOURCE_BYTES
-                    } else if matches!(fetch.purpose, Purpose::Image { .. }) {
-                        crate::limits::MAX_IMAGE_SOURCE_BYTES
-                    } else {
-                        MAX_SCRIPT_BYTES
-                    };
-                    fetch.received = fetch.received.saturating_add(bytes.len());
-                    if fetch.received > limit {
-                        return Err("frame response exceeded its byte limit".into());
-                    }
-                    if let Purpose::Navigation(navigation) = &fetch.purpose {
-                        self.append_frame_stream(navigation.document, &bytes, false)?;
-                    } else {
-                        fetch.bytes.extend(bytes)
-                    }
-                    outcome.fetch_actions.push(ScriptFetchAction::Consume {
-                        id,
-                        total: fetch.received as u32,
-                    });
-                    Ok(false)
-                }
-                ScriptFetchEvent::End => {
-                    if let Purpose::Navigation(navigation) = &fetch.purpose {
-                        self.append_frame_stream(navigation.document, &[], true)?;
-                    }
-                    Ok(true)
-                }
-            }
-        })();
+        let result = self.advance_frame_fetch(&mut fetch, id, event, &mut outcome);
         match result {
             Ok(false) => {
                 self.frames.as_mut().unwrap().fetches.insert(id, fetch);
@@ -182,6 +195,76 @@ impl ScriptRuntime {
         outcome
     }
 
+    /// Takes one event of a fetch. Returns whether the fetch has ended.
+    fn advance_frame_fetch(
+        &mut self,
+        fetch: &mut FrameFetch,
+        id: u32,
+        event: ScriptFetchEvent,
+        outcome: &mut ScriptOutcome,
+    ) -> Result<bool, String> {
+        match event {
+            ScriptFetchEvent::Head(Ok(head)) => {
+                if let Purpose::Navigation(navigation) = &mut fetch.purpose {
+                    self.start_frame_stream(navigation, id, &head)?;
+                    // The object now renders its document instead of its fallback.
+                    if navigation.object {
+                        outcome.request_full_render();
+                    }
+                }
+                fetch.head = Some(head);
+                Ok(false)
+            }
+            ScriptFetchEvent::Head(Err(error)) | ScriptFetchEvent::Abort(error) => {
+                Err(error.to_string())
+            }
+            ScriptFetchEvent::Chunk(bytes) => {
+                fetch.received = fetch.received.saturating_add(bytes.len());
+                if fetch.received > fetch.purpose.byte_limit() {
+                    return Err("frame response exceeded its byte limit".into());
+                }
+                if let Purpose::Navigation(navigation) = &fetch.purpose {
+                    self.append_frame_stream(navigation.document, &bytes, false)?;
+                } else {
+                    fetch.bytes.extend(bytes)
+                }
+                outcome.fetch_actions.push(ScriptFetchAction::Consume {
+                    id,
+                    total: fetch.received as u32,
+                });
+                Ok(false)
+            }
+            ScriptFetchEvent::End => {
+                if let Purpose::Navigation(navigation) = &fetch.purpose {
+                    self.append_frame_stream(navigation.document, &[], true)?;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    fn fail_frame_navigation(
+        &mut self,
+        navigation: &FrameNavigation,
+        committed: bool,
+        outcome: &mut ScriptOutcome,
+    ) {
+        // An object that falls back now renders its children instead.
+        if self
+            .context
+            .as_ref()
+            .unwrap()
+            .fail_frame_navigation(navigation)
+        {
+            outcome.request_full_render();
+        }
+        // An interrupted committed response must still release the parser/load
+        // delay. It cannot kill the embedding document's renderer.
+        if committed && let Err(error) = self.append_frame_stream(navigation.document, &[], true) {
+            outcome.diagnostics.push(error)
+        }
+    }
+
     fn finish_frame_fetch(
         &mut self,
         fetch: FrameFetch,
@@ -194,41 +277,17 @@ impl ScriptRuntime {
                 url,
                 integrity,
             } => {
-                let response = fetch.head.filter(|_| success).map(|mut head| {
-                    head.body = crate::fetch::Body::from_bytes(fetch.bytes);
-                    head
-                });
+                let response = response(fetch.head, fetch.bytes, success);
                 self.finish_frame_style(document, url, integrity, response);
             }
             Purpose::Image { document, url } => {
                 let response =
-                    fetch
-                        .head
-                        .filter(|head| success && head.is_success())
-                        .map(|mut head| {
-                            head.body = crate::fetch::Body::from_bytes(fetch.bytes);
-                            head
-                        });
+                    response(fetch.head, fetch.bytes, success).filter(FetchResponse::is_success);
                 self.finish_frame_image(document, url, response, outcome);
             }
             Purpose::Navigation(navigation) => {
                 if !success {
-                    // An object that falls back now renders its children instead.
-                    if self
-                        .context
-                        .as_ref()
-                        .unwrap()
-                        .fail_frame_navigation(&navigation)
-                    {
-                        outcome.request_full_render();
-                    }
-                    // An interrupted committed response must still release the parser/load
-                    // delay. It cannot kill the embedding document's renderer.
-                    if fetch.head.is_some()
-                        && let Err(error) = self.append_frame_stream(navigation.document, &[], true)
-                    {
-                        outcome.diagnostics.push(error)
-                    }
+                    self.fail_frame_navigation(&navigation, fetch.head.is_some(), outcome);
                 }
             }
             Purpose::Script {
@@ -240,26 +299,8 @@ impl ScriptRuntime {
                 let PageResource::Script { kind, .. } = &resource else {
                     return;
                 };
-                let result = fetch
-                    .head
-                    .filter(|head| success && head.is_success())
-                    .ok_or_else(|| "iframe script fetch failed".to_string())
-                    .and_then(|mut head| {
-                        head.body = crate::fetch::Body::from_bytes(fetch.bytes);
-                        for value in &integrity {
-                            crate::fetch::integrity::verify(
-                                value,
-                                head.body.as_bytes(),
-                                matches!(
-                                    head.response_type,
-                                    crate::fetch::ResponseType::Basic
-                                        | crate::fetch::ResponseType::Cors
-                                ),
-                            )
-                            .map_err(|error| error.to_string())?;
-                        }
-                        crate::engine::script::network::response::decode(head, *kind)
-                    });
+                let response = response(fetch.head, fetch.bytes, success);
+                let result = script_source(response, *kind, &integrity);
                 self.finish_frame_script(document, resource, owner, result);
             }
         }

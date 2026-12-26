@@ -43,6 +43,22 @@ impl<'a> Reader<'a> {
         integer(self.number()?, f64::from(u32::MAX)).map(|value| value as u32)
     }
 
+    pub(super) fn u32s<const N: usize>(&mut self) -> Result<[u32; N], String> {
+        self.array(Self::u32)
+    }
+
+    /// `N` consecutive arguments of one kind.
+    pub(super) fn array<T: Copy + Default, const N: usize>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<T, String>,
+    ) -> Result<[T; N], String> {
+        let mut values = [T::default(); N];
+        for value in &mut values {
+            *value = read(self)?;
+        }
+        Ok(values)
+    }
+
     pub(super) fn i32(&mut self) -> Result<i32, String> {
         let value = self.number()?;
         if value.fract() != 0.0 || value < f64::from(i32::MIN) || value > f64::from(i32::MAX) {

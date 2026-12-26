@@ -5,7 +5,7 @@ use super::{
 use crate::limits::{MAX_MEDIA_DECODED_SAMPLES, MAX_MEDIA_DURATION_100NS};
 use crate::media_protocol::MediaLimits;
 use windows::Win32::Media::MediaFoundation::{
-    IMFSourceReader, MF_MT_FRAME_SIZE, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    IMFMediaType, IMFSourceReader, MF_MT_FRAME_SIZE, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MFGetStrideForBitmapInfoHeader,
     MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
 };
@@ -151,6 +151,48 @@ struct SourceReaderVideoDecoder {
     _apartment: ComApartment,
 }
 
+/// Opens the H.264 stream of a source with NV12 output.
+fn nv12_reader(bytes: &[u8]) -> Result<IMFSourceReader, String> {
+    let reader = source_reader(bytes)?;
+    select_stream(
+        &reader,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+        "playback video",
+    )?;
+    verify_native_type(
+        &reader,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+        MFMediaType_Video,
+        MFVideoFormat_H264,
+        "H.264 video",
+    )?;
+    let video_type = output_type(MFMediaType_Video, MFVideoFormat_NV12)?;
+    unsafe {
+        reader
+            .SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                None,
+                &video_type,
+            )
+            .map_err(|error| format!("configure playback NV12 output: {error}"))?;
+    }
+    Ok(reader)
+}
+
+fn frame_size(format: &IMFMediaType, limits: MediaLimits) -> Result<(u32, u32), String> {
+    let frame_size = unsafe {
+        format
+            .GetUINT64(&MF_MT_FRAME_SIZE)
+            .map_err(|error| format!("read playback video dimensions: {error}"))?
+    };
+    let width = (frame_size >> 32) as u32;
+    let height = frame_size as u32;
+    if width == 0 || height == 0 || width > limits.max_dimension || height > limits.max_dimension {
+        return Err("playback video dimensions exceed worker limits".into());
+    }
+    Ok((width, height))
+}
+
 impl SourceReaderVideoDecoder {
     fn open(bytes: &[u8], limits: MediaLimits, expected_samples: u32) -> Result<Self, String> {
         if expected_samples == 0 || expected_samples as usize > MAX_MEDIA_DECODED_SAMPLES {
@@ -160,48 +202,13 @@ impl SourceReaderVideoDecoder {
             .map_err(|status| format!("initialize playback COM apartment: HRESULT {status:#x}"))?;
         let foundation = MediaFoundation::start()
             .map_err(|status| format!("start playback Media Foundation: HRESULT {status:#x}"))?;
-        let reader = source_reader(bytes)?;
-        select_stream(
-            &reader,
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-            "playback video",
-        )?;
-        verify_native_type(
-            &reader,
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-            MFMediaType_Video,
-            MFVideoFormat_H264,
-            "H.264 video",
-        )?;
-        let video_type = output_type(MFMediaType_Video, MFVideoFormat_NV12)?;
-        unsafe {
-            reader
-                .SetCurrentMediaType(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    None,
-                    &video_type,
-                )
-                .map_err(|error| format!("configure playback NV12 output: {error}"))?;
-        }
+        let reader = nv12_reader(bytes)?;
         let current = unsafe {
             reader
                 .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
                 .map_err(|error| format!("read playback video format: {error}"))?
         };
-        let frame_size = unsafe {
-            current
-                .GetUINT64(&MF_MT_FRAME_SIZE)
-                .map_err(|error| format!("read playback video dimensions: {error}"))?
-        };
-        let width = (frame_size >> 32) as u32;
-        let height = frame_size as u32;
-        if width == 0
-            || height == 0
-            || width > limits.max_dimension
-            || height > limits.max_dimension
-        {
-            return Err("playback video dimensions exceed worker limits".into());
-        }
+        let (width, height) = frame_size(&current, limits)?;
         let stride = unsafe { MFGetStrideForBitmapInfoHeader(MFVideoFormat_NV12.data1, width) }
             .map_err(|error| format!("read playback NV12 stride: {error}"))?;
         let stride =

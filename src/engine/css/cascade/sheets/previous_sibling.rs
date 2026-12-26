@@ -11,7 +11,9 @@
 // element roots included (`has_anchors`).
 // https://drafts.csswg.org/selectors-4/#structural-pseudos
 use super::subject_keys::SubjectKey;
-use crate::engine::css::selector_model::{Combinator, CompoundSelector, Selector};
+use crate::engine::css::selector_model::{
+    Combinator, CompoundSelector, PseudoClass, PseudoClasses, Selector,
+};
 use crate::engine::dom::NodeRef;
 
 #[cfg(test)]
@@ -62,33 +64,34 @@ impl PreviousSubtrees {
                 Reach::Ancestor(_) | Reach::Unknown => Reach::Unknown,
             };
             if loses_position(compound) {
-                match &reach {
-                    Reach::Subject => {}
-                    Reach::Ancestor(key) if !key.matches_any() => {
-                        if !self.keys.contains(key) {
-                            self.keys.push(key.clone());
-                        }
-                    }
-                    Reach::Ancestor(_) | Reach::Unknown => self.any = true,
+                self.include_reach(&reach);
+            }
+            let functional = compound.functional.iter().flat_map(|item| &item.selectors);
+            for nested in functional.chain(compound.nth.iter().flat_map(|nth| &nth.filter)) {
+                self.visit(nested, &reach);
+            }
+        }
+    }
+
+    fn include_reach(&mut self, reach: &Reach) {
+        match reach {
+            Reach::Subject => {}
+            Reach::Ancestor(key) if !key.matches_any() => {
+                if !self.keys.contains(key) {
+                    self.keys.push(key.clone());
                 }
             }
-            for functional in &compound.functional {
-                for nested in &functional.selectors {
-                    self.visit(nested, &reach);
-                }
-            }
-            for nth in &compound.nth {
-                for nested in &nth.filter {
-                    self.visit(nested, &reach);
-                }
-            }
+            Reach::Ancestor(_) | Reach::Unknown => self.any = true,
         }
     }
 }
 
 fn loses_position(compound: &CompoundSelector) -> bool {
-    compound.requires_last_child
-        || compound.requires_only_child
-        || compound.requires_last_of_type
-        || compound.requires_only_of_type
+    const LAST: PseudoClasses = PseudoClasses::of(&[
+        PseudoClass::LastChild,
+        PseudoClass::OnlyChild,
+        PseudoClass::LastOfType,
+        PseudoClass::OnlyOfType,
+    ]);
+    compound.requires_any(LAST)
 }

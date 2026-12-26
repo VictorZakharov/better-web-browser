@@ -91,9 +91,21 @@ impl FrameDocument {
         runtime.set_quirks_mode(
             parser.dom().quirks_mode.get() != html5ever::tree_builder::QuirksMode::NoQuirks,
         );
+        self.finish_step(runtime, step, &mut outcome);
+        self.update_pending(runtime);
+        outcome
+    }
+
+    /// Does what the parser stopped for.
+    fn finish_step(
+        &mut self,
+        runtime: &mut ScriptRuntime,
+        step: ParserStep,
+        outcome: &mut ScriptOutcome,
+    ) {
         match step {
             ParserStep::CspMeta(node) => match runtime.process_parser_csp_meta(&node) {
-                Ok(update) => append(&mut outcome, update),
+                Ok(update) => append(outcome, update),
                 Err(error) => outcome.errors.push(error),
             },
             ParserStep::Encoding(label) => {
@@ -102,32 +114,33 @@ impl FrameDocument {
                 }
             }
             ParserStep::Script(node) => {
-                append(&mut outcome, self.prepare_parser_script(runtime, node));
+                append(outcome, self.prepare_parser_script(runtime, node));
             }
-            ParserStep::CustomElement(node) => {
-                let parser = self.parser.take().unwrap();
-                let result = runtime.execute_parser_element(
-                    node,
-                    parser,
-                    self.prepare(runtime),
-                    self.ordinal,
-                );
-                self.parser = Some(result.parser);
-                for (script, executed) in result.prepared {
-                    if !executed {
-                        self.queue.enqueue(script);
-                    }
-                }
-                append(&mut outcome, result.outcome);
-            }
+            ParserStep::CustomElement(node) => self.construct_element(runtime, node, outcome),
             ParserStep::End => {
                 self.parser = None;
-                append(&mut outcome, self.finish_parsing(runtime));
+                append(outcome, self.finish_parsing(runtime));
             }
             _ => (),
         }
-        self.update_pending(runtime);
-        outcome
+    }
+
+    fn construct_element(
+        &mut self,
+        runtime: &mut ScriptRuntime,
+        node: NodeRef,
+        outcome: &mut ScriptOutcome,
+    ) {
+        let parser = self.parser.take().unwrap();
+        let result =
+            runtime.execute_parser_element(node, parser, self.prepare(runtime), self.ordinal);
+        self.parser = Some(result.parser);
+        for (script, executed) in result.prepared {
+            if !executed {
+                self.queue.enqueue(script);
+            }
+        }
+        append(outcome, result.outcome);
     }
 
     /// Prepares a script element whose end tag the parser has just processed.

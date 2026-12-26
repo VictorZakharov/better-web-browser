@@ -1,5 +1,6 @@
 //! Conditional groups and layer identities reuse the stylesheet's native syntax helpers.
 use super::*;
+use groups::{Group, declared_layers, layer_path};
 
 pub(in crate::engine::css) struct Collection {
     pub(in crate::engine::css) definitions: Vec<KeyframeDefinition>,
@@ -52,61 +53,62 @@ impl Collector {
             }
             match item {
                 nesting::BlockItem::Statement(prelude) => {
-                    if let Some(paths) = parse_layer_statement(prelude) {
-                        for local in paths {
-                            let mut path = layer.to_vec();
-                            path.extend(local);
-                            self.declare(path);
-                        }
+                    for path in declared_layers(layer, prelude) {
+                        self.declare(path);
                     }
                 }
                 nesting::BlockItem::Declarations(_) => {}
                 nesting::BlockItem::Rule { prelude, body, .. } => {
-                    if let Some(prelude) = at_rule_prelude(prelude, "keyframes")
-                        .or_else(|| at_rule_prelude(prelude, "-webkit-keyframes"))
-                    {
-                        if !in_style && let Some(name) = name(prelude) {
-                            self.result.definitions.push(KeyframeDefinition {
-                                name,
-                                blocks: blocks(body),
-                                scope: self.scope,
-                                layer: layer.to_vec(),
-                                layer_rank: u32::MAX,
-                            });
-                        }
-                    } else if let Some(name) = layer_prelude(prelude) {
-                        let mut path = layer.to_vec();
-                        if name.is_empty() {
-                            path.push(LayerSegment::Anonymous(self.next_anonymous));
-                            self.next_anonymous = self.next_anonymous.saturating_add(1);
-                        } else if let Some(local) = parse_layer_name(name) {
-                            path.extend(local);
-                        } else {
-                            continue;
-                        }
-                        self.declare(path.clone());
-                        self.rules(body, depth + 1, &path, in_style);
-                    } else {
-                        let enabled = if at_rule_prelude(prelude, "media").is_some() {
-                            media::media_matches_for_environment(prelude, self.environment)
-                        } else if at_rule_prelude(prelude, "supports").is_some() {
-                            supports::supports_matches(prelude)
-                        } else if let Some(boundaries) = at_rule_prelude(prelude, "scope") {
-                            scope::parse_scope_prelude(boundaries, depth > 0, None).is_some()
-                        } else {
-                            !prelude.starts_with('@')
-                        };
-                        if enabled {
-                            self.rules(
-                                body,
-                                depth + 1,
-                                layer,
-                                in_style || !prelude.starts_with('@'),
-                            );
-                        }
+                    let keyframes = at_rule_prelude(prelude, "keyframes")
+                        .or_else(|| at_rule_prelude(prelude, "-webkit-keyframes"));
+                    match keyframes {
+                        Some(name) if !in_style => self.define(name, body, layer),
+                        Some(_) => {}
+                        None => self.group(prelude, body, depth, layer, in_style),
                     }
                 }
             }
+        }
+    }
+
+    fn define(&mut self, prelude: &str, body: &str, layer: &[LayerSegment]) {
+        if let Some(name) = name(prelude) {
+            self.result.definitions.push(KeyframeDefinition {
+                name,
+                blocks: blocks(body),
+                scope: self.scope,
+                layer: layer.to_vec(),
+                layer_rank: u32::MAX,
+            });
+        }
+    }
+
+    fn group(
+        &mut self,
+        prelude: &str,
+        body: &str,
+        depth: usize,
+        layer: &[LayerSegment],
+        in_style: bool,
+    ) {
+        let (enabled, in_style) = match Group::of(prelude, self.environment) {
+            Group::Conditional(applies) => (applies, in_style),
+            Group::Layer(name) => {
+                if let Some(path) = layer_path(layer, name, &mut self.next_anonymous) {
+                    self.declare(path.clone());
+                    self.rules(body, depth + 1, &path, in_style);
+                }
+                return;
+            }
+            Group::Scope(boundaries) => {
+                let scope = scope::parse_scope_prelude(boundaries, depth > 0, None);
+                (scope.is_some(), in_style)
+            }
+            Group::Style => (true, true),
+            Group::Other => (false, in_style),
+        };
+        if enabled {
+            self.rules(body, depth + 1, layer, in_style);
         }
     }
 }

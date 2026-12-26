@@ -22,7 +22,7 @@ use better_web_browser::limits::MAX_RENDERER_FETCH_STREAM_BYTES;
 use better_web_browser::renderer_process::FetchResponseSink;
 use better_web_browser::renderer_protocol::{
     BrowserFetchError, BrowserFetchErrorKind, DocumentId, FetchCache, FetchCredentials,
-    FetchInitiator, FetchMode, FetchRedirect, FetchReferrer, FetchReferrerPolicy,
+    FetchInitiator, FetchMode, FetchRedirect, FetchReferrer, FetchReferrerPolicy, FetchRequestHead,
     FetchResponseHead, FetchResponseResult, FetchResponseType, RendererFetchRequest,
     ResourceDestination, TransferChunk,
 };
@@ -68,8 +68,11 @@ fn reconstruct(
     renderer: RendererFetchRequest,
 ) -> Result<FetchRequest, FetchError> {
     let head = renderer.head;
-    let body_is_empty = renderer.body.is_empty();
-    let renderer_body = renderer.body;
+    let scripted = matches!(
+        head.initiator,
+        FetchInitiator::ScriptApi | FetchInitiator::Beacon
+    );
+    let has_body = !renderer.body.is_empty();
     let mut request = match head.initiator {
         FetchInitiator::NetworkHint => {
             return Err(FetchError::new(
@@ -77,29 +80,7 @@ fn reconstruct(
                 "DNS hints do not construct a Fetch request",
             ));
         }
-        FetchInitiator::ChildNavigation => {
-            if head.resulting_client.id == 0
-                || !matches!(
-                    head.destination,
-                    ResourceDestination::Document | ResourceDestination::Object
-                )
-            {
-                return Err(FetchError::new(
-                    FetchErrorKind::InvalidRequest,
-                    "invalid child navigation intent",
-                ));
-            }
-            let mut request = FetchRequest::navigation(&head.url)?;
-            request.origin = Some(FetchUrl::parse(authoritative_document_url)?.origin());
-            request.referrer = trusted_referrer(authoritative_document_url, head.referrer.clone())?;
-            request.response_body_limit = better_web_browser::limits::MAX_HTML_INPUT_BYTES;
-            // An object's navigation keeps its own destination for CSP and Sec-Fetch-Dest.
-            request.destination = destination(head.destination);
-            // The child browsing context makes this an `iframe` navigation for Fetch metadata.
-            // Servers such as MDN's live-example runner only serve embedded content to it.
-            request.resulting_client = head.resulting_client;
-            request
-        }
+        FetchInitiator::ChildNavigation => child_navigation(&head, authoritative_document_url)?,
         FetchInitiator::Subresource
         | FetchInitiator::ClassicScript
         | FetchInitiator::ChildResource => FetchRequest::subresource(
@@ -114,87 +95,131 @@ fn reconstruct(
             worker::reconstruct(&head, authoritative_document_url)?
         }
         FetchInitiator::ScriptApi | FetchInitiator::Beacon => {
-            let mut request = FetchRequest::script(&head.url, authoritative_document_url)?;
-            request.response_body_limit = MAX_RENDERER_FETCH_STREAM_BYTES;
-            request.destination = destination(head.destination);
-            request.set_method(&head.method)?;
-            for (name, value) in &head.headers {
-                request.set_script_header(name, value)?;
-            }
-            request.body = (!body_is_empty).then(|| Body::from_bytes(renderer_body));
-            request.keepalive = head.keepalive;
-            request.mode = mode(head.mode);
-            request.credentials = credentials(head.credentials);
-            request.cache = cache(head.cache);
-            request.redirect = redirect(head.redirect);
-            request.referrer_policy = referrer_policy(head.referrer_policy);
-            request.referrer = trusted_referrer(authoritative_document_url, head.referrer)?;
-            request
+            script_request(&head, authoritative_document_url, renderer.body)?
         }
     };
-
-    if !matches!(
-        head.initiator,
-        FetchInitiator::ScriptApi | FetchInitiator::Beacon
-    ) {
-        if head.method != "GET" || !head.headers.is_empty() || !body_is_empty {
-            return Err(FetchError::new(
-                FetchErrorKind::InvalidRequest,
-                "renderer subresource request changed fixed browser policy",
-            ));
-        }
-        if matches!(
-            head.initiator,
-            FetchInitiator::ModuleScript
-                | FetchInitiator::ClassicWorker
-                | FetchInitiator::ModuleWorker
-        ) {
-            request.destination = destination(head.destination);
-        }
-        if matches!(
-            head.initiator,
-            FetchInitiator::ClassicScript
-                | FetchInitiator::ModuleScript
-                | FetchInitiator::ChildResource
-                | FetchInitiator::ClassicWorker
-                | FetchInitiator::ModuleWorker
-        ) {
-            request.mode = mode(head.mode);
-            request.credentials = credentials(head.credentials);
-            request.referrer_policy = referrer_policy(head.referrer_policy);
-        }
-        if head.initiator == FetchInitiator::Subresource
-            && matches!(
-                head.destination,
-                ResourceDestination::Audio | ResourceDestination::Video
-            )
-        {
-            // HTML media uses the potential-CORS setting. A CORS response is checked before
-            // its bytes are streamed to the renderer. A no-CORS response, however, is opaque
-            // only to script; the renderer still receives encoded bytes for its contained
-            // decoder. Until that path can keep credentialed opaque bytes outside the renderer,
-            // do not let a compromised renderer turn a media intent into a cross-origin
-            // cookie-bearing read. Same-origin credentials continue to work.
-            match (head.mode, head.credentials) {
-                (FetchMode::NoCors, FetchCredentials::Include) => {
-                    request.mode = RequestMode::NoCors;
-                    request.credentials = CredentialsMode::SameOrigin;
-                }
-                (FetchMode::Cors, FetchCredentials::SameOrigin | FetchCredentials::Include) => {
-                    request.mode = RequestMode::Cors;
-                    request.credentials = credentials(head.credentials);
-                }
-                _ => {
-                    return Err(FetchError::new(
-                        FetchErrorKind::InvalidRequest,
-                        "invalid media CORS setting",
-                    ));
-                }
-            }
-        }
+    if !scripted {
+        apply_fixed_policy(&mut request, &head, has_body)?;
     }
     request.script_source = head.script_source;
     Ok(request)
+}
+
+fn child_navigation(
+    head: &FetchRequestHead,
+    authoritative_document_url: &str,
+) -> Result<FetchRequest, FetchError> {
+    if head.resulting_client.id == 0
+        || !matches!(
+            head.destination,
+            ResourceDestination::Document | ResourceDestination::Object
+        )
+    {
+        return Err(FetchError::new(
+            FetchErrorKind::InvalidRequest,
+            "invalid child navigation intent",
+        ));
+    }
+    let mut request = FetchRequest::navigation(&head.url)?;
+    request.origin = Some(FetchUrl::parse(authoritative_document_url)?.origin());
+    request.referrer = trusted_referrer(authoritative_document_url, head.referrer.clone())?;
+    request.response_body_limit = better_web_browser::limits::MAX_HTML_INPUT_BYTES;
+    // An object's navigation keeps its own destination for CSP and Sec-Fetch-Dest.
+    request.destination = destination(head.destination);
+    // The child browsing context makes this an `iframe` navigation for Fetch metadata.
+    // Servers such as MDN's live-example runner only serve embedded content to it.
+    request.resulting_client = head.resulting_client;
+    Ok(request)
+}
+
+fn script_request(
+    head: &FetchRequestHead,
+    authoritative_document_url: &str,
+    body: Vec<u8>,
+) -> Result<FetchRequest, FetchError> {
+    let mut request = FetchRequest::script(&head.url, authoritative_document_url)?;
+    request.response_body_limit = MAX_RENDERER_FETCH_STREAM_BYTES;
+    request.destination = destination(head.destination);
+    request.set_method(&head.method)?;
+    for (name, value) in &head.headers {
+        request.set_script_header(name, value)?;
+    }
+    request.body = (!body.is_empty()).then(|| Body::from_bytes(body));
+    request.keepalive = head.keepalive;
+    request.mode = mode(head.mode);
+    request.credentials = credentials(head.credentials);
+    request.cache = cache(head.cache);
+    request.redirect = redirect(head.redirect);
+    request.referrer_policy = referrer_policy(head.referrer_policy);
+    request.referrer = trusted_referrer(authoritative_document_url, head.referrer.clone())?;
+    Ok(request)
+}
+
+/// Browser-initiated loads may not carry script-chosen methods, headers or bodies.
+fn apply_fixed_policy(
+    request: &mut FetchRequest,
+    head: &FetchRequestHead,
+    has_body: bool,
+) -> Result<(), FetchError> {
+    if head.method != "GET" || !head.headers.is_empty() || has_body {
+        return Err(FetchError::new(
+            FetchErrorKind::InvalidRequest,
+            "renderer subresource request changed fixed browser policy",
+        ));
+    }
+    if matches!(
+        head.initiator,
+        FetchInitiator::ModuleScript | FetchInitiator::ClassicWorker | FetchInitiator::ModuleWorker
+    ) {
+        request.destination = destination(head.destination);
+    }
+    if matches!(
+        head.initiator,
+        FetchInitiator::ClassicScript
+            | FetchInitiator::ModuleScript
+            | FetchInitiator::ChildResource
+            | FetchInitiator::ClassicWorker
+            | FetchInitiator::ModuleWorker
+    ) {
+        request.mode = mode(head.mode);
+        request.credentials = credentials(head.credentials);
+        request.referrer_policy = referrer_policy(head.referrer_policy);
+    }
+    if head.initiator == FetchInitiator::Subresource
+        && matches!(
+            head.destination,
+            ResourceDestination::Audio | ResourceDestination::Video
+        )
+    {
+        apply_media_cors(request, head)?;
+    }
+    Ok(())
+}
+
+/// HTML media uses the potential-CORS setting. A CORS response is checked before
+/// its bytes are streamed to the renderer. A no-CORS response, however, is opaque
+/// only to script; the renderer still receives encoded bytes for its contained
+/// decoder. Until that path can keep credentialed opaque bytes outside the renderer,
+/// do not let a compromised renderer turn a media intent into a cross-origin
+/// cookie-bearing read. Same-origin credentials continue to work.
+fn apply_media_cors(request: &mut FetchRequest, head: &FetchRequestHead) -> Result<(), FetchError> {
+    match (head.mode, head.credentials) {
+        (FetchMode::NoCors, FetchCredentials::Include) => {
+            request.mode = RequestMode::NoCors;
+            request.credentials = CredentialsMode::SameOrigin;
+        }
+        (FetchMode::Cors, FetchCredentials::SameOrigin | FetchCredentials::Include) => {
+            request.mode = RequestMode::Cors;
+            request.credentials = credentials(head.credentials);
+        }
+        _ => {
+            return Err(FetchError::new(
+                FetchErrorKind::InvalidRequest,
+                "invalid media CORS setting",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn trusted_referrer(document_url: &str, requested: FetchReferrer) -> Result<Referrer, FetchError> {

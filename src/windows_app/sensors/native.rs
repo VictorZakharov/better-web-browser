@@ -157,6 +157,49 @@ impl NativeSensors {
     }
 }
 
+impl NativeSensors {
+    fn three_axis(&self, stamp: i64, [x, y, z]: [f64; 3]) -> Sample {
+        Sample {
+            stamp,
+            reading: SensorReading::ThreeAxis {
+                x,
+                y,
+                z,
+                timestamp_ms: self.clock.elapsed().as_secs_f64() * 1000.0,
+            },
+            raw_light_lux: None,
+        }
+    }
+
+    fn motion_sample(&mut self, interval_ms: f64) -> Result<Option<Sample>, SensorError> {
+        let Some((stamp, gravity)) = self.acceleration(AccelerationSource::Standard)? else {
+            return Ok(None);
+        };
+        let linear = self.linear_accelerometer().ok().and_then(|_| {
+            self.acceleration(AccelerationSource::Linear)
+                .ok()
+                .flatten()
+                .map(|(_, values)| values)
+        });
+        let rotation_sample = self
+            .gyrometer()
+            .ok()
+            .and_then(|_| self.angular_velocity().ok().flatten());
+        let rotation = rotation_sample.as_ref().map(|(_, values)| *values);
+        let stamp = rotation_sample.map_or(stamp, |(rotation_stamp, _)| stamp.max(rotation_stamp));
+        Ok(Some(Sample {
+            stamp,
+            reading: SensorReading::Motion {
+                acceleration: linear,
+                acceleration_including_gravity: Some(gravity),
+                rotation_rate: rotation,
+                interval_ms,
+            },
+            raw_light_lux: None,
+        }))
+    }
+}
+
 impl SensorProvider for NativeSensors {
     fn supported(&mut self, kind: SensorKind) -> Result<bool, SensorError> {
         let device = match kind {
@@ -237,62 +280,14 @@ impl SensorProvider for NativeSensors {
             SensorKind::Gravity => self.acceleration_sample(AccelerationSource::Gravity),
             SensorKind::Gyroscope => {
                 let sample = self.angular_velocity()?;
-                Ok(sample.map(|(stamp, degrees)| {
-                    let [x, y, z] = degrees.map(f64::to_radians);
-                    Sample {
-                        stamp,
-                        reading: SensorReading::ThreeAxis {
-                            x,
-                            y,
-                            z,
-                            timestamp_ms: self.clock.elapsed().as_secs_f64() * 1000.0,
-                        },
-                        raw_light_lux: None,
-                    }
-                }))
+                Ok(sample
+                    .map(|(stamp, degrees)| self.three_axis(stamp, degrees.map(f64::to_radians))))
             }
             SensorKind::Magnetometer => {
                 let sample = self.magnetic_field()?;
-                Ok(sample.map(|(stamp, [x, y, z])| Sample {
-                    stamp,
-                    reading: SensorReading::ThreeAxis {
-                        x,
-                        y,
-                        z,
-                        timestamp_ms: self.clock.elapsed().as_secs_f64() * 1000.0,
-                    },
-                    raw_light_lux: None,
-                }))
+                Ok(sample.map(|(stamp, values)| self.three_axis(stamp, values)))
             }
-            SensorKind::Motion => {
-                let Some((stamp, gravity)) = self.acceleration(AccelerationSource::Standard)?
-                else {
-                    return Ok(None);
-                };
-                let linear = self.linear_accelerometer().ok().and_then(|_| {
-                    self.acceleration(AccelerationSource::Linear)
-                        .ok()
-                        .flatten()
-                        .map(|(_, values)| values)
-                });
-                let rotation_sample = self
-                    .gyrometer()
-                    .ok()
-                    .and_then(|_| self.angular_velocity().ok().flatten());
-                let rotation = rotation_sample.as_ref().map(|(_, values)| *values);
-                let stamp =
-                    rotation_sample.map_or(stamp, |(rotation_stamp, _)| stamp.max(rotation_stamp));
-                Ok(Some(Sample {
-                    stamp,
-                    reading: SensorReading::Motion {
-                        acceleration: linear,
-                        acceleration_including_gravity: Some(gravity),
-                        rotation_rate: rotation,
-                        interval_ms,
-                    },
-                    raw_light_lux: None,
-                }))
-            }
+            SensorKind::Motion => self.motion_sample(interval_ms),
         }
     }
 }

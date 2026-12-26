@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use url::Url;
 
 mod matching;
+mod operations;
 mod usage;
 use matching::{matches_entry, vary_fields};
 
@@ -170,130 +171,52 @@ impl CacheStorage {
     }
 
     pub fn execute(&self, origin: &str, command: CacheCommand) -> Result<Value, CacheError> {
-        // The browser derives this value from its committed Fetch client. This
-        // check also protects direct callers of the storage model.
-        let parsed = Url::parse(origin).map_err(|_| CacheError::InvalidRequest)?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || parsed.origin().ascii_serialization() != origin
-            || !crate::fetch::Origin::parse(origin)
-                .map_err(|_| CacheError::InvalidRequest)?
-                .is_potentially_trustworthy()
-        {
-            return Err(CacheError::InvalidRequest);
-        }
+        check_origin(origin)?;
         match command {
-            CacheCommand::Open { name } => self.mutate(origin, |caches| {
-                validate_name(&name)?;
-                if caches.iter().any(|cache| cache.name == name) {
-                    return Ok((json!(null), false));
-                }
-                caches.push(NamedCache {
-                    name,
-                    entries: Vec::new(),
-                });
-                Ok((json!(null), true))
-            }),
+            CacheCommand::Open { name } => {
+                self.mutate(origin, |caches| operations::open(caches, name))
+            }
             CacheCommand::Has { name } => self.read(origin, |caches| {
                 json!(caches.iter().any(|cache| cache.name == name))
             }),
             CacheCommand::Names => self.read(origin, |caches| {
                 json!(caches.iter().map(|cache| &cache.name).collect::<Vec<_>>())
             }),
-            CacheCommand::DeleteCache { name } => self.mutate(origin, |caches| {
-                let previous = caches.len();
-                caches.retain(|cache| cache.name != name);
-                let changed = previous != caches.len();
-                Ok((json!(changed), changed))
-            }),
+            CacheCommand::DeleteCache { name } => {
+                self.mutate(origin, |caches| Ok(operations::delete_cache(caches, &name)))
+            }
             CacheCommand::Match {
                 name,
                 request,
                 options,
             } => self.read(origin, |caches| {
-                let found = caches
-                    .iter()
-                    .filter(|cache| name.as_ref().is_none_or(|name| *name == cache.name))
-                    .flat_map(|cache| &cache.entries)
-                    .find(|entry| matches_entry(&request, entry, options));
-                json!(found.map(|entry| &entry.response))
+                operations::find(caches, name.as_deref(), &request, options)
             }),
             CacheCommand::MatchAll {
                 name,
                 request,
                 options,
             } => self.read(origin, |caches| {
-                json!(
-                    caches
-                        .iter()
-                        .find(|cache| cache.name == name)
-                        .into_iter()
-                        .flat_map(|cache| &cache.entries)
-                        .filter(|entry| request
-                            .as_ref()
-                            .is_none_or(|request| matches_entry(request, entry, options)))
-                        .map(|entry| &entry.response)
-                        .collect::<Vec<_>>()
-                )
+                let entries = operations::select(caches, &name, request.as_ref(), options);
+                json!(entries.map(|entry| &entry.response).collect::<Vec<_>>())
             }),
             CacheCommand::Keys {
                 name,
                 request,
                 options,
             } => self.read(origin, |caches| {
-                json!(
-                    caches
-                        .iter()
-                        .find(|cache| cache.name == name)
-                        .into_iter()
-                        .flat_map(|cache| &cache.entries)
-                        .filter(|entry| request
-                            .as_ref()
-                            .is_none_or(|request| matches_entry(request, entry, options)))
-                        .map(|entry| &entry.request)
-                        .collect::<Vec<_>>()
-                )
+                let entries = operations::select(caches, &name, request.as_ref(), options);
+                json!(entries.map(|entry| &entry.request).collect::<Vec<_>>())
             }),
-            CacheCommand::Put { name, entries } => self.mutate(origin, |caches| {
-                validate_name(&name)?;
-                if entries.is_empty() {
-                    return Ok((json!(null), false));
-                }
-                for entry in &entries {
-                    validate_entry(entry)?;
-                }
-                for (index, entry) in entries.iter().enumerate() {
-                    if entries[..index].iter().any(|previous| {
-                        matches_entry(&entry.request, previous, CacheQueryOptions::default())
-                    }) {
-                        return Err(CacheError::Duplicate);
-                    }
-                }
-                let cache = caches
-                    .iter_mut()
-                    .find(|cache| cache.name == name)
-                    .ok_or(CacheError::InvalidRequest)?;
-                for entry in entries {
-                    cache.entries.retain(|stored| {
-                        !matches_entry(&entry.request, stored, CacheQueryOptions::default())
-                    });
-                    cache.entries.push(entry);
-                }
-                Ok((json!(null), true))
-            }),
+            CacheCommand::Put { name, entries } => {
+                self.mutate(origin, |caches| operations::put(caches, &name, entries))
+            }
             CacheCommand::DeleteEntry {
                 name,
                 request,
                 options,
             } => self.mutate(origin, |caches| {
-                let Some(cache) = caches.iter_mut().find(|cache| cache.name == name) else {
-                    return Ok((json!(false), false));
-                };
-                let previous = cache.entries.len();
-                cache
-                    .entries
-                    .retain(|entry| !matches_entry(&request, entry, options));
-                let changed = previous != cache.entries.len();
-                Ok((json!(changed), changed))
+                Ok(operations::delete_entry(caches, &name, &request, options))
             }),
         }
     }
@@ -345,6 +268,21 @@ impl CacheStorage {
         }
         Ok(state.as_ref().expect("loaded cache state"))
     }
+}
+
+fn check_origin(origin: &str) -> Result<(), CacheError> {
+    // The browser derives this value from its committed Fetch client. This
+    // check also protects direct callers of the storage model.
+    let parsed = Url::parse(origin).map_err(|_| CacheError::InvalidRequest)?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.origin().ascii_serialization() != origin
+        || !crate::fetch::Origin::parse(origin)
+            .map_err(|_| CacheError::InvalidRequest)?
+            .is_potentially_trustworthy()
+    {
+        return Err(CacheError::InvalidRequest);
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<(), CacheError> {

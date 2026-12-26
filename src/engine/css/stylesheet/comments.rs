@@ -46,11 +46,8 @@ fn copy_tokens<'i>(
         }
         output.push_str(parser.slice_from(start));
         previous = current;
-        let close = match token {
-            Token::Function(_) | Token::ParenthesisBlock => ')',
-            Token::SquareBracketBlock => ']',
-            Token::CurlyBracketBlock => '}',
-            _ => continue,
+        let Some(close) = closing_bracket(&token) else {
+            continue;
         };
         parser.parse_nested_block(|nested| copy_tokens(nested, output, depth + 1))?;
         output.push(close);

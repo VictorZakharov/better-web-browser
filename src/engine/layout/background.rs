@@ -43,17 +43,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         radius: f32,
         mask: bool,
     ) -> Option<DisplayItem> {
-        let natural = match image {
-            ImageSource::None => return None,
-            ImageSource::Url(url) => {
-                let image = self.decoded_image(url)?;
-                (
-                    image.width as f32 * style.effective_zoom,
-                    image.height as f32 * style.effective_zoom,
-                )
-            }
-            ImageSource::Gradient(_) => (area.width, area.height),
-        };
+        let natural = self.natural_layer_size(style, image, area)?;
         let (size, x, y, repeats) = if mask {
             style.mask_layers.at(layer)
         } else if layer == 0 {
@@ -119,6 +109,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             },
             ImageSource::None => return None,
         })
+    }
+    fn natural_layer_size(
+        &self,
+        style: &ComputedStyle,
+        image: &ImageSource,
+        area: RectF,
+    ) -> Option<(f32, f32)> {
+        match image {
+            ImageSource::None => None,
+            ImageSource::Url(url) => {
+                let image = self.decoded_image(url)?;
+                Some((
+                    image.width as f32 * style.effective_zoom,
+                    image.height as f32 * style.effective_zoom,
+                ))
+            }
+            ImageSource::Gradient(_) => Some((area.width, area.height)),
+        }
     }
     pub(super) fn control_background_color(
         &self,

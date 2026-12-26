@@ -3,9 +3,13 @@ use super::super::platform::*;
 use super::{
     masking::MaskLayer,
     opacity::{OpacityLayer, OpacityLayerStart},
+    page::PageView,
 };
-use better_web_browser::engine::{DecodedImage, DisplayItem};
+use better_web_browser::engine::{DecodedImage, DisplayItem, RectF, affine::Affine2D};
 use std::collections::HashMap;
+
+/// Off-screen pixels all open layers of one paint may hold together.
+const MAX_LAYER_BYTES: usize = 64 * 1024 * 1024;
 
 enum Layer {
     Opacity(OpacityLayer),
@@ -42,6 +46,13 @@ impl PaintGroups {
         content: &Rect,
         dirty: &Rect,
     ) -> bool {
+        let view = PageView {
+            scroll_y,
+            toolbar_height: toolbar,
+            scale,
+            content,
+            dirty,
+        };
         let begin = matches!(
             item,
             DisplayItem::BeginOpacity { .. }
@@ -55,107 +66,129 @@ impl PaintGroups {
                 | DisplayItem::EndTransform { .. }
         );
         if self.skipped > 0 {
-            if begin {
-                self.skipped += 1;
-            } else if end {
-                self.skipped -= 1;
-            }
+            self.skipped = self.skipped + usize::from(begin) - usize::from(end);
             return true;
         }
         let dc = self.dc(root);
-        let bounds = match item {
-            DisplayItem::BeginMask { bounds, .. } | DisplayItem::BeginOpacity { bounds, .. } => {
-                Some(*bounds)
-            }
-            _ => None,
-        };
-        if bounds.is_some_and(|bounds| {
-            !super::visibility::drawable(
-                dc,
-                super::super::paint_primitives::screen_rect(bounds, scroll_y, toolbar, scale),
-            )
-        }) {
-            self.skipped = 1;
-            return true;
-        }
-        let bytes = bounds
-            .and_then(|bounds| {
-                super::opacity::intersection(
-                    super::affine::device_bounds(
-                        dc,
-                        super::super::paint_primitives::screen_rect(
-                            bounds, scroll_y, toolbar, scale,
-                        ),
-                    ),
-                    *content,
-                )
-            })
-            .and_then(|r| super::opacity::intersection(r, *dirty))
-            .map_or(0, |r| r.width() as usize * r.height() as usize * 4);
-        if begin && self.bytes.saturating_add(bytes) > 64 * 1024 * 1024 {
-            self.skipped = 1;
-            return true;
-        }
         match item {
             DisplayItem::BeginTransform { matrix, .. } => {
-                let matrix = super::affine::matrix(dc).then_local(super::affine::screen_matrix(
-                    *matrix, scroll_y, toolbar, scale,
-                ));
-                let saved = SaveDC(dc);
-                if saved == 0 || matrix.inverse().is_none() || !super::affine::set(dc, matrix) {
-                    if saved != 0 {
-                        RestoreDC(dc, saved);
-                    }
-                    self.skipped = 1;
-                } else {
-                    self.layers.push((Layer::Transform { dc, saved }, 0));
-                }
+                self.begin_transform(dc, matrix, &view);
             }
             DisplayItem::BeginOpacity {
                 bounds, opacity, ..
-            } => {
-                if *opacity <= 0.0 {
-                    self.skipped = 1;
-                } else {
-                    match OpacityLayer::begin(
-                        dc, *bounds, *opacity, scroll_y, toolbar, scale, content, dirty,
-                    ) {
-                        OpacityLayerStart::Hidden => self.skipped = 1,
-                        OpacityLayerStart::Layer(layer) => {
-                            self.layers.push((Layer::Opacity(layer), bytes));
-                            self.bytes += bytes;
-                        }
-                    }
-                }
-            }
+            } => self.begin_opacity(dc, *bounds, *opacity, &view),
             DisplayItem::BeginMask { bounds, url } => {
-                let layer = images.get(url).and_then(|mask| {
-                    MaskLayer::begin(dc, *bounds, mask, scroll_y, toolbar, scale, content, dirty)
-                });
-                if let Some(layer) = layer {
-                    self.layers.push((Layer::Mask(layer), bytes));
-                    self.bytes += bytes;
-                } else {
-                    self.skipped = 1;
-                }
+                self.begin_mask(dc, *bounds, images.get(url), &view);
             }
-            DisplayItem::EndOpacity { .. }
-            | DisplayItem::EndMask { .. }
-            | DisplayItem::EndTransform { .. } => {
-                if let Some((layer, bytes)) = self.layers.pop() {
-                    self.bytes -= bytes;
-                    match layer {
-                        Layer::Opacity(v) => v.finish(),
-                        Layer::Mask(v) => v.finish(),
-                        Layer::Transform { dc, saved } => {
-                            RestoreDC(dc, saved);
-                        }
-                    }
-                }
-            }
+            _ if end => self.end_layer(),
             _ => return false,
         }
         true
+    }
+
+    /// Bytes a layer over `bounds` needs, or `None` when it is hidden or over budget.
+    unsafe fn admit_layer(&self, dc: Hdc, bounds: RectF, view: &PageView<'_>) -> Option<usize> {
+        let rect = view.screen_rect(bounds);
+        if !super::visibility::drawable(dc, rect) {
+            return None;
+        }
+        let bytes =
+            super::opacity::intersection(super::affine::device_bounds(dc, rect), *view.content)
+                .and_then(|r| super::opacity::intersection(r, *view.dirty))
+                .map_or(0, |r| r.width() as usize * r.height() as usize * 4);
+        (self.bytes.saturating_add(bytes) <= MAX_LAYER_BYTES).then_some(bytes)
+    }
+
+    unsafe fn begin_transform(&mut self, dc: Hdc, matrix: &Affine2D, view: &PageView<'_>) {
+        let matrix = super::affine::matrix(dc).then_local(super::affine::screen_matrix(
+            *matrix,
+            view.scroll_y,
+            view.toolbar_height,
+            view.scale,
+        ));
+        let saved = SaveDC(dc);
+        if saved == 0 || matrix.inverse().is_none() || !super::affine::set(dc, matrix) {
+            if saved != 0 {
+                RestoreDC(dc, saved);
+            }
+            self.skipped = 1;
+        } else {
+            self.layers.push((Layer::Transform { dc, saved }, 0));
+        }
+    }
+
+    unsafe fn begin_opacity(&mut self, dc: Hdc, bounds: RectF, opacity: f32, view: &PageView<'_>) {
+        let Some(bytes) = self.admit_layer(dc, bounds, view) else {
+            self.skipped = 1;
+            return;
+        };
+        if opacity <= 0.0 {
+            self.skipped = 1;
+            return;
+        }
+        match OpacityLayer::begin(
+            dc,
+            bounds,
+            opacity,
+            view.scroll_y,
+            view.toolbar_height,
+            view.scale,
+            view.content,
+            view.dirty,
+        ) {
+            OpacityLayerStart::Hidden => self.skipped = 1,
+            OpacityLayerStart::Layer(layer) => self.push(Layer::Opacity(layer), bytes),
+        }
+    }
+
+    unsafe fn begin_mask(
+        &mut self,
+        dc: Hdc,
+        bounds: RectF,
+        mask: Option<&DecodedImage>,
+        view: &PageView<'_>,
+    ) {
+        let layer = self.admit_layer(dc, bounds, view).and_then(|bytes| {
+            MaskLayer::begin(
+                dc,
+                bounds,
+                mask?,
+                view.scroll_y,
+                view.toolbar_height,
+                view.scale,
+                view.content,
+                view.dirty,
+            )
+            .map(|layer| (layer, bytes))
+        });
+        match layer {
+            Some((layer, bytes)) => self.push(Layer::Mask(layer), bytes),
+            None => self.skipped = 1,
+        }
+    }
+
+    fn push(&mut self, layer: Layer, bytes: usize) {
+        self.layers.push((layer, bytes));
+        self.bytes += bytes;
+    }
+
+    unsafe fn end_layer(&mut self) {
+        if let Some((layer, bytes)) = self.layers.pop() {
+            self.bytes -= bytes;
+            layer.finish();
+        }
+    }
+}
+
+impl Layer {
+    unsafe fn finish(self) {
+        match self {
+            Self::Opacity(v) => v.finish(),
+            Self::Mask(v) => v.finish(),
+            Self::Transform { dc, saved } => {
+                RestoreDC(dc, saved);
+            }
+        }
     }
 }
 
@@ -164,15 +197,7 @@ impl Drop for PaintGroups {
         // Balanced IPC ranges normally finish every layer. Keep GDI ownership
         // recoverable even if a traversal is interrupted during shutdown.
         while let Some((layer, _)) = self.layers.pop() {
-            unsafe {
-                match layer {
-                    Layer::Opacity(v) => v.finish(),
-                    Layer::Mask(v) => v.finish(),
-                    Layer::Transform { dc, saved } => {
-                        RestoreDC(dc, saved);
-                    }
-                }
-            }
+            unsafe { layer.finish() }
         }
     }
 }

@@ -1,7 +1,6 @@
-use crate::fetch::RequestClient;
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, GeolocationAction, GeolocationErrorCode, GeolocationEvent, GeolocationPosition,
+    GeolocationAction, GeolocationErrorCode, GeolocationEvent, GeolocationPosition,
     GeolocationRequest, GeolocationUpdate, ProtocolError,
 };
 
@@ -30,15 +29,8 @@ pub(super) fn encode_request(request: &GeolocationRequest) -> Result<Vec<u8>, Pr
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<GeolocationRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let request_id = reader.u64()?;
-    let client = RequestClient {
-        id: reader.u64()?,
-        opaque: reader.bool()?,
-    };
-    let action = match reader.u8()? {
+fn decode_action(reader: &mut WireReader<'_>) -> Result<GeolocationAction, ProtocolError> {
+    Ok(match reader.u8()? {
         1 => GeolocationAction::Start {
             watch: reader.bool()?,
             high_accuracy: reader.bool()?,
@@ -47,7 +39,15 @@ pub(super) fn decode_request(bytes: &[u8]) -> Result<GeolocationRequest, Protoco
         },
         2 => GeolocationAction::Clear,
         _ => return Err(ProtocolError::InvalidPayload("geolocation action")),
-    };
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<GeolocationRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let request_id = reader.u64()?;
+    let client = reader.client()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = GeolocationRequest {
         document,
@@ -93,49 +93,52 @@ pub(super) fn encode_update(update: &GeolocationUpdate) -> Result<Vec<u8>, Proto
     Ok(writer.finish())
 }
 
+fn decode_event(reader: &mut WireReader<'_>) -> Result<GeolocationEvent, ProtocolError> {
+    match reader.u8()? {
+        1 => decode_position(reader).map(GeolocationEvent::Position),
+        2 => Ok(GeolocationEvent::Error {
+            code: decode_error_code(reader)?,
+            message: reader.string(512)?,
+        }),
+        _ => Err(ProtocolError::InvalidPayload("geolocation update")),
+    }
+}
+
+fn decode_position(reader: &mut WireReader<'_>) -> Result<GeolocationPosition, ProtocolError> {
+    let [latitude, longitude, accuracy] = reader.array(read_f64)?;
+    let [altitude, altitude_accuracy, heading, speed] =
+        reader.array(|reader| reader.optional(read_f64))?;
+    Ok(GeolocationPosition {
+        latitude,
+        longitude,
+        accuracy,
+        altitude,
+        altitude_accuracy,
+        heading,
+        speed,
+        timestamp_millis: reader.u64()?,
+    })
+}
+
+fn decode_error_code(reader: &mut WireReader<'_>) -> Result<GeolocationErrorCode, ProtocolError> {
+    match reader.u8()? {
+        1 => Ok(GeolocationErrorCode::PermissionDenied),
+        2 => Ok(GeolocationErrorCode::PositionUnavailable),
+        3 => Ok(GeolocationErrorCode::Timeout),
+        _ => Err(ProtocolError::InvalidPayload("geolocation error code")),
+    }
+}
+
+fn read_f64(reader: &mut WireReader<'_>) -> Result<f64, ProtocolError> {
+    Ok(f64::from_bits(reader.u64()?))
+}
+
 pub(super) fn decode_update(bytes: &[u8]) -> Result<GeolocationUpdate, ProtocolError> {
     let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
+    let document = reader.document()?;
     let request_id = reader.u64()?;
     let terminal = reader.bool()?;
-    let event = match reader.u8()? {
-        1 => {
-            let latitude = f64::from_bits(reader.u64()?);
-            let longitude = f64::from_bits(reader.u64()?);
-            let accuracy = f64::from_bits(reader.u64()?);
-            let mut optional = || -> Result<Option<f64>, ProtocolError> {
-                Ok(if reader.bool()? {
-                    Some(f64::from_bits(reader.u64()?))
-                } else {
-                    None
-                })
-            };
-            let altitude = optional()?;
-            let altitude_accuracy = optional()?;
-            let heading = optional()?;
-            let speed = optional()?;
-            GeolocationEvent::Position(GeolocationPosition {
-                latitude,
-                longitude,
-                accuracy,
-                altitude,
-                altitude_accuracy,
-                heading,
-                speed,
-                timestamp_millis: reader.u64()?,
-            })
-        }
-        2 => GeolocationEvent::Error {
-            code: match reader.u8()? {
-                1 => GeolocationErrorCode::PermissionDenied,
-                2 => GeolocationErrorCode::PositionUnavailable,
-                3 => GeolocationErrorCode::Timeout,
-                _ => return Err(ProtocolError::InvalidPayload("geolocation error code")),
-            },
-            message: reader.string(512)?,
-        },
-        _ => return Err(ProtocolError::InvalidPayload("geolocation update")),
-    };
+    let event = decode_event(&mut reader)?;
     reader.finish()?;
     let update = GeolocationUpdate {
         document,
@@ -150,6 +153,8 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<GeolocationUpdate, ProtocolE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::RequestClient;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn round_trip_and_reject_malformed_coordinates() {

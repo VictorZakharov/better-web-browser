@@ -1,6 +1,8 @@
 //! HTML cross-origin capabilities. Never read author properties on a foreign global.
 use super::{frames, messaging, node_wrappers};
+mod descriptors;
 mod location;
+use descriptors::descriptor;
 pub(super) use location::guard as guard_navigation;
 
 const NAMES: &[&str] = &[
@@ -184,7 +186,16 @@ fn read<'s>(
         return children(scope, target).get(index).copied().map(Into::into);
     }
     let context = target.get_creation_context(scope)?;
-    match name.as_str() {
+    property(scope, target, context, &name)
+}
+
+fn property<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Context>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+    match name {
         "window" | "self" | "frames" => Some(target.into()),
         "closed" => Some(v8::Boolean::new(scope, !frames::active(context)).into()),
         "length" => {
@@ -192,20 +203,27 @@ fn read<'s>(
             Some(v8::Integer::new(scope, count as i32).into())
         }
         "opener" => Some(v8::null(scope).into()),
-        "parent" | "top" => {
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let key = private(scope, "Breeze.WindowRelations")?;
-            let value = target.get_private(scope, key)?;
-            v8::Local::<v8::Array>::try_from(value)
-                .ok()?
-                .get_index(scope, u32::from(name == "top"))
-        }
+        "parent" | "top" => relation(scope, target, context, name == "top"),
         "location" => location::object(scope, target).map(Into::into),
         _ => {
             deny(scope);
             None
         }
     }
+}
+
+fn relation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Context>,
+    top: bool,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let key = private(scope, "Breeze.WindowRelations")?;
+    let value = target.get_private(scope, key)?;
+    v8::Local::<v8::Array>::try_from(value)
+        .ok()?
+        .get_index(scope, u32::from(top))
 }
 
 fn function<'s>(
@@ -263,67 +281,6 @@ fn call(
     }
 }
 
-fn descriptor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    location: bool,
-    key: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    if !known(scope, target, location, key) {
-        deny(scope);
-        return None;
-    }
-    let name = key.to_rust_string_lossy(scope);
-    let context = target.get_creation_context(scope)?;
-    let id = node_wrappers::host(context)?.borrow().document.id();
-    let cache_key = v8::String::new(scope, &format!("{id:?}:{location}:{name}"))?;
-    let caller = scope.get_current_context().global(scope);
-    let private_key = private(scope, "Breeze.CrossOriginDescriptors")?;
-    let cached = caller.get_private(scope, private_key)?;
-    let cache = if let Ok(cache) = v8::Local::<v8::Map>::try_from(cached) {
-        cache
-    } else {
-        let cache = v8::Map::new(scope);
-        caller.set_private(scope, private_key, cache.into())?;
-        cache
-    };
-    let cached = cache.get(scope, cache_key.into())?;
-    if cached.is_object() {
-        return Some(cached);
-    }
-    let desc = v8::Object::new(scope);
-    let null = v8::null(scope);
-    desc.set_prototype(scope, null.into())?;
-    let yes = v8::Boolean::new(scope, true).into();
-    let no = v8::Boolean::new(scope, false).into();
-    put(scope, desc, "configurable", yes)?;
-    put(scope, desc, "enumerable", no)?;
-    if method(&name, location) {
-        let value = function(scope, target, key, "call")?;
-        put(scope, desc, "value", value.into())?;
-        put(scope, desc, "writable", no)?;
-    } else if fallback(scope, key) || index(&name).is_some() {
-        let value = read(scope, target, location, key)?;
-        put(scope, desc, "value", value)?;
-        put(scope, desc, "writable", no)?;
-    } else {
-        let get = if location {
-            v8::undefined(scope).into()
-        } else {
-            function(scope, target, key, "get")?.into()
-        };
-        put(scope, desc, "get", get)?;
-        let set = if name == "location" || name == "href" {
-            function(scope, target, key, "set")?.into()
-        } else {
-            v8::undefined(scope).into()
-        };
-        put(scope, desc, "set", set)?;
-    }
-    cache.set(scope, cache_key.into(), desc.into())?;
-    Some(desc.into())
-}
-
 fn keys<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -349,16 +306,6 @@ fn keys<'s>(
     Some(v8::Array::new_with_elements(scope, &keys).into())
 }
 
-fn put(
-    scope: &mut v8::PinScope,
-    object: v8::Local<v8::Object>,
-    name: &str,
-    value: v8::Local<v8::Value>,
-) -> Option<()> {
-    let key = v8::String::new(scope, name)?;
-    object.set(scope, key.into(), value)?;
-    Some(())
-}
 fn deny(scope: &mut v8::PinScope) {
     messaging::throw_named(
         scope,

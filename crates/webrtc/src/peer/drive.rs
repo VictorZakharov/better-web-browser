@@ -120,23 +120,7 @@ impl Peer {
                 self.dtls = state::Dtls::Connected;
                 self.events.push(Event::State);
             }
-            Inner::IceConnectionStateChange(ice) => {
-                // Before the agreement there is nothing to check yet.
-                if self.remote_user.is_none() {
-                    return;
-                }
-                self.ice = match ice {
-                    IceConnectionState::New | IceConnectionState::Checking => state::Ice::Checking,
-                    IceConnectionState::Connected => state::Ice::Connected,
-                    IceConnectionState::Completed => state::Ice::Completed,
-                    IceConnectionState::Disconnected => state::Ice::Disconnected,
-                };
-                self.searching = match self.ice {
-                    state::Ice::Connected | state::Ice::Completed => None,
-                    _ => self.searching.or(Some(now)),
-                };
-                self.events.push(Event::State);
-            }
+            Inner::IceConnectionStateChange(ice) => self.ice_changed(now, ice),
             Inner::ChannelOpen(channel, _) => {
                 self.channels
                     .opened(&mut self.rtc, channel, &mut self.events);
@@ -152,19 +136,7 @@ impl Peer {
                 }
             }
             Inner::ChannelClose(channel) => self.channels.closed(channel, &mut self.events),
-            Inner::MediaData(media) => {
-                if let Some(transceiver) = self.transceiver_of(media.mid) {
-                    self.traffic.frames_received += 1;
-                    self.events.push(Event::Frame(MediaFrame {
-                        transceiver,
-                        codec: media.params.spec().codec.to_string(),
-                        ticks: media.time.numer(),
-                        clock: media.time.frequency().get(),
-                        contiguous: media.contiguous,
-                        data: media.data,
-                    }));
-                }
-            }
+            Inner::MediaData(media) => self.media_received(media),
             Inner::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
                 self.available = estimate.as_u64().try_into().unwrap_or(u32::MAX);
             }
@@ -182,6 +154,38 @@ impl Peer {
                 self.events.push(Event::State);
             }
             _ => {}
+        }
+    }
+
+    fn ice_changed(&mut self, now: Instant, ice: IceConnectionState) {
+        // Before the agreement there is nothing to check yet.
+        if self.remote_user.is_none() {
+            return;
+        }
+        self.ice = match ice {
+            IceConnectionState::New | IceConnectionState::Checking => state::Ice::Checking,
+            IceConnectionState::Connected => state::Ice::Connected,
+            IceConnectionState::Completed => state::Ice::Completed,
+            IceConnectionState::Disconnected => state::Ice::Disconnected,
+        };
+        self.searching = match self.ice {
+            state::Ice::Connected | state::Ice::Completed => None,
+            _ => self.searching.or(Some(now)),
+        };
+        self.events.push(Event::State);
+    }
+
+    fn media_received(&mut self, media: str0m::media::MediaData) {
+        if let Some(transceiver) = self.transceiver_of(media.mid) {
+            self.traffic.frames_received += 1;
+            self.events.push(Event::Frame(MediaFrame {
+                transceiver,
+                codec: media.params.spec().codec.to_string(),
+                ticks: media.time.numer(),
+                clock: media.time.frequency().get(),
+                contiguous: media.contiguous,
+                data: media.data,
+            }));
         }
     }
 

@@ -22,6 +22,12 @@ struct Record {
     available: bool,
     result: u32,
 }
+impl State {
+    /// Whether `active`, the query of a slot, counts for this very target.
+    fn is_counting(&self, active: u32, target: u32) -> bool {
+        active != 0 && self.records[&active].target == target
+    }
+}
 fn slot(target: u32) -> Result<usize> {
     match target {
         ANY | CONSERVATIVE => Ok(0),
@@ -47,95 +53,103 @@ impl WebGl {
         if self.options.api != ApiVersion::Two {
             return Err(gl::INVALID_OPERATION);
         }
-        if c.op == "createQuery" {
-            let mut native = 0;
-            unsafe { (self.core.as_ref().unwrap().gen_queries)(1, &mut native) };
-            self.driver_result()?;
-            let id = match self.objects.insert(Kind::Query, native) {
-                Ok(id) => id,
-                Err(error) => {
-                    unsafe { delete_native(native) };
-                    return Err(error);
-                }
-            };
-            self.query_objects.records.insert(id, Record::default());
-            return Ok(json!(id));
-        }
-        if c.op == "isQuery" {
-            // glGenQueries reserves a name; a query object exists after first begin.
-            return Ok(json!(
-                self.query_objects
-                    .records
-                    .get(&c.u(0)?)
-                    .is_some_and(|record| record.target != 0)
-            ));
-        }
-        if matches!(c.op.as_str(), "beginQuery" | "endQuery" | "getQuery") {
-            let target = c.u(0)?;
-            let slot = slot(target)?;
-            let active = self.query_objects.active[slot];
-            if c.op == "getQuery" {
-                if c.u(1)? != CURRENT {
-                    return Err(gl::INVALID_ENUM);
-                }
-                return Ok(
-                    if active != 0 && self.query_objects.records[&active].target == target {
-                        json!(active)
-                    } else {
-                        Value::Null
-                    },
-                );
+        match c.op.as_str() {
+            "createQuery" => self.create_query(),
+            "isQuery" => {
+                let record = self.query_objects.records.get(&c.u(0)?);
+                // glGenQueries reserves a name; a query object exists after first begin.
+                Ok(json!(record.is_some_and(|record| record.target != 0)))
             }
-            if c.op == "beginQuery" {
-                let id = c.u(1)?;
-                let native = self.objects.get(id, Kind::Query)?.native;
-                let record = &self.query_objects.records[&id];
-                if active != 0 || (record.target != 0 && record.target != target) {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                unsafe { (self.core.as_ref().unwrap().begin_query)(target, native) };
-                self.driver_result()?;
-                self.query_objects.records.insert(
-                    id,
-                    Record {
-                        target,
-                        ..Record::default()
-                    },
-                );
-                self.query_objects.active[slot] = id;
-            } else {
-                if active == 0 || self.query_objects.records[&active].target != target {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                unsafe { (self.core.as_ref().unwrap().end_query)(target) };
-                self.driver_result()?;
-                self.query_objects.active[slot] = 0;
-                self.query_objects.records.get_mut(&active).unwrap().ended = true;
-            }
-            return Ok(Value::Null);
+            "beginQuery" => self.begin_query(c),
+            "endQuery" => self.end_query(c),
+            "getQuery" => self.active_query(c),
+            "deleteQuery" => self.delete_query(c),
+            _ => self.query_parameter(c),
         }
+    }
+
+    fn create_query(&mut self) -> Result<Value> {
+        let mut native = 0;
+        unsafe { (self.core.as_ref().unwrap().gen_queries)(1, &mut native) };
+        let id = self.adopt_object(Kind::Query, native)?;
+        self.query_objects.records.insert(id, Record::default());
+        Ok(json!(id))
+    }
+
+    fn active_query(&self, c: &Command) -> Result<Value> {
+        let target = c.u(0)?;
+        let active = self.query_objects.active[slot(target)?];
+        if c.u(1)? != CURRENT {
+            return Err(gl::INVALID_ENUM);
+        }
+        Ok(if self.query_objects.is_counting(active, target) {
+            json!(active)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn begin_query(&mut self, c: &Command) -> Result<Value> {
+        let target = c.u(0)?;
+        let slot = slot(target)?;
+        let id = c.u(1)?;
+        let native = self.objects.get(id, Kind::Query)?.native;
+        let owner = self.query_objects.records[&id].target;
+        if self.query_objects.active[slot] != 0 || ![0, target].contains(&owner) {
+            return Err(gl::INVALID_OPERATION);
+        }
+        unsafe { (self.core.as_ref().unwrap().begin_query)(target, native) };
+        self.driver_result()?;
+        self.query_objects.records.insert(
+            id,
+            Record {
+                target,
+                ..Record::default()
+            },
+        );
+        self.query_objects.active[slot] = id;
+        Ok(Value::Null)
+    }
+
+    fn end_query(&mut self, c: &Command) -> Result<Value> {
+        let target = c.u(0)?;
+        let slot = slot(target)?;
+        let active = self.query_objects.active[slot];
+        if !self.query_objects.is_counting(active, target) {
+            return Err(gl::INVALID_OPERATION);
+        }
+        unsafe { (self.core.as_ref().unwrap().end_query)(target) };
+        self.driver_result()?;
+        self.query_objects.active[slot] = 0;
+        self.query_objects.records.get_mut(&active).unwrap().ended = true;
+        Ok(Value::Null)
+    }
+
+    fn delete_query(&mut self, c: &Command) -> Result<Value> {
         let id = c.u(0)?;
-        if c.op == "deleteQuery" && id == 0 {
+        if id == 0 {
             return Ok(Value::Null);
         }
         self.objects.get(id, Kind::Query)?;
-        if c.op == "deleteQuery" {
-            if let Some(slot) = self
-                .query_objects
-                .active
-                .iter()
-                .position(|&active| active == id)
-            {
-                let target = self.query_objects.records[&id].target;
-                unsafe { (self.core.as_ref().unwrap().end_query)(target) };
-                self.driver_result()?;
-                self.query_objects.active[slot] = 0;
-            }
-            self.objects.delete(id, Kind::Query)?;
-            self.query_objects.records.remove(&id);
+        if let Some(slot) = self
+            .query_objects
+            .active
+            .iter()
+            .position(|&active| active == id)
+        {
+            let target = self.query_objects.records[&id].target;
+            unsafe { (self.core.as_ref().unwrap().end_query)(target) };
             self.driver_result()?;
-            return Ok(Value::Null);
+            self.query_objects.active[slot] = 0;
         }
+        self.objects.delete(id, Kind::Query)?;
+        self.query_objects.records.remove(&id);
+        self.driver_reply()
+    }
+
+    fn query_parameter(&self, c: &Command) -> Result<Value> {
+        let id = c.u(0)?;
+        self.objects.get(id, Kind::Query)?;
         let record = &self.query_objects.records[&id];
         if !record.ended {
             return Err(gl::INVALID_OPERATION);
@@ -146,6 +160,7 @@ impl WebGl {
             _ => Err(gl::INVALID_ENUM),
         }
     }
+
     pub(super) fn publish_query_results(&mut self) -> Result<Value> {
         let function = self
             .core

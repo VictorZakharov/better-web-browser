@@ -32,6 +32,14 @@ impl Frames {
     }
 }
 
+fn unfinished() -> GpuFrameExport {
+    GpuFrameExport {
+        pending: true,
+        supported: true,
+        ..Default::default()
+    }
+}
+
 impl Contexts {
     /// Publish what the context has drawn, if `dirty`, and take the newest finished frame.
     ///
@@ -39,39 +47,15 @@ impl Contexts {
     /// frame, or tries again when asked after a reply that is still `pending`.
     pub fn gpu_frame(&mut self, id: u32, dirty: bool) -> Result<GpuFrameExport, String> {
         self.submit_pending();
-        if !self.live.contains(&id) {
-            return Err("GPU Canvas owner is unavailable".into());
-        }
+        self.require_live(id)?;
         self.reap_pending(false);
-        let first = !self.frames.replies.contains_key(&id);
-        if first {
-            self.frames.replies.insert(id, None);
-        }
-        let mut reply = self.take_reply(id)?;
-        if let Some(reply) = &reply
-            && reply.supported
+        let Some(mut reply) = self.reply_once_shareable(id)? else {
+            return Ok(unfinished());
+        };
+        if reply
+            .as_ref()
+            .map_or(dirty, |reply| reply.supported && (dirty || reply.pending))
         {
-            self.frames.shared.insert(id);
-        }
-        // The first reply tells whether frames can be shared at all. Setting that up can take
-        // the owner most of a second, so until it is known nothing counts as submitted and the
-        // page keeps its last picture.
-        if !self.frames.shared.contains(&id) && reply.is_none() {
-            if first {
-                self.send(Operation::GpuFrame(id), HashSet::from([id]), 0);
-            }
-            if self.waiting_frames(id) > 0 {
-                return Ok(GpuFrameExport {
-                    pending: true,
-                    supported: true,
-                    ..Default::default()
-                });
-            }
-            reply = self.take_reply(id)?;
-        }
-        let unfinished = reply.as_ref().is_some_and(|reply| reply.pending);
-        let supported = reply.as_ref().is_none_or(|reply| reply.supported);
-        if supported && (dirty || unfinished) {
             self.send(Operation::GpuFrame(id), HashSet::from([id]), 0);
         }
         while self.waiting_frames(id) > MAX_WAITING {
@@ -80,32 +64,65 @@ impl Contexts {
         if let Some(newer) = self.take_reply(id)? {
             reply = Some(newer);
         }
-        if !self.live.contains(&id) {
-            return Err("GPU Canvas owner is unavailable".into());
+        self.require_live(id)?;
+        Ok(self.answer_frame(id, reply, dirty))
+    }
+
+    /// The reply of an earlier call, if one came. None: whether frames can be shared at all is
+    /// not known yet. Setting that up can take the owner most of a second, so until then
+    /// nothing counts as submitted and the page keeps its last picture.
+    fn reply_once_shareable(&mut self, id: u32) -> Result<Option<Option<GpuFrameExport>>, String> {
+        let first = !self.frames.replies.contains_key(&id);
+        if first {
+            self.frames.replies.insert(id, None);
         }
+        let reply = self.take_reply(id)?;
+        if reply.as_ref().is_some_and(|reply| reply.supported) {
+            self.frames.shared.insert(id);
+        }
+        if reply.is_some() || self.frames.shared.contains(&id) {
+            return Ok(Some(reply));
+        }
+        // The first reply tells.
+        if first {
+            self.send(Operation::GpuFrame(id), HashSet::from([id]), 0);
+        }
+        if self.waiting_frames(id) > 0 {
+            return Ok(None);
+        }
+        self.take_reply(id).map(Some)
+    }
+
+    fn answer_frame(
+        &mut self,
+        id: u32,
+        reply: Option<GpuFrameExport>,
+        dirty: bool,
+    ) -> GpuFrameExport {
         let waiting = self.waiting_frames(id) > 0;
         if reply.as_ref().is_some_and(|reply| !reply.supported) {
             self.frames.forget(id);
-            return Ok(GpuFrameExport::default());
+            return GpuFrameExport::default();
         }
         let reply = reply.unwrap_or_default();
         if reply.pending && !waiting {
             // Keep the fact for the next call, which asks the owner again.
-            self.frames.arrived(
-                id,
-                Ok(GpuFrameExport {
-                    pending: true,
-                    supported: true,
-                    ..Default::default()
-                }),
-            );
+            self.frames.arrived(id, Ok(unfinished()));
         }
-        Ok(GpuFrameExport {
+        GpuFrameExport {
             frame: reply.frame,
             pending: waiting || reply.pending,
             submitted: dirty,
             supported: true,
-        })
+        }
+    }
+
+    fn require_live(&self, id: u32) -> Result<(), String> {
+        if self.live.contains(&id) {
+            Ok(())
+        } else {
+            Err("GPU Canvas owner is unavailable".into())
+        }
     }
 
     fn take_reply(&mut self, id: u32) -> Result<Option<GpuFrameExport>, String> {

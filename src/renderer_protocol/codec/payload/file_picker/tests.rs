@@ -1,4 +1,5 @@
 use super::*;
+use crate::fetch::RequestClient;
 use crate::limits::MAX_CONTROL_PAYLOAD;
 use crate::renderer_protocol::{
     BrowserMessage, FrameReader, FrameWriter, RendererMessage, RendererSessionId,

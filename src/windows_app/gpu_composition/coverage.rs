@@ -109,55 +109,24 @@ impl Coverage {
         }
         // Geometry and nearest-neighbor bitmap edges agree at integral device
         // coordinates. Keep the existing raster route for every other transform.
+        let offsets = [
+            previous.M31,
+            previous.M32,
+            bounds.left,
+            bounds.top,
+            bounds.right,
+            bounds.bottom,
+        ];
         if previous.M11 != 1.0
             || previous.M12 != 0.0
             || previous.M21 != 0.0
             || previous.M22 != 1.0
-            || previous.M31.fract() != 0.0
-            || previous.M32.fract() != 0.0
-            || bounds.left.fract() != 0.0
-            || bounds.top.fract() != 0.0
-            || bounds.right.fract() != 0.0
-            || bounds.bottom.fract() != 0.0
+            || !offsets.iter().all(|offset| offset.fract() == 0.0)
         {
             return Ok(false);
         }
-        let geometry = if let Some(entry) = self.entries.get_mut(key) {
-            entry.used = self.epoch;
-            entry.geometry.clone()
-        } else {
-            let region = generate()?;
-            let scans = rectangles(region.0)?;
-            if scans.len() > MAX_RECTANGLES {
-                return Ok(false);
-            }
-            while self.rectangles.saturating_add(scans.len()) > MAX_RECTANGLES
-                || self.entries.len() >= MAX_ENTRIES
-            {
-                let Some(old) = self
-                    .entries
-                    .iter()
-                    .filter(|(_, entry)| entry.used != self.epoch)
-                    .min_by_key(|(_, entry)| entry.used)
-                    .map(|(key, _)| key.clone())
-                else {
-                    return Ok(false);
-                };
-                if let Some(entry) = self.entries.remove(&old) {
-                    self.rectangles -= entry.rectangles;
-                }
-            }
-            let geometry = path(device, &scans)?;
-            self.rectangles += scans.len();
-            self.entries.insert(
-                key.to_owned(),
-                Entry {
-                    geometry: geometry.clone(),
-                    rectangles: scans.len(),
-                    used: self.epoch,
-                },
-            );
-            geometry
+        let Some(geometry) = self.geometry(device, key, generate)? else {
+            return Ok(false);
         };
         let brush = unsafe {
             device
@@ -174,6 +143,59 @@ impl Coverage {
             device.d2d.SetTransform(&previous);
         }
         Ok(true)
+    }
+
+    /// Returns the cached geometry, or nothing when it does not fit the cache.
+    fn geometry(
+        &mut self,
+        device: &Device,
+        key: &str,
+        generate: impl FnOnce() -> Result<Region, String>,
+    ) -> Result<Option<ID2D1PathGeometry>, String> {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.used = self.epoch;
+            return Ok(Some(entry.geometry.clone()));
+        }
+        let region = generate()?;
+        let scans = rectangles(region.0)?;
+        if !self.make_room(scans.len()) {
+            return Ok(None);
+        }
+        let geometry = path(device, &scans)?;
+        self.rectangles += scans.len();
+        self.entries.insert(
+            key.to_owned(),
+            Entry {
+                geometry: geometry.clone(),
+                rectangles: scans.len(),
+                used: self.epoch,
+            },
+        );
+        Ok(Some(geometry))
+    }
+
+    /// Drops geometry that this frame has not used, oldest first.
+    fn make_room(&mut self, scans: usize) -> bool {
+        if scans > MAX_RECTANGLES {
+            return false;
+        }
+        while self.rectangles.saturating_add(scans) > MAX_RECTANGLES
+            || self.entries.len() >= MAX_ENTRIES
+        {
+            let Some(old) = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.used != self.epoch)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                return false;
+            };
+            if let Some(entry) = self.entries.remove(&old) {
+                self.rectangles -= entry.rectangles;
+            }
+        }
+        true
     }
 }
 

@@ -1,6 +1,6 @@
 //! Repeating bitmap shaders reuse the existing BSD-3-Clause tiny-skia backend.
 use super::*;
-use resvg::tiny_skia::{FilterQuality, Pattern, Pixmap, SpreadMode, Transform};
+use resvg::tiny_skia::{FilterQuality, Pattern, Pixmap, SpreadMode};
 use serde::Deserialize;
 use std::borrow::Cow;
 
@@ -104,42 +104,12 @@ fn render_clipped(
     source: &[u8],
     clip: Option<&super::raster_clip::Clip<'_>>,
 ) -> Option<Vec<u8>> {
-    let source_pixels =
-        (request.source_width as usize).checked_mul(request.source_height as usize)?;
-    if source_pixels == 0
-        || source_pixels > 1024 * 1024
-        || request.source_width > 16384
-        || request.source_height > 16384
-        || source.len() != source_pixels.checked_mul(4)?
-        || request.left.unsigned_abs() > 16384
-        || request.top.unsigned_abs() > 16384
-        || request
-            .transform
-            .iter()
-            .any(|v| !v.is_finite() || v.abs() > 16384.0)
-    {
-        return None;
-    }
-    let [a, b, c, d, e, f] = request.transform.map(|v| v as f32);
-    if f64::from(a) * f64::from(d) - f64::from(b) * f64::from(c) == 0.0 {
+    if !is_admitted(request, source)? {
         return None;
     }
     let transform =
-        Transform::from_row(a, b, c, d, e - request.left as f32, f - request.top as f32);
-    if !transform.invert()?.is_finite() {
-        return None;
-    }
-    let mut image = Pixmap::new(request.source_width, request.source_height)?;
-    for (input, pixel) in source
-        .chunks_exact(4)
-        .zip(image.data_mut().chunks_exact_mut(4))
-    {
-        let alpha = u16::from(input[3]);
-        for channel in 0..3 {
-            pixel[channel] = ((u16::from(input[channel]) * alpha + 127) / 255) as u8;
-        }
-        pixel[3] = input[3];
-    }
+        super::shader_mask::local_transform(request.transform, [request.left, request.top])?;
+    let image = premultiplied(source, request.source_width, request.source_height)?;
     let shader = Pattern::new(
         image.as_ref(),
         SpreadMode::Repeat,
@@ -156,6 +126,39 @@ fn render_clipped(
         request.opacity,
         clip,
     )
+}
+
+fn is_admitted(request: &Request, source: &[u8]) -> Option<bool> {
+    let source_pixels =
+        (request.source_width as usize).checked_mul(request.source_height as usize)?;
+    Some(
+        source_pixels != 0
+            && source_pixels <= 1024 * 1024
+            && request.source_width <= 16384
+            && request.source_height <= 16384
+            && source.len() == source_pixels.checked_mul(4)?
+            && request.left.unsigned_abs() <= 16384
+            && request.top.unsigned_abs() <= 16384
+            && request
+                .transform
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 16384.0),
+    )
+}
+
+fn premultiplied(source: &[u8], width: u32, height: u32) -> Option<Pixmap> {
+    let mut image = Pixmap::new(width, height)?;
+    for (input, pixel) in source
+        .chunks_exact(4)
+        .zip(image.data_mut().chunks_exact_mut(4))
+    {
+        let alpha = u16::from(input[3]);
+        for channel in 0..3 {
+            pixel[channel] = ((u16::from(input[channel]) * alpha + 127) / 255) as u8;
+        }
+        pixel[3] = input[3];
+    }
+    Some(image)
 }
 
 #[cfg(test)]

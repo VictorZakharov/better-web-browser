@@ -9,6 +9,8 @@
 use super::*;
 use crate::engine::same_display_item;
 
+const MAX_ITEMS: usize = MAX_DOM_NODES * 4;
+
 /// Replace `removed` base items starting at `start` with the next `inserted` encoded items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Edit {
@@ -59,49 +61,62 @@ pub(super) fn decode_items(
     reader: &mut WireReader<'_>,
     base: Option<ItemBase<'_>>,
 ) -> Result<Vec<DisplayItem>, ProtocolError> {
-    let limit = MAX_DOM_NODES * 4;
     match reader.u8()? {
         0 => {
-            let count = bounded_count(reader.u32()?, limit, "display items")?;
-            let mut items = Vec::with_capacity(count);
-            for _ in 0..count {
-                items.push(decode_item(reader)?);
-            }
-            Ok(items)
+            let count = reader.count(MAX_ITEMS, "display items")?;
+            reader.list(count, decode_item)
         }
         1 => {
             let revision = reader.u64()?;
             let base = base
                 .filter(|base| base.revision == revision)
                 .ok_or(ProtocolError::InvalidPayload("display item base revision"))?;
-            let count = bounded_count(reader.u32()?, limit, "display item edits")?;
-            let mut items = Vec::with_capacity(base.items.len());
-            let mut copied = 0;
-            for _ in 0..count {
-                let start = reader.u32()? as usize;
-                let removed = reader.u32()? as usize;
-                let inserted = bounded_count(reader.u32()?, limit, "display item edit")?;
-                let end = start
-                    .checked_add(removed)
-                    .filter(|&end| start >= copied && end <= base.items.len())
-                    .ok_or(ProtocolError::InvalidPayload("display item edit range"))?;
-                items.extend_from_slice(&base.items[copied..start]);
-                if items.len() + inserted > limit {
-                    return Err(ProtocolError::InvalidPayload("display items"));
-                }
-                for _ in 0..inserted {
-                    items.push(decode_item(reader)?);
-                }
-                copied = end;
-            }
-            items.extend_from_slice(&base.items[copied..]);
-            if items.len() > limit {
-                return Err(ProtocolError::InvalidPayload("display items"));
-            }
-            Ok(items)
+            decode_edits(reader, base.items)
         }
         _ => Err(ProtocolError::InvalidPayload("display item encoding")),
     }
+}
+
+fn decode_edits(
+    reader: &mut WireReader<'_>,
+    base: &[DisplayItem],
+) -> Result<Vec<DisplayItem>, ProtocolError> {
+    let count = reader.count(MAX_ITEMS, "display item edits")?;
+    let mut items = Vec::with_capacity(base.len());
+    let mut copied = 0;
+    for _ in 0..count {
+        copied = decode_edit(reader, base, copied, &mut items)?;
+    }
+    items.extend_from_slice(&base[copied..]);
+    if items.len() > MAX_ITEMS {
+        return Err(ProtocolError::InvalidPayload("display items"));
+    }
+    Ok(items)
+}
+
+/// Copies the base up to the next edit, adds the inserted items, and returns where the base
+/// continues after the removed ones.
+fn decode_edit(
+    reader: &mut WireReader<'_>,
+    base: &[DisplayItem],
+    copied: usize,
+    items: &mut Vec<DisplayItem>,
+) -> Result<usize, ProtocolError> {
+    let start = reader.u32()? as usize;
+    let removed = reader.u32()? as usize;
+    let inserted = reader.count(MAX_ITEMS, "display item edit")?;
+    let end = start
+        .checked_add(removed)
+        .filter(|&end| start >= copied && end <= base.len())
+        .ok_or(ProtocolError::InvalidPayload("display item edit range"))?;
+    items.extend_from_slice(&base[copied..start]);
+    if items.len() + inserted > MAX_ITEMS {
+        return Err(ProtocolError::InvalidPayload("display items"));
+    }
+    for _ in 0..inserted {
+        items.push(decode_item(reader)?);
+    }
+    Ok(end)
 }
 
 /// Edits that turn `old` into `new`, or `None` when they would replace most of it. Keeps the

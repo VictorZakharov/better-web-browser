@@ -1,5 +1,5 @@
 //! Core renderbuffer formats do not inherit WebGL1's unsized depth/stencil alias.
-use super::{Command, Kind, Result, WebGl, gl};
+use super::{Command, Result, WebGl, gl};
 use serde_json::Value;
 
 pub(super) fn storage_bytes(format: u32) -> Result<usize> {
@@ -36,29 +36,11 @@ impl WebGl {
         storage_bytes(format)
     }
     pub(super) fn core_renderbuffer_storage(&mut self, c: &Command) -> Result<Value> {
-        if c.u(0)? != gl::RENDERBUFFER {
-            return Err(gl::INVALID_ENUM);
-        }
+        super::framebuffers::require_target(c, gl::RENDERBUFFER)?;
         let format = c.u(1)?;
         let native_format = if format == 0x84f9 { 0x88f0 } else { format };
         let bytes = self.core_renderbuffer_bytes(native_format)?;
-        let (width, height) = (c.n(2)?, c.n(3)?);
-        if !(0..=4096).contains(&width) || !(0..=4096).contains(&height) {
-            return Err(gl::INVALID_VALUE);
-        }
-        let reservation = self.prepare_object_storage(
-            self.renderbuffer,
-            Kind::Renderbuffer,
-            width as usize * height as usize * bytes,
-        )?;
-        unsafe {
-            gl::RenderbufferStorage(gl::RENDERBUFFER, native_format, width, height);
-        }
-        self.driver_result()?;
-        self.commit_object_storage(reservation)?;
-        self.objects
-            .get_mut(self.renderbuffer, Kind::Renderbuffer)?
-            .renderbuffer_format = native_format;
+        self.define_renderbuffer(native_format, native_format, c.signed(2)?, bytes)?;
         Ok(Value::Null)
     }
 }

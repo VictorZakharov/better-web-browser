@@ -57,6 +57,21 @@ pub(super) fn classify(bytes: &[u8]) -> Option<Kind> {
     }
 }
 
+/// The sample rate, channel count and duration of a stream that was decoded to its end.
+fn decoded_extent(stream: &Stream) -> Result<(u32, u16, u64), String> {
+    let rate = stream
+        .sample_rate
+        .ok_or("compressed audio source produced no PCM")?;
+    let channels = stream
+        .channels
+        .ok_or("compressed audio source produced no PCM")?;
+    let duration = frames_to_100ns(stream.frames, rate)?;
+    if stream.samples == 0 || stream.decoded_bytes == 0 || duration == 0 {
+        return Err("compressed audio source produced no PCM".into());
+    }
+    Ok((rate, channels, duration))
+}
+
 pub(super) fn decode(
     bytes: &[u8],
     kind: Kind,
@@ -75,16 +90,7 @@ pub(super) fn decode(
             return Err("compressed audio decode exceeded worker time limit".into());
         }
     }
-    let rate = stream
-        .sample_rate
-        .ok_or("compressed audio source produced no PCM")?;
-    let channels = stream
-        .channels
-        .ok_or("compressed audio source produced no PCM")?;
-    let duration = frames_to_100ns(stream.frames, rate)?;
-    if stream.samples == 0 || stream.decoded_bytes == 0 || duration == 0 {
-        return Err("compressed audio source produced no PCM".into());
-    }
+    let (rate, channels, duration) = decoded_extent(&stream)?;
     let report = MediaDecodeReport {
         buffered: MediaBufferedExtent {
             audio_start_100ns: 0,

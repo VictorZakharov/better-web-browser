@@ -228,114 +228,72 @@ impl ObjectPosition {
     }
 
     fn two(first: &str, second: &str) -> Option<Self> {
-        let center = PositionAxis::Value(Length::Percent(50.0));
-        if first == "center" {
-            return if let Some(horizontal) = horizontal_keyword(second) {
-                Some(Self {
-                    horizontal,
-                    vertical: center,
-                })
-            } else {
-                Some(Self {
-                    horizontal: center,
-                    vertical: vertical_keyword(second)
-                        .or_else(|| parse_length(second).map(PositionAxis::Value))?,
-                })
-            };
+        let vertical_first = vertical_keyword(first).is_some()
+            || (first == "center" && horizontal_keyword(second).is_some());
+        let (horizontal, vertical) = if vertical_first {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        // Two `center` keywords are not accepted.
+        if horizontal == "center" && vertical == "center" {
+            return None;
         }
-        if second == "center" {
-            return if let Some(vertical) = vertical_keyword(first) {
-                Some(Self {
-                    horizontal: center,
-                    vertical,
-                })
-            } else {
-                Some(Self {
-                    horizontal: horizontal_keyword(first)
-                        .or_else(|| parse_length(first).map(PositionAxis::Value))?,
-                    vertical: center,
-                })
-            };
-        }
-        if let Some(vertical) = vertical_keyword(first) {
-            let horizontal = horizontal_keyword(second)
-                .or_else(|| parse_length(second).map(PositionAxis::Value))?;
-            return Some(Self {
-                horizontal,
-                vertical,
-            });
-        }
-        if let Some(horizontal) = horizontal_keyword(first) {
-            let vertical = vertical_keyword(second)
-                .or_else(|| parse_length(second).map(PositionAxis::Value))?;
-            return Some(Self {
-                horizontal,
-                vertical,
-            });
-        }
-        let horizontal = PositionAxis::Value(parse_length(first)?);
         Some(Self {
-            horizontal,
-            vertical: vertical_keyword(second)
-                .or_else(|| parse_length(second).map(PositionAxis::Value))?,
+            horizontal: axis_value(horizontal, horizontal_keyword)?,
+            vertical: axis_value(vertical, vertical_keyword)?,
         })
     }
 
-    fn edge_offsets(tokens: &[&str]) -> Option<Self> {
-        let mut horizontal = None;
-        let mut vertical = None;
-        let mut index = 0;
-        let mut offset_count = 0;
-        let mut center_seen = false;
-        while index < tokens.len() {
-            let keyword = tokens[index];
-            if keyword == "center" {
-                if center_seen {
-                    return None;
-                }
-                center_seen = true;
-                index += 1;
+    fn edge_offsets(mut tokens: &[&str]) -> Option<Self> {
+        // The horizontal and the vertical axis.
+        let mut axes = [None, None];
+        let mut centers = 0;
+        let mut has_offset = false;
+        while let Some((keyword, rest)) = tokens.split_first() {
+            tokens = rest;
+            if *keyword == "center" {
+                centers += 1;
                 continue;
             }
-            let axis = if horizontal_keyword(keyword).is_some() {
-                &mut horizontal
-            } else if vertical_keyword(keyword).is_some() {
-                &mut vertical
-            } else {
-                return None;
-            };
-            if axis.is_some() {
+            let (axis, value) = edge(keyword)?;
+            if axes[axis].is_some() {
                 return None;
             }
-            if index + 1 < tokens.len()
-                && let Some(offset) = parse_length(tokens[index + 1])
-            {
-                *axis = Some(PositionAxis::EdgeOffset {
-                    end: matches!(keyword, "right" | "bottom"),
+            axes[axis] = Some(value);
+            if let Some(offset) = rest.first().and_then(|token| parse_length(token)) {
+                axes[axis] = Some(PositionAxis::EdgeOffset {
+                    end: matches!(*keyword, "right" | "bottom"),
                     offset,
                 });
-                offset_count += 1;
-                index += 2;
-                continue;
-            }
-            *axis = horizontal_keyword(keyword).or_else(|| vertical_keyword(keyword));
-            index += 1;
-        }
-        if center_seen {
-            let center = PositionAxis::Value(Length::Percent(50.0));
-            if horizontal.is_none() {
-                horizontal = Some(center);
-            } else if vertical.is_none() {
-                vertical = Some(center);
-            } else {
-                return None;
+                has_offset = true;
+                tokens = &rest[1..];
             }
         }
-        (offset_count > 0).then_some(Self {
+        for _ in 0..centers {
+            let missing = axes.iter_mut().find(|axis| axis.is_none())?;
+            *missing = Some(PositionAxis::Value(Length::Percent(50.0)));
+        }
+        let [horizontal, vertical] = axes;
+        has_offset.then_some(Self {
             horizontal: horizontal?,
             vertical: vertical?,
         })
     }
+}
+
+fn axis_value(token: &str, keyword: impl Fn(&str) -> Option<PositionAxis>) -> Option<PositionAxis> {
+    if token == "center" {
+        return Some(PositionAxis::Value(Length::Percent(50.0)));
+    }
+    keyword(token).or_else(|| parse_length(token).map(PositionAxis::Value))
+}
+
+/// The index of the axis that an edge keyword belongs to, and its position there.
+fn edge(keyword: &str) -> Option<(usize, PositionAxis)> {
+    horizontal_keyword(keyword)
+        .map(|value| (0, value))
+        .or_else(|| vertical_keyword(keyword).map(|value| (1, value)))
 }
 
 fn horizontal_keyword(value: &str) -> Option<PositionAxis> {

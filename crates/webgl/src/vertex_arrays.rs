@@ -45,56 +45,15 @@ impl WebGl {
             return Err(gl::INVALID_OPERATION);
         }
         match c.op.as_str() {
-            "createVertexArrayOES" | "createVertexArray" => {
-                let mut native = 0;
-                let generate = self.extensions.gen_arrays.ok_or(gl::INVALID_OPERATION)?;
-                unsafe {
-                    generate(1, &mut native);
-                }
-                self.driver_result()?;
-                let id = match self.objects.insert(Kind::VertexArray, native) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        unsafe {
-                            super::extensions::delete_vertex_array(native, self.options.api);
-                        }
-                        return Err(error);
-                    }
-                };
-                self.vertex_arrays.states.insert(
-                    id,
-                    State {
-                        attributes: vec![Attribute::default(); self.attributes.len()],
-                        element: 0,
-                    },
-                );
-                Ok(json!(id))
-            }
+            "createVertexArrayOES" | "createVertexArray" => self.create_vertex_array(),
             "bindVertexArrayOES" | "bindVertexArray" => {
                 self.bind_vertex_array(c.u(0)?)?;
                 Ok(Value::Null)
             }
-            "deleteVertexArrayOES" | "deleteVertexArray" => {
-                let id = c.u(0)?;
-                if id == 0 {
-                    return Ok(Value::Null);
-                }
-                if self.objects.get(id, Kind::VertexArray).is_err() {
-                    return Ok(Value::Null);
-                }
-                if self.vertex_arrays.bound == id {
-                    self.bind_vertex_array(0)?;
-                }
-                if let Some(state) = self.vertex_arrays.states.remove(&id) {
-                    self.release_vertex_state(state)?;
-                }
-                self.objects.delete(id, Kind::VertexArray)?;
-                self.driver_result()?;
-                Ok(Value::Null)
-            }
+            "deleteVertexArrayOES" | "deleteVertexArray" => self.delete_vertex_array(c),
             "isVertexArrayOES" | "isVertexArray" => {
                 let id = c.u(0)?;
-                let Some(object) = self.objects.get(id, Kind::VertexArray).ok() else {
+                let Ok(object) = self.objects.get(id, Kind::VertexArray) else {
                     return Ok(json!(false));
                 };
                 let predicate = self.extensions.is_array.ok_or(gl::INVALID_OPERATION)?;
@@ -102,6 +61,36 @@ impl WebGl {
             }
             _ => Err(gl::INVALID_OPERATION),
         }
+    }
+    fn create_vertex_array(&mut self) -> Result<Value> {
+        let mut native = 0;
+        let generate = self.extensions.gen_arrays.ok_or(gl::INVALID_OPERATION)?;
+        unsafe {
+            generate(1, &mut native);
+        }
+        let id = self.adopt_object(Kind::VertexArray, native)?;
+        self.vertex_arrays.states.insert(
+            id,
+            State {
+                attributes: vec![Attribute::default(); self.attributes.len()],
+                element: 0,
+            },
+        );
+        Ok(json!(id))
+    }
+    fn delete_vertex_array(&mut self, c: &Command) -> Result<Value> {
+        let id = c.u(0)?;
+        if id == 0 || self.objects.get(id, Kind::VertexArray).is_err() {
+            return Ok(Value::Null);
+        }
+        if self.vertex_arrays.bound == id {
+            self.bind_vertex_array(0)?;
+        }
+        if let Some(state) = self.vertex_arrays.states.remove(&id) {
+            self.release_vertex_state(state)?;
+        }
+        self.objects.delete(id, Kind::VertexArray)?;
+        self.driver_reply()
     }
     fn bind_vertex_array(&mut self, id: u32) -> Result<()> {
         if id == self.vertex_arrays.bound {
@@ -153,6 +142,16 @@ impl WebGl {
         // arrays keep both driver storage and the matching CPU validation mirror.
         self.detach_core_buffer(id);
         self.detach_indexed_uniform(id)?;
+        self.unbind_vertex_buffer(id)?;
+        if self.vertex_arrays.default_native != 0 && self.options.api == super::ApiVersion::One {
+            self.replace_current_array()?;
+        }
+        self.objects.delete(id, Kind::Buffer)?;
+        self.driver_result()?;
+        Ok(Value::Null)
+    }
+    /// Drop `id` from the buffer bindings and the attributes of the bound array.
+    fn unbind_vertex_buffer(&mut self, id: u32) -> Result<()> {
         if self.array_buffer == id {
             self.array_buffer = 0;
             unsafe {
@@ -172,28 +171,25 @@ impl WebGl {
                 self.objects.switch_buffer(id, 0)?;
             }
         }
-        if self.vertex_arrays.default_native != 0 && self.options.api == super::ApiVersion::One {
-            // GLES2 cannot set an attribute's buffer binding to zero without
-            // client arrays. Rebuild this array from checked browser state;
-            // this avoids prematurely deleting storage still used by peers.
-            let old = self.array_native(self.vertex_arrays.bound)?;
-            let replacement = self.rebuild_vertex_array()?;
-            if self.vertex_arrays.bound == 0 {
-                self.vertex_arrays.default_native = replacement;
-            } else {
-                self.objects.replace_native(
-                    self.vertex_arrays.bound,
-                    Kind::VertexArray,
-                    replacement,
-                )?;
-            }
-            unsafe {
-                super::extensions::delete_vertex_array(old, self.options.api);
-            }
+        Ok(())
+    }
+    /// GLES2 cannot set an attribute's buffer binding to zero without
+    /// client arrays. Rebuild this array from checked browser state;
+    /// this avoids prematurely deleting storage still used by peers.
+    fn replace_current_array(&mut self) -> Result<()> {
+        let bound = self.vertex_arrays.bound;
+        let old = self.array_native(bound)?;
+        let replacement = self.rebuild_vertex_array()?;
+        if bound == 0 {
+            self.vertex_arrays.default_native = replacement;
+        } else {
+            self.objects
+                .replace_native(bound, Kind::VertexArray, replacement)?;
         }
-        self.objects.delete(id, Kind::Buffer)?;
-        self.driver_result()?;
-        Ok(Value::Null)
+        unsafe {
+            super::extensions::delete_vertex_array(old, self.options.api);
+        }
+        Ok(())
     }
     fn rebuild_vertex_array(&mut self) -> Result<u32> {
         let generate = self.extensions.gen_arrays.ok_or(gl::INVALID_OPERATION)?;
@@ -204,57 +200,7 @@ impl WebGl {
             generate(1, &mut native);
             bind(native);
         }
-        let result = (|| {
-            for (index, attribute) in self.attributes.iter().enumerate() {
-                if attribute.buffer != 0 {
-                    let buffer = self.objects.name(attribute.buffer, Kind::Buffer)?;
-                    unsafe {
-                        gl::BindBuffer(gl::ARRAY_BUFFER, buffer);
-                        if attribute.integer {
-                            let entry = self
-                                .core
-                                .as_ref()
-                                .ok_or(gl::INVALID_OPERATION)?
-                                .integer_pointer;
-                            entry(
-                                index as u32,
-                                attribute.width as i32,
-                                attribute.kind,
-                                attribute.stride as i32,
-                                attribute.offset as *const _,
-                            );
-                        } else {
-                            gl::VertexAttribPointer(
-                                index as u32,
-                                attribute.width as i32,
-                                attribute.kind,
-                                u8::from(attribute.normalized),
-                                attribute.stride as i32,
-                                attribute.offset as *const _,
-                            );
-                        }
-                    }
-                }
-                if attribute.enabled {
-                    unsafe {
-                        gl::EnableVertexAttribArray(index as u32);
-                    }
-                }
-                if self.extensions.instancing {
-                    let divisor = self.extensions.divisor.ok_or(gl::INVALID_OPERATION)?;
-                    unsafe {
-                        divisor(index as u32, attribute.divisor);
-                    }
-                }
-            }
-            unsafe {
-                gl::BindBuffer(
-                    gl::ELEMENT_ARRAY_BUFFER,
-                    self.objects.name(self.element_buffer, Kind::Buffer)?,
-                );
-            }
-            self.driver_result()
-        })();
+        let result = self.describe_vertex_array();
         unsafe {
             gl::BindBuffer(
                 gl::ARRAY_BUFFER,
@@ -276,5 +222,36 @@ impl WebGl {
                 .insert(0, self.current_vertex_state());
         }
         Ok(native)
+    }
+    /// Give the bound native array the state that the browser remembers.
+    fn describe_vertex_array(&mut self) -> Result<()> {
+        for (index, attribute) in self.attributes.iter().enumerate() {
+            let index = index as u32;
+            if attribute.buffer != 0 {
+                let buffer = self.objects.name(attribute.buffer, Kind::Buffer)?;
+                unsafe {
+                    gl::BindBuffer(gl::ARRAY_BUFFER, buffer);
+                }
+                self.set_native_pointer(index, attribute)?;
+            }
+            if attribute.enabled {
+                unsafe {
+                    gl::EnableVertexAttribArray(index);
+                }
+            }
+            if self.extensions.instancing {
+                let divisor = self.extensions.divisor.ok_or(gl::INVALID_OPERATION)?;
+                unsafe {
+                    divisor(index, attribute.divisor);
+                }
+            }
+        }
+        unsafe {
+            gl::BindBuffer(
+                gl::ELEMENT_ARRAY_BUFFER,
+                self.objects.name(self.element_buffer, Kind::Buffer)?,
+            );
+        }
+        self.driver_result()
     }
 }

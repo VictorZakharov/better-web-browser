@@ -53,6 +53,32 @@ impl Bitmaps {
         Ok(())
     }
 
+    /// Makes room for `bytes`, oldest bitmap first, without touching the current frame's.
+    fn evict_for(&mut self, bytes: usize, image: &DecodedImage) -> Result<(), String> {
+        while self.bytes.saturating_add(bytes) > self.limit || self.entries.len() >= 4096 {
+            let Some(key) = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.used != self.epoch)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                return Err(format!(
+                    "GPU page working set exceeds the {} byte bitmap cache limit: {} resident bytes in {} entries, requested {}x{} / {bytes} bytes",
+                    self.limit,
+                    self.bytes,
+                    self.entries.len(),
+                    image.width,
+                    image.height,
+                ));
+            };
+            if let Some(entry) = self.entries.remove(&key) {
+                self.bytes -= entry.owner.len();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn get(
         &mut self,
         device: &Device,
@@ -75,27 +101,7 @@ impl Bitmaps {
         if bytes > MAX_IMAGE_BYTES {
             return Err("GPU bitmap exceeds the 64 MiB cache limit".into());
         }
-        while self.bytes.saturating_add(bytes) > self.limit || self.entries.len() >= 4096 {
-            let Some(key) = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.used != self.epoch)
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(key, _)| key.clone())
-            else {
-                return Err(format!(
-                    "GPU page working set exceeds the {} byte bitmap cache limit: {} resident bytes in {} entries, requested {}x{} / {bytes} bytes",
-                    self.limit,
-                    self.bytes,
-                    self.entries.len(),
-                    image.width,
-                    image.height,
-                ));
-            };
-            if let Some(entry) = self.entries.remove(&key) {
-                self.bytes -= entry.owner.len();
-            }
-        }
+        self.evict_for(bytes, image)?;
         let tinted = tint.map(|color| {
             let mut pixels = Vec::with_capacity(bytes);
             for pixel in image.bgra.chunks_exact(4) {

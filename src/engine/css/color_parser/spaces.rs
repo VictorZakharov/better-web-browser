@@ -17,21 +17,27 @@ pub(super) fn parse(body: &str) -> Option<ResolvedColor> {
     let rgb = match space.as_str() {
         "srgb" => values,
         "srgb-linear" => values.map(linear_to_srgb),
-        "display-p3" => xyz_d65_to_srgb(multiply(P3_TO_XYZ_D65, values.map(srgb_to_linear))),
-        "display-p3-linear" => xyz_d65_to_srgb(multiply(P3_TO_XYZ_D65, values)),
-        "a98-rgb" => xyz_d65_to_srgb(multiply(A98_TO_XYZ_D65, values.map(a98_to_linear))),
-        "prophoto-rgb" => xyz_d65_to_srgb(multiply(
-            D50_TO_D65,
-            multiply(PROPHOTO_TO_XYZ_D50, values.map(prophoto_to_linear)),
-        )),
-        "rec2020" => xyz_d65_to_srgb(multiply(REC2020_TO_XYZ_D65, values.map(rec2020_to_linear))),
-        "xyz" | "xyz-d65" => xyz_d65_to_srgb(values),
-        "xyz-d50" => xyz_d65_to_srgb(multiply(D50_TO_D65, values)),
-        _ => return None,
+        _ => xyz_d65_to_srgb(to_xyz_d65(&space, values)?),
     };
     Some(ResolvedColor {
         rgb,
         alpha: alpha(opacity.as_deref())?,
+    })
+}
+
+fn to_xyz_d65(space: &str, values: [f64; 3]) -> Option<[f64; 3]> {
+    Some(match space {
+        "display-p3" => multiply(P3_TO_XYZ_D65, values.map(srgb_to_linear)),
+        "display-p3-linear" => multiply(P3_TO_XYZ_D65, values),
+        "a98-rgb" => multiply(A98_TO_XYZ_D65, values.map(a98_to_linear)),
+        "prophoto-rgb" => multiply(
+            D50_TO_D65,
+            multiply(PROPHOTO_TO_XYZ_D50, values.map(prophoto_to_linear)),
+        ),
+        "rec2020" => multiply(REC2020_TO_XYZ_D65, values.map(rec2020_to_linear)),
+        "xyz" | "xyz-d65" => values,
+        "xyz-d50" => multiply(D50_TO_D65, values),
+        _ => return None,
     })
 }
 

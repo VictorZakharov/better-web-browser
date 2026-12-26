@@ -37,11 +37,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let Some(space) = space else {
             return;
         };
-        let mut pending: Vec<_> = rendered_children(svg)
-            .into_iter()
-            .rev()
-            .map(|child| (child, space))
-            .collect();
+        let mut pending = Vec::new();
+        push_children(&mut pending, svg, space);
         while let Some((node, space)) = pending.pop() {
             let Some(tag) = node
                 .tag_name()
@@ -53,45 +50,18 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             if style.display == Display::None {
                 continue;
             }
-            let own = match node.attr("transform") {
-                Some(value) => value
-                    .parse::<svgtypes::Transform>()
-                    .ok()
-                    .map(|own| Affine2D([own.a, own.b, own.c, own.d, own.e, own.f])),
-                None if style.has_transform() => Some(style.combined_transform().matrix(
-                    space.width as f32,
-                    space.height as f32,
-                    style.font_size,
-                )),
-                None => None,
-            };
             let mut space = space;
-            if let Some(own) = own {
+            if let Some(own) = own_transform(&node, style, space) {
                 space.matrix = space.matrix.then_local(own);
             }
             match tag {
                 "foreignObject" => self.layout_foreign_object(&node, space),
                 "svg" => {
-                    let x = length(&node, "x", space.width, 0.0);
-                    let y = length(&node, "y", space.height, 0.0);
-                    let width = length(&node, "width", space.width, space.width);
-                    let height = length(&node, "height", space.height, space.height);
-                    let origin = space.matrix.then_local(Affine2D::translate(x, y));
-                    if let Some(space) = viewport_space(&node, origin, width, height) {
-                        pending.extend(
-                            rendered_children(&node)
-                                .into_iter()
-                                .rev()
-                                .map(|child| (child, space)),
-                        );
+                    if let Some(space) = nested_viewport(&node, space) {
+                        push_children(&mut pending, &node, space);
                     }
                 }
-                "g" | "a" | "switch" => pending.extend(
-                    rendered_children(&node)
-                        .into_iter()
-                        .rev()
-                        .map(|child| (child, space)),
-                ),
+                "g" | "a" | "switch" => push_children(&mut pending, &node, space),
                 _ => {}
             }
         }
@@ -116,6 +86,41 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         );
         self.foreign_transform = outer;
     }
+}
+
+/// Queues the drawn children of `node` so that the first one is taken first.
+fn push_children(pending: &mut Vec<(NodeRef, UserSpace)>, node: &NodeRef, space: UserSpace) {
+    pending.extend(
+        rendered_children(node)
+            .into_iter()
+            .rev()
+            .map(|child| (child, space)),
+    );
+}
+
+/// An element's `transform` attribute, or its CSS transform without one.
+fn own_transform(node: &NodeRef, style: &ComputedStyle, space: UserSpace) -> Option<Affine2D> {
+    match node.attr("transform") {
+        Some(value) => value
+            .parse::<svgtypes::Transform>()
+            .ok()
+            .map(|own| Affine2D([own.a, own.b, own.c, own.d, own.e, own.f])),
+        None if style.has_transform() => Some(style.combined_transform().matrix(
+            space.width as f32,
+            space.height as f32,
+            style.font_size,
+        )),
+        None => None,
+    }
+}
+
+fn nested_viewport(node: &NodeRef, space: UserSpace) -> Option<UserSpace> {
+    let x = length(node, "x", space.width, 0.0);
+    let y = length(node, "y", space.height, 0.0);
+    let width = length(node, "width", space.width, space.width);
+    let height = length(node, "height", space.height, space.height);
+    let origin = space.matrix.then_local(Affine2D::translate(x, y));
+    viewport_space(node, origin, width, height)
 }
 
 /// The children of a container that can be drawn: of a `switch`, only the first element.
@@ -159,7 +164,19 @@ fn viewport_space(svg: &NodeRef, origin: Affine2D, width: f64, height: f64) -> O
         };
         (scale_x, scale_y) = (scale, scale);
     }
-    let (along_x, along_y) = match ratio.align {
+    let (along_x, along_y) = alignment_fractions(ratio.align);
+    let x = (width - view.w * scale_x) * along_x - view.x * scale_x;
+    let y = (height - view.h * scale_y) * along_y - view.y * scale_y;
+    Some(UserSpace {
+        matrix: origin.then_local(Affine2D([scale_x, 0.0, 0.0, scale_y, x, y])),
+        width: view.w,
+        height: view.h,
+    })
+}
+
+/// How much of the free space on each axis lies before the drawing.
+fn alignment_fractions(align: Align) -> (f64, f64) {
+    match align {
         Align::None | Align::XMinYMin => (0.0, 0.0),
         Align::XMidYMin => (0.5, 0.0),
         Align::XMaxYMin => (1.0, 0.0),
@@ -169,14 +186,7 @@ fn viewport_space(svg: &NodeRef, origin: Affine2D, width: f64, height: f64) -> O
         Align::XMinYMax => (0.0, 1.0),
         Align::XMidYMax => (0.5, 1.0),
         Align::XMaxYMax => (1.0, 1.0),
-    };
-    let x = (width - view.w * scale_x) * along_x - view.x * scale_x;
-    let y = (height - view.h * scale_y) * along_y - view.y * scale_y;
-    Some(UserSpace {
-        matrix: origin.then_local(Affine2D([scale_x, 0.0, 0.0, scale_y, x, y])),
-        width: view.w,
-        height: view.h,
-    })
+    }
 }
 
 fn length(node: &NodeRef, name: &str, viewport: f64, initial: f64) -> f64 {

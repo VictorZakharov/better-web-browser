@@ -1,5 +1,7 @@
 //! WebGL2 uint vectors and non-square matrices retain typed program-generation ownership.
-use super::{ApiVersion, Command, Kind, Result, WebGl, gl};
+use super::core_entries::CoreEntries;
+use super::uniforms::element_count;
+use super::{ApiVersion, Command, Result, WebGl, gl};
 use serde_json::Value;
 use smallvec::SmallVec;
 
@@ -59,63 +61,56 @@ impl WebGl {
         if id == 0 {
             return Ok(Value::Null);
         }
-        let uniform = self.objects.uniform_location(id)?;
-        let program = self.objects.get(uniform.owner, Kind::Program)?;
-        if self.program != uniform.owner || program.generation != uniform.generation {
-            return Err(gl::INVALID_OPERATION);
-        }
-        let location = uniform.native as i32;
+        let location = self.current_uniform(id)?;
         let core = self.core.as_ref().ok_or(gl::INVALID_OPERATION)?;
         if let Some(index) = MATRIX_OPERATIONS.iter().position(|op| *op == command.op) {
-            if command.u(1)? != 0 {
-                return Err(gl::INVALID_VALUE);
-            }
-            let group = MATRIX_COMPONENTS[index];
-            if command.f.len() < group || !command.f.len().is_multiple_of(group) {
-                return Err(gl::INVALID_VALUE);
-            }
-            let count = i32::try_from(command.f.len() / group).map_err(|_| gl::INVALID_VALUE)?;
-            let values = command
-                .f
-                .iter()
-                .map(|value| *value as f32)
-                .collect::<SmallVec<[f32; 16]>>();
-            // SAFETY: fixed operation, current-program typed location, initialized
-            // values of exactly count*columns*rows; transpose is false in WebGL.
-            unsafe {
-                (core.matrix_uniform[index])(location, count, 0, values.as_ptr());
-            }
+            set_matrices(core, command, location, index)?;
         } else {
-            let index = match command.op.as_str() {
-                "uniform1ui" | "uniform1uiv" => 0,
-                "uniform2ui" | "uniform2uiv" => 1,
-                "uniform3ui" | "uniform3uiv" => 2,
-                "uniform4ui" | "uniform4uiv" => 3,
-                _ => return Err(gl::INVALID_OPERATION),
-            };
-            let group = index + 1;
-            let values = command
-                .i
-                .iter()
-                .skip(1)
-                .map(|value| u32::try_from(*value).map_err(|_| gl::INVALID_VALUE))
-                .collect::<Result<SmallVec<[u32; 4]>>>()?;
-            if values.len() < group
-                || !values.len().is_multiple_of(group)
-                || (!command.op.ends_with('v') && values.len() != group)
-            {
-                return Err(gl::INVALID_VALUE);
-            }
-            let count = i32::try_from(values.len() / group).map_err(|_| gl::INVALID_VALUE)?;
-            // SAFETY: native validation enforces the linked declaration's type;
-            // vector length matches the only whitelisted scalar/vector operation.
-            unsafe {
-                (core.unsigned_uniform[index])(location, count, values.as_ptr());
-            }
+            set_unsigned(core, command, location)?;
         }
-        self.driver_result()?;
-        Ok(Value::Null)
+        self.driver_reply()
     }
+}
+
+fn set_matrices(core: &CoreEntries, command: &Command, location: i32, index: usize) -> Result<()> {
+    if command.u(1)? != 0 {
+        return Err(gl::INVALID_VALUE);
+    }
+    let count = element_count(command.f.len(), MATRIX_COMPONENTS[index], true)?;
+    let values = command
+        .f
+        .iter()
+        .map(|value| *value as f32)
+        .collect::<SmallVec<[f32; 16]>>();
+    // SAFETY: fixed operation, current-program typed location, initialized
+    // values of exactly count*columns*rows; transpose is false in WebGL.
+    unsafe {
+        (core.matrix_uniform[index])(location, count, 0, values.as_ptr());
+    }
+    Ok(())
+}
+
+fn set_unsigned(core: &CoreEntries, command: &Command, location: i32) -> Result<()> {
+    let index = match command.op.as_str() {
+        "uniform1ui" | "uniform1uiv" => 0,
+        "uniform2ui" | "uniform2uiv" => 1,
+        "uniform3ui" | "uniform3uiv" => 2,
+        "uniform4ui" | "uniform4uiv" => 3,
+        _ => return Err(gl::INVALID_OPERATION),
+    };
+    let values = command
+        .i
+        .iter()
+        .skip(1)
+        .map(|value| u32::try_from(*value).map_err(|_| gl::INVALID_VALUE))
+        .collect::<Result<SmallVec<[u32; 4]>>>()?;
+    let count = element_count(values.len(), index + 1, command.op.ends_with('v'))?;
+    // SAFETY: native validation enforces the linked declaration's type;
+    // vector length matches the only whitelisted scalar/vector operation.
+    unsafe {
+        (core.unsigned_uniform[index])(location, count, values.as_ptr());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

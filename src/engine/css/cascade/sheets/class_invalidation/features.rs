@@ -1,7 +1,7 @@
 //! The class tokens, attribute names and `:hover` or `:fullscreen` states that selectors name, and where.
 use super::super::subject_keys::{SubjectKey, ascii_lowercase};
 use super::ClassUse;
-use crate::engine::css::selector_model::{CompoundSelector, Selector};
+use crate::engine::css::selector_model::{CompoundSelector, PseudoClass, Selector};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -25,12 +25,12 @@ impl Feature {
                 .filter(|name| name != "class")
                 .chain(
                     compound
-                        .requires_hover
+                        .requires(PseudoClass::Hover)
                         .then_some(crate::engine::invalidation::HOVER_STATE.into()),
                 )
                 .chain(
                     compound
-                        .requires_fullscreen
+                        .requires(PseudoClass::Fullscreen)
                         .then_some(crate::engine::invalidation::FULLSCREEN_STATE.into()),
                 )
                 .collect(),

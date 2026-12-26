@@ -46,71 +46,115 @@ impl Page {
         self.images
             .retain(|key, _| !key.starts_with(PREFIX) || wanted.contains(key));
         let mut active = HashSet::new();
-        let mut charged = HashSet::new();
-        let mut budget = 0usize;
+        let mut budget = PaintBudget::default();
         for (item, key) in layout.items.iter_mut().zip(keys) {
             let Some(key) = key else { continue };
             let (rect, valid) = paint_geometry(item);
             let width = (rect.width * scale).ceil().max(1.0) as u32;
             let height = (rect.height * scale).ceil().max(1.0) as u32;
             let (width, height) = gradients::sufficient_size(item, width, height);
-            let bytes = u64::from(width) * u64::from(height) * 4;
-            let accepted = valid
-                && bytes <= MAX_PAINT_BYTES as u64
-                && width <= MAX_DECODED_IMAGE_DIMENSION
-                && height <= MAX_DECODED_IMAGE_DIMENSION
-                && (charged.contains(&key)
-                    || budget.saturating_add(bytes as usize) <= MAX_PAINT_BYTES);
-            if accepted {
-                if charged.insert(key.clone()) {
-                    budget += bytes as usize;
-                }
-                if !self.images.contains_key(&key)
-                    && let Some(image) = masks::raster(item, width, height, &self.images)
-                        .or_else(|| paint_raster(item, width, height))
-                    && let Err(error) = super::media::install_initial_decoded_image(
-                        &mut self.images,
-                        key.clone(),
-                        image,
-                    )
-                {
-                    let diagnostic = format!("CSS image omitted: {error}");
-                    if !self.diagnostics.contains(&diagnostic) {
-                        self.diagnostics.push(diagnostic);
-                    }
-                }
+            if valid && budget.admit(&key, width, height) {
+                self.install_css_image(item, &key, width, height);
                 if self.images.contains_key(&key) {
                     active.insert(key.clone());
                 }
             }
-            *item = if matches!(
-                item,
-                DisplayItem::BeginCssMask { .. } | DisplayItem::BeginMask { .. }
-            ) {
-                // Missing or over-budget masks remain hidden; never expose unmasked content.
-                DisplayItem::BeginMask {
-                    bounds: rect,
-                    url: key,
-                }
-            } else if active.contains(&key) {
-                DisplayItem::Image {
-                    rect,
-                    clip: Some(rect),
-                    url: key,
-                    alt: String::new(),
-                    tint: None,
-                    pixelated: false,
-                }
-            } else {
-                DisplayItem::SolidRect {
-                    rect,
-                    color: crate::engine::css::Color::TRANSPARENT,
-                    radius: 0.0,
-                }
-            };
+            let painted = active.contains(&key);
+            *item = image_item(item, rect, key, painted);
         }
         self.images
             .retain(|key, _| !key.starts_with(PREFIX) || active.contains(key));
+    }
+
+    /// Rasterizes the image of `item` unless an earlier pass kept it.
+    fn install_css_image(&mut self, item: &DisplayItem, key: &str, width: u32, height: u32) {
+        if !self.images.contains_key(key)
+            && let Some(image) = masks::raster(item, width, height, &self.images)
+                .or_else(|| paint_raster(item, width, height))
+            && let Err(error) =
+                super::media::install_initial_decoded_image(&mut self.images, key.to_owned(), image)
+        {
+            let diagnostic = format!("CSS image omitted: {error}");
+            if !self.diagnostics.contains(&diagnostic) {
+                self.diagnostics.push(diagnostic);
+            }
+        }
+    }
+}
+
+/// The bytes that the distinct CSS images of one layout take.
+#[derive(Default)]
+struct PaintBudget {
+    charged: HashSet<String>,
+    bytes: usize,
+}
+
+impl PaintBudget {
+    /// Whether the image fits, charging it the first time.
+    fn admit(&mut self, key: &str, width: u32, height: u32) -> bool {
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        let fits = bytes <= MAX_PAINT_BYTES as u64
+            && width <= MAX_DECODED_IMAGE_DIMENSION
+            && height <= MAX_DECODED_IMAGE_DIMENSION
+            && (self.charged.contains(key)
+                || self.bytes.saturating_add(bytes as usize) <= MAX_PAINT_BYTES);
+        if fits && self.charged.insert(key.to_owned()) {
+            self.bytes += bytes as usize;
+        }
+        fits
+    }
+}
+
+/// The item that shows the image `key` in place of the CSS paint `item`, or nothing when that
+/// image is not `painted`.
+fn image_item(item: &DisplayItem, rect: RectF, key: String, painted: bool) -> DisplayItem {
+    if matches!(
+        item,
+        DisplayItem::BeginCssMask { .. } | DisplayItem::BeginMask { .. }
+    ) {
+        // Missing or over-budget masks remain hidden; never expose unmasked content.
+        DisplayItem::BeginMask {
+            bounds: rect,
+            url: key,
+        }
+    } else if painted {
+        DisplayItem::Image {
+            rect,
+            clip: Some(rect),
+            url: key,
+            alt: String::new(),
+            tint: None,
+            pixelated: false,
+        }
+    } else {
+        DisplayItem::SolidRect {
+            rect,
+            color: crate::engine::css::Color::TRANSPARENT,
+            radius: 0.0,
+        }
+    }
+}
+
+fn solid_paint(color: crate::engine::css::Color) -> Paint<'static> {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color_rgba8(color.red, color.green, color.blue, color.alpha);
+    paint
+}
+
+/// The pixels in the BGRA order that decoded images use.
+fn decoded_image(pixels: Pixmap) -> DecodedImage {
+    let (width, height) = (pixels.width(), pixels.height());
+    let mut bgra = pixels.take();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    DecodedImage {
+        width,
+        height,
+        bgra: bgra.into(),
     }
 }
 

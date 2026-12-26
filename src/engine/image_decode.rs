@@ -151,17 +151,7 @@ fn decode_internal(
     if avif::matches(bytes) {
         return avif::decode(bytes, limits, options);
     }
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| format!("detect image format: {error}"))?;
-    let mut codec_limits = image::Limits::default();
-    codec_limits.max_image_width = Some(limits.dimension);
-    codec_limits.max_image_height = Some(limits.dimension);
-    codec_limits.max_alloc = Some(limits.working_bytes as u64);
-    reader.limits(codec_limits);
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| format!("open image: {error}"))?;
+    let mut decoder = open(bytes, limits)?;
     let (width, height) = decoder.dimensions();
     // Validate the product before DynamicImage allocates, not after decompression.
     limits.rgba_len(width, height)?;
@@ -180,21 +170,45 @@ fn decode_internal(
     if !options.ignore_orientation {
         image.apply_orientation(orientation);
     }
+    let mut image = raster(image, limits, preserve_precision)?;
+    if let Some(profile) = profile {
+        color::apply_icc(&mut image, &profile)?;
+    }
+    Ok(image)
+}
+
+/// A decoder for the formats the `image` crate reads, held to `limits`.
+fn open(bytes: &[u8], limits: DecodeLimits) -> DecodeResult<impl ImageDecoder> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("detect image format: {error}"))?;
+    let mut codec_limits = image::Limits::default();
+    codec_limits.max_image_width = Some(limits.dimension);
+    codec_limits.max_image_height = Some(limits.dimension);
+    codec_limits.max_alloc = Some(limits.working_bytes as u64);
+    reader.limits(codec_limits);
+    reader
+        .into_decoder()
+        .map_err(|error| format!("open image: {error}"))
+}
+
+/// Converts to RGBA, keeping 16-bit samples as well when `preserve_precision` asks for them.
+fn raster(
+    image: DynamicImage,
+    limits: DecodeLimits,
+    preserve_precision: bool,
+) -> DecodeResult<RasterImage> {
     let (width, height) = (image.width(), image.height());
-    let mut image = if preserve_precision
+    if preserve_precision
         && matches!(
             image.color(),
             image::ColorType::L16
                 | image::ColorType::La16
                 | image::ColorType::Rgb16
                 | image::ColorType::Rgba16
-        ) {
-        precision::from_dynamic(image, limits)?
-    } else {
-        RasterImage::new(width, height, image.into_rgba8().into_raw(), limits)?
-    };
-    if let Some(profile) = profile {
-        color::apply_icc(&mut image, &profile)?;
+        )
+    {
+        return precision::from_dynamic(image, limits);
     }
-    Ok(image)
+    RasterImage::new(width, height, image.into_rgba8().into_raw(), limits)
 }

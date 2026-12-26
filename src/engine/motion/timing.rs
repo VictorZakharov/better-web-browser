@@ -39,33 +39,29 @@ impl Easing {
             "ease-in-out" => Self::CubicBezier([0.42, 0.0, 0.58, 1.0]),
             "step-start" => Self::Steps(1, true, false),
             "step-end" => Self::Steps(1, false, true),
-            _ => {
-                let (name, arguments) = text.strip_suffix(')')?.split_once('(')?;
-                let mut arguments = arguments.split(',').map(str::trim);
-                match name {
-                    "cubic-bezier" => {
-                        let mut values = [0.0; 4];
-                        for value in &mut values {
-                            *value = arguments.next()?.parse().ok()?;
-                        }
-                        Self::CubicBezier(values)
-                    }
-                    "steps" => {
-                        let count = arguments.next()?.parse().ok()?;
-                        let (start, end) = match arguments.next().unwrap_or("end") {
-                            "start" | "jump-start" => (true, false),
-                            "end" | "jump-end" => (false, true),
-                            "jump-both" => (true, true),
-                            "jump-none" => (false, false),
-                            _ => return None,
-                        };
-                        Self::Steps(count, start, end)
-                    }
-                    _ => return None,
-                }
-            }
+            _ => Self::parse_function(text)?,
         };
         easing.is_valid().then_some(easing)
+    }
+
+    fn parse_function(text: &str) -> Option<Self> {
+        let (name, arguments) = text.strip_suffix(')')?.split_once('(')?;
+        let mut arguments = arguments.split(',').map(str::trim);
+        match name {
+            "cubic-bezier" => {
+                let mut values = [0.0; 4];
+                for value in &mut values {
+                    *value = arguments.next()?.parse().ok()?;
+                }
+                Some(Self::CubicBezier(values))
+            }
+            "steps" => {
+                let count = arguments.next()?.parse().ok()?;
+                let (start, end) = step_jumps(arguments.next().unwrap_or("end"))?;
+                Some(Self::Steps(count, start, end))
+            }
+            _ => None,
+        }
     }
 
     pub fn at(self, progress: f64) -> f64 {
@@ -82,6 +78,17 @@ impl Easing {
                 (step / jumps).min(1.0)
             }
         }
+    }
+}
+
+/// Whether a step position jumps at the start and at the end of the interval.
+fn step_jumps(position: &str) -> Option<(bool, bool)> {
+    match position {
+        "start" | "jump-start" => Some((true, false)),
+        "end" | "jump-end" => Some((false, true)),
+        "jump-both" => Some((true, true)),
+        "jump-none" => Some((false, false)),
+        _ => None,
     }
 }
 

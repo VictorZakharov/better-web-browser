@@ -20,6 +20,34 @@ pub(in crate::windows_app) unsafe extern "system" fn window_proc(
     let state = &mut *pointer;
     match message {
         WM_CREATE => create_search_control(state, window),
+        WM_PAINT => {
+            state.paint();
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(window);
+            0
+        }
+        WM_NCDESTROY => {
+            let owner = state.owner;
+            let result = DefWindowProcW(window, message, wparam, lparam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            drop(Box::from_raw(pointer));
+            PostMessageW(owner, WM_APP_TAB_SEARCH_CLOSED, 0, 0);
+            result
+        }
+        _ => dispatch_view_message(state, window, message, wparam, lparam),
+    }
+}
+
+unsafe fn dispatch_view_message(
+    state: &mut TabSearchState,
+    window: Hwnd,
+    message: u32,
+    wparam: Wparam,
+    lparam: Lparam,
+) -> Lresult {
+    match message {
         WM_SIZE => {
             let width = (lparam as u16) as i32;
             MoveWindow(
@@ -53,23 +81,7 @@ pub(in crate::windows_app) unsafe extern "system" fn window_proc(
             InvalidateRect(window, null(), 0);
             0
         }
-        WM_PAINT => {
-            state.paint();
-            0
-        }
         WM_ERASEBKGND => 1,
-        WM_CLOSE => {
-            DestroyWindow(window);
-            0
-        }
-        WM_NCDESTROY => {
-            let owner = state.owner;
-            let result = DefWindowProcW(window, message, wparam, lparam);
-            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-            drop(Box::from_raw(pointer));
-            PostMessageW(owner, WM_APP_TAB_SEARCH_CLOSED, 0, 0);
-            result
-        }
         _ => DefWindowProcW(window, message, wparam, lparam),
     }
 }

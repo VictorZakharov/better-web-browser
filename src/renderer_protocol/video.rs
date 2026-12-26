@@ -78,14 +78,7 @@ impl VideoFrameChunk {
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let mut reader = WireReader::new(bytes);
-        let identity = VideoFrameIdentity {
-            document: DocumentId::new(reader.u64()?)?,
-            revision: reader.u64()?,
-            frame: reader.u64()?,
-            node: reader.u128()?,
-            width: reader.u32()?,
-            height: reader.u32()?,
-        };
+        let identity = decode_identity(&mut reader)?;
         identity.byte_length()?;
         let result = Self {
             identity,
@@ -96,6 +89,17 @@ impl VideoFrameChunk {
         result.validate()?;
         Ok(result)
     }
+}
+
+fn decode_identity(reader: &mut WireReader<'_>) -> Result<VideoFrameIdentity, ProtocolError> {
+    Ok(VideoFrameIdentity {
+        document: reader.document()?,
+        revision: reader.u64()?,
+        frame: reader.u64()?,
+        node: reader.u128()?,
+        width: reader.u32()?,
+        height: reader.u32()?,
+    })
 }
 
 #[derive(Clone, Debug)]

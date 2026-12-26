@@ -1,11 +1,9 @@
 //! Document-scoped browser capture requests and updates.
 
-use super::super::document::AdvanceResult;
 use super::*;
 use crate::renderer_protocol::{
     MediaCaptureFrame, MediaCaptureRequest, MediaCaptureUpdate, VideoFrameChunk, VideoFrameIdentity,
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl ChildConnection {
     pub(in crate::renderer_process::child) fn send_capture_video_frame(
@@ -68,32 +66,5 @@ impl ChildConnection {
         self.deliver_to_document(document, |runtime, connection| {
             runtime.deliver_peer_video(results, connection)
         })
-    }
-
-    fn deliver_to_document(
-        &mut self,
-        document: DocumentId,
-        deliver: impl FnOnce(&mut DocumentRuntime, &mut Self) -> Result<Option<AdvanceResult>, String>,
-    ) -> Result<(), String> {
-        let Some(mut runtime) = self.document.take() else {
-            return Ok(());
-        };
-        if runtime.id() != document {
-            self.document = Some(runtime);
-            return Ok(());
-        }
-        let result = catch_unwind(AssertUnwindSafe(|| deliver(&mut runtime, self)));
-        match result {
-            Ok(Ok(Some(update))) => self.send_document_update(update)?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => return self.send_document_failure(document, error),
-            Err(payload) => {
-                return self.send_document_failure(document, super::runtime::panic_detail(payload));
-            }
-        }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
-        Ok(())
     }
 }

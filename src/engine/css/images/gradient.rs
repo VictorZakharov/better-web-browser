@@ -21,6 +21,20 @@ pub enum Shape {
     },
 }
 
+impl Shape {
+    fn initial(linear: bool) -> Self {
+        if linear {
+            Self::Linear(Direction::Angle(180.0))
+        } else {
+            Self::Radial {
+                circle: false,
+                center: [Length::Percent(50.0), Length::Percent(50.0)],
+                size: RadialSize::Extent(Extent::FarthestCorner),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stop {
     pub color: Option<Color>,
@@ -39,39 +53,30 @@ impl Gradient {
     pub(crate) fn parse(source: &str) -> Option<Self> {
         let (name, args) = function(source)?;
         let repeating = name.starts_with("repeating-");
-        let linear = match name.trim_start_matches("repeating-") {
-            "linear-gradient" => true,
-            "radial-gradient" => false,
-            _ => return None,
-        };
+        let kind = name.trim_start_matches("repeating-");
+        let linear = kind == "linear-gradient";
+        if !linear && kind != "radial-gradient" {
+            return None;
+        }
         let mut parts = split_css_top_level(args, ',').collect::<Vec<_>>();
         if !(2..=128).contains(&parts.len()) {
             return None;
         }
-        let default = if linear {
-            Shape::Linear(Direction::Angle(180.0))
-        } else {
-            Shape::Radial {
-                circle: false,
-                center: [Length::Percent(50.0), Length::Percent(50.0)],
-                size: RadialSize::Extent(Extent::FarthestCorner),
-            }
-        };
         let shape = if stop(parts[0]).is_none() {
             let prelude = parts.remove(0);
             if linear {
-                Shape::Linear(direction(prelude)?)
+                direction(prelude).map(Shape::Linear)?
             } else {
                 radial::parse(prelude)?
             }
         } else {
-            default
+            Shape::initial(linear)
         };
         let mut stops = Vec::new();
         for part in parts {
             stops.extend(stop(part)?);
         }
-        if stops.len() < 2 || stops.len() > 256 {
+        if !(2..=256).contains(&stops.len()) {
             return None;
         }
         Some(Self {
@@ -91,23 +96,32 @@ fn direction(value: &str) -> Option<Direction> {
         return Some(Direction::Angle(angle.to_degrees()));
     }
     let parts = borrowed_components(value)?;
-    if parts.first().and_then(|part| ident(part)).as_deref() != Some("to") {
+    if parts.first().and_then(|part| ident(part)).as_deref() != Some("to")
+        || !(2..=3).contains(&parts.len())
+    {
         return None;
     }
-    if !(2..=3).contains(&parts.len()) {
-        return None;
-    }
-    let (mut x, mut y) = (0.0, 0.0);
+    let mut corner = [0.0; 2];
     for part in &parts[1..] {
-        match ident(part)?.as_str() {
-            "left" if x == 0.0 => x = -1.0,
-            "right" if x == 0.0 => x = 1.0,
-            "top" if y == 0.0 => y = -1.0,
-            "bottom" if y == 0.0 => y = 1.0,
-            _ => return None,
+        let (axis, sign) = side(&ident(part)?)?;
+        if corner[axis] != 0.0 {
+            return None;
         }
+        corner[axis] = sign;
     }
+    let [x, y] = corner;
     Some(Direction::Corner { x, y })
+}
+
+/// The axis of a side keyword, and its direction on that axis.
+fn side(name: &str) -> Option<(usize, f32)> {
+    match name {
+        "left" => Some((0, -1.0)),
+        "right" => Some((0, 1.0)),
+        "top" => Some((1, -1.0)),
+        "bottom" => Some((1, 1.0)),
+        _ => None,
+    }
 }
 
 impl Gradient {

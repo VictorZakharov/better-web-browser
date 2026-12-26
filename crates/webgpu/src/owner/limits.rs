@@ -140,26 +140,28 @@ pub(super) fn required(
             .as_u64()
             .ok_or_else(|| format!("invalid value for limit \"{name}\""))?;
         let default = result.get(name).and_then(Value::as_u64).unwrap_or(0);
-        let alignment = name.starts_with("min");
-        if alignment {
-            if value < supported || !value.is_power_of_two() || value > 1 << 31 {
-                return Err(format!(
-                    "limit \"{name}\" requires a power of two of at least {supported}, not {value}"
-                ));
-            }
-        } else if value > supported {
-            return Err(format!(
-                "limit \"{name}\" is {supported} on this adapter, below the required {value}"
-            ));
-        }
-        let value = if alignment {
-            value.min(default)
-        } else {
-            value.max(default)
-        };
+        let value = admitted_limit(name, value, supported, default)?;
         result.insert(name.clone(), value.into());
     }
     serde_json::from_value(Value::Object(result)).map_err(|error| error.to_string())
+}
+
+/// The value to ask for: never worse than the default. Alignments are better when lower.
+fn admitted_limit(name: &str, value: u64, supported: u64, default: u64) -> Result<u64, String> {
+    if name.starts_with("min") {
+        if value < supported || !value.is_power_of_two() || value > 1 << 31 {
+            return Err(format!(
+                "limit \"{name}\" requires a power of two of at least {supported}, not {value}"
+            ));
+        }
+        return Ok(value.min(default));
+    }
+    if value > supported {
+        return Err(format!(
+            "limit \"{name}\" is {supported} on this adapter, below the required {value}"
+        ));
+    }
+    Ok(value.max(default))
 }
 
 #[cfg(test)]

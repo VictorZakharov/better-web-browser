@@ -31,14 +31,72 @@ struct BenchmarkReport {
 
 pub(crate) fn run(browser: &Path, url: &str, settle_ms: u64, timeout_ms: u64) -> Observation {
     let started = Instant::now();
-    let artifacts = match Artifacts::new() {
-        Ok(artifacts) => artifacts,
-        Err(error) => return crash(started, error),
+    observe(started, browser, url, settle_ms, timeout_ms)
+        .unwrap_or_else(|error| crash(started, error))
+}
+
+/// Runs the browser once. An error says why there was nothing to observe.
+fn observe(
+    started: Instant,
+    browser: &Path,
+    url: &str,
+    settle_ms: u64,
+    timeout_ms: u64,
+) -> Result<Observation, String> {
+    let artifacts = Artifacts::new()?;
+    let mut child = benchmark_command(browser, url, settle_ms, &artifacts)?
+        .spawn()
+        .map_err(|error| {
+            format!(
+                "launch hidden Breeze process {}: {error}",
+                browser.display()
+            )
+        })?;
+    let status = match wait_for_child(&mut child, Duration::from_millis(timeout_ms)) {
+        Ok(status) => status,
+        Err(error) => {
+            return Ok(Observation {
+                actual: ActualStatus::Timeout,
+                duration_ms: started.elapsed().as_millis(),
+                detail: Some(error),
+                harness: None,
+                javascript_errors: Vec::new(),
+                javascript_diagnostics: Vec::new(),
+                process_stderr: read_stderr(&artifacts.stderr),
+            });
+        }
     };
-    let stderr_file = match std::fs::File::create(&artifacts.stderr) {
-        Ok(file) => file,
-        Err(error) => return crash(started, format!("create process stderr capture: {error}")),
-    };
+    let process_stderr = read_stderr(&artifacts.stderr);
+    if !status.success() {
+        return Ok(crash_with_stderr(
+            started,
+            format!("Breeze exited with {}", status_text(status.code())),
+            process_stderr,
+        ));
+    }
+    if process_stderr.as_deref().is_some_and(contains_panic) {
+        return Ok(crash_with_stderr(
+            started,
+            "a Breeze thread panicked despite a successful process exit".to_string(),
+            process_stderr,
+        ));
+    }
+
+    let report_source = std::fs::read_to_string(&artifacts.report)
+        .map_err(|error| format!("read Breeze benchmark report: {error}"))?;
+    let benchmark: BenchmarkReport = serde_json::from_str(&report_source)
+        .map_err(|error| format!("parse Breeze benchmark report: {error}"))?;
+    Ok(observe_benchmark(started, benchmark, process_stderr))
+}
+
+fn benchmark_command(
+    browser: &Path,
+    url: &str,
+    settle_ms: u64,
+    artifacts: &Artifacts,
+) -> Result<Command, String> {
+    let stderr_file = std::fs::File::create(&artifacts.stderr)
+        .map_err(|error| format!("create process stderr capture: {error}"))?;
     let mut command = Command::new(browser);
     command
         .args([
@@ -59,58 +117,7 @@ pub(crate) fn run(browser: &Path, url: &str, settle_ms: u64, timeout_ms: u64) ->
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_file));
     configure_hidden(&mut command);
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return crash(
-                started,
-                format!(
-                    "launch hidden Breeze process {}: {error}",
-                    browser.display()
-                ),
-            );
-        }
-    };
-    let status = match wait_for_child(&mut child, Duration::from_millis(timeout_ms)) {
-        Ok(status) => status,
-        Err(error) => {
-            return Observation {
-                actual: ActualStatus::Timeout,
-                duration_ms: started.elapsed().as_millis(),
-                detail: Some(error),
-                harness: None,
-                javascript_errors: Vec::new(),
-                javascript_diagnostics: Vec::new(),
-                process_stderr: read_stderr(&artifacts.stderr),
-            };
-        }
-    };
-    let process_stderr = read_stderr(&artifacts.stderr);
-    if !status.success() {
-        return crash_with_stderr(
-            started,
-            format!("Breeze exited with {}", status_text(status.code())),
-            process_stderr,
-        );
-    }
-    if process_stderr.as_deref().is_some_and(contains_panic) {
-        return crash_with_stderr(
-            started,
-            "a Breeze thread panicked despite a successful process exit".to_string(),
-            process_stderr,
-        );
-    }
-
-    let report_source = match std::fs::read_to_string(&artifacts.report) {
-        Ok(report) => report,
-        Err(error) => return crash(started, format!("read Breeze benchmark report: {error}")),
-    };
-    let benchmark: BenchmarkReport = match serde_json::from_str(&report_source) {
-        Ok(report) => report,
-        Err(error) => return crash(started, format!("parse Breeze benchmark report: {error}")),
-    };
-    observe_benchmark(started, benchmark, process_stderr)
+    Ok(command)
 }
 
 fn observe_benchmark(

@@ -23,6 +23,31 @@ pub struct ResolvedGradient {
     pub repeating: bool,
 }
 
+impl ResolvedGradient {
+    fn solid(color: Color) -> Self {
+        Self {
+            geometry: Geometry::Solid(color),
+            stops: vec![],
+            repeating: false,
+        }
+    }
+}
+
+/// The positions of the first and last stop, as fractions of the gradient line.
+#[derive(Clone, Copy)]
+struct StopRange {
+    first: f32,
+    last: f32,
+    span: f32,
+}
+
+/// The geometry of a shape before its ends move to the first and last stop.
+struct Line {
+    geometry: Geometry,
+    length: f32,
+    flat_radial: bool,
+}
+
 impl Gradient {
     pub(crate) fn resolve(
         &self,
@@ -32,74 +57,57 @@ impl Gradient {
         scale: f32,
         current: Color,
     ) -> Option<ResolvedGradient> {
-        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        let is_usable = |size: f32| size.is_finite() && size > 0.0;
+        if !is_usable(width) || !is_usable(height) {
             return None;
         }
-        let (mut geometry, basis, flat_radial) = match &self.shape {
-            Shape::Linear(direction) => {
-                let (dx, dy) = match direction {
-                    Direction::Angle(degrees) => {
-                        let rad = degrees.to_radians();
-                        (rad.sin(), -rad.cos())
-                    }
-                    Direction::Corner { x, y } => {
-                        let (dx, dy) = if *x == 0.0 || *y == 0.0 {
-                            (*x, *y)
-                        } else {
-                            (*x * height, *y * width)
-                        };
-                        let norm = dx.hypot(dy);
-                        (dx / norm, dy / norm)
-                    }
-                };
-                let line = (width * dx).abs() + (height * dy).abs();
-                let center = [width / 2.0, height / 2.0];
-                (
-                    Geometry::Linear {
-                        start: [center[0] - dx * line / 2.0, center[1] - dy * line / 2.0],
-                        end: [center[0] + dx * line / 2.0, center[1] + dy * line / 2.0],
-                    },
-                    line,
-                    false,
-                )
+        let line = self.shape.line([width, height], font, scale)?;
+        let basis = line.length;
+        if !is_usable(basis) {
+            return None;
+        }
+        let positions = self.stop_positions(basis, font, scale)?;
+        let first = positions[0]? / basis;
+        let last = positions[positions.len() - 1]? / basis;
+        let span = last - first;
+        let range = StopRange { first, last, span };
+        if self.repeating && (line.flat_radial || span * basis < 0.25) {
+            let average = average_color(&self.stops, &positions, current);
+            return Some(ResolvedGradient::solid(average));
+        }
+        if line.flat_radial {
+            let color = self.stops.last()?.color.unwrap_or(current);
+            return Some(ResolvedGradient::solid(color));
+        }
+        let mut geometry = line.geometry;
+        let mut stops = self.stop_offsets(positions, basis, range, current);
+        match &mut geometry {
+            Geometry::Linear { start, end } => range.move_ends(start, end),
+            Geometry::Radial { .. } => {
+                range.clip_radial(self.repeating, &mut geometry, &mut stops)?
             }
-            Shape::Radial {
-                circle,
-                center,
-                size,
-            } => {
-                let center = [
-                    zoom::length(&center[0], scale).resolve(width, font)?,
-                    zoom::length(&center[1], scale).resolve(height, font)?,
-                ];
-                let (radii, flat) = size.resolve([width, height], center, font, scale, *circle)?;
-                (
-                    Geometry::Radial {
-                        center,
-                        radii,
-                        start_radius: 0.0,
-                        end_radius: 1.0,
-                    },
-                    radii[0],
-                    flat,
-                )
-            }
+            Geometry::Solid(_) => {}
+        }
+        Some(ResolvedGradient {
+            geometry,
+            stops: transparent_stops_take_neighbour_rgb(stops),
+            repeating: self.repeating,
+        })
+    }
+
+    /// The position of every stop on a line of the length `basis`. All of them are `Some`.
+    fn stop_positions(&self, basis: f32, font: f32, scale: f32) -> Option<Vec<Option<f32>>> {
+        let resolve = |position: &Length| {
+            zoom::length(position, scale)
+                .resolve(basis, font)
+                .filter(|v| v.is_finite())
         };
-        if basis <= 0.0 || !basis.is_finite() {
-            return None;
-        }
         let mut positions = self
             .stops
             .iter()
             .map(|stop| {
-                stop.position
-                    .as_ref()
-                    .map(|p| {
-                        zoom::length(p, scale)
-                            .resolve(basis, font)
-                            .filter(|v| v.is_finite())
-                    })
-                    .map_or(Some(None), |position| position.map(Some))
+                let position = stop.position.as_ref().map(resolve);
+                position.map_or(Some(None), |position| position.map(Some))
             })
             .collect::<Option<Vec<_>>>()?;
         positions[0] = Some(positions[0].unwrap_or(0.0));
@@ -113,98 +121,163 @@ impl Gradient {
             *position = position.max(previous);
             previous = *position;
         }
-        let mut start = 0;
-        while start < last {
-            let end = (start + 1..=last).find(|i| positions[*i].is_some())?;
-            let left = positions[start]?;
-            let right = positions[end]?;
-            for (offset, position) in positions[start + 1..end].iter_mut().enumerate() {
-                *position =
-                    Some(left + (right - left) * (offset + 1) as f32 / (end - start) as f32);
-            }
-            start = end;
-        }
-        let first = positions[0]? / basis;
-        let final_stop = positions[last]? / basis;
-        let span = final_stop - first;
-        if flat_radial {
-            return Some(ResolvedGradient {
-                geometry: Geometry::Solid(if self.repeating {
-                    average_color(&self.stops, &positions, current)
-                } else {
-                    self.stops.last()?.color.unwrap_or(current)
-                }),
-                stops: vec![],
-                repeating: false,
-            });
-        }
-        if self.repeating && span * basis < 0.25 {
-            return Some(ResolvedGradient {
-                geometry: Geometry::Solid(average_color(&self.stops, &positions, current)),
-                stops: vec![],
-                repeating: false,
-            });
-        }
-        if span > 0.0
-            && let Geometry::Linear { start, end } = &mut geometry
-        {
-            let delta = [end[0] - start[0], end[1] - start[1]];
-            *end = [
-                start[0] + delta[0] * final_stop,
-                start[1] + delta[1] * final_stop,
-            ];
-            *start = [start[0] + delta[0] * first, start[1] + delta[1] * first];
-        }
-        let mut stops: Vec<_> = self
-            .stops
+        space_omitted_positions(&mut positions)?;
+        Some(positions)
+    }
+
+    fn stop_offsets(
+        &self,
+        positions: Vec<Option<f32>>,
+        basis: f32,
+        range: StopRange,
+        current: Color,
+    ) -> Vec<(f32, Color)> {
+        self.stops
             .iter()
             .zip(positions)
             .map(|(stop, position)| {
-                let offset = if span > 0.0 {
-                    (position.unwrap() / basis - first) / span
+                let offset = if range.span > 0.0 {
+                    (position.unwrap() / basis - range.first) / range.span
                 } else {
                     position.unwrap() / basis
                 };
                 (offset, stop.color.unwrap_or(current))
             })
-            .collect();
-        if let Geometry::Radial {
+            .collect()
+    }
+}
+
+/// Spaces the stops without a position evenly between their neighbours.
+fn space_omitted_positions(positions: &mut [Option<f32>]) -> Option<()> {
+    let last = positions.len() - 1;
+    let mut start = 0;
+    while start < last {
+        let end = (start + 1..=last).find(|i| positions[*i].is_some())?;
+        let left = positions[start]?;
+        let right = positions[end]?;
+        for (offset, position) in positions[start + 1..end].iter_mut().enumerate() {
+            *position = Some(left + (right - left) * (offset + 1) as f32 / (end - start) as f32);
+        }
+        start = end;
+    }
+    Some(())
+}
+
+impl Shape {
+    fn line(&self, [width, height]: [f32; 2], font: f32, scale: f32) -> Option<Line> {
+        match self {
+            Self::Linear(direction) => {
+                let (dx, dy) = direction.unit_vector(width, height);
+                let line = (width * dx).abs() + (height * dy).abs();
+                let center = [width / 2.0, height / 2.0];
+                Some(Line {
+                    geometry: Geometry::Linear {
+                        start: [center[0] - dx * line / 2.0, center[1] - dy * line / 2.0],
+                        end: [center[0] + dx * line / 2.0, center[1] + dy * line / 2.0],
+                    },
+                    length: line,
+                    flat_radial: false,
+                })
+            }
+            Self::Radial {
+                circle,
+                center,
+                size,
+            } => {
+                let center = [
+                    zoom::length(&center[0], scale).resolve(width, font)?,
+                    zoom::length(&center[1], scale).resolve(height, font)?,
+                ];
+                let (radii, flat_radial) =
+                    size.resolve([width, height], center, font, scale, *circle)?;
+                Some(Line {
+                    geometry: Geometry::Radial {
+                        center,
+                        radii,
+                        start_radius: 0.0,
+                        end_radius: 1.0,
+                    },
+                    length: radii[0],
+                    flat_radial,
+                })
+            }
+        }
+    }
+}
+
+impl Direction {
+    fn unit_vector(&self, width: f32, height: f32) -> (f32, f32) {
+        match self {
+            Self::Angle(degrees) => {
+                let rad = degrees.to_radians();
+                (rad.sin(), -rad.cos())
+            }
+            Self::Corner { x, y } => {
+                let (dx, dy) = if *x == 0.0 || *y == 0.0 {
+                    (*x, *y)
+                } else {
+                    (*x * height, *y * width)
+                };
+                let norm = dx.hypot(dy);
+                (dx / norm, dy / norm)
+            }
+        }
+    }
+}
+
+impl StopRange {
+    fn move_ends(self, start: &mut [f32; 2], end: &mut [f32; 2]) {
+        if self.span > 0.0 {
+            let delta = [end[0] - start[0], end[1] - start[1]];
+            *end = [
+                start[0] + delta[0] * self.last,
+                start[1] + delta[1] * self.last,
+            ];
+            *start = [
+                start[0] + delta[0] * self.first,
+                start[1] + delta[1] * self.first,
+            ];
+        }
+    }
+
+    fn clip_radial(
+        self,
+        repeating: bool,
+        geometry: &mut Geometry,
+        stops: &mut Vec<(f32, Color)>,
+    ) -> Option<()> {
+        let Geometry::Radial {
             start_radius,
             end_radius,
             ..
-        } = &mut geometry
-        {
-            if self.repeating {
-                *start_radius = first.rem_euclid(span);
-                *end_radius = *start_radius + span;
-            } else if final_stop <= 0.0 {
-                geometry = Geometry::Solid(stops.last()?.1);
-                stops.clear();
-            } else if first >= 0.0 && span > 0.0 {
-                *start_radius = first;
-                *end_radius = final_stop;
-            } else {
-                // Negative radial stops contribute to the center color, but negative
-                // radii do not exist. Clip that prefix with premultiplied interpolation.
-                let zero = if span > 0.0 { -first / span } else { 0.0 };
-                let center = color_at(&stops, zero);
-                stops = std::iter::once((0.0, center))
-                    .chain(
-                        stops
-                            .into_iter()
-                            .filter(|(offset, _)| *offset > zero)
-                            .map(|(offset, color)| ((first + offset * span) / final_stop, color)),
-                    )
-                    .collect();
-                *start_radius = 0.0;
-                *end_radius = final_stop;
+        } = geometry
+        else {
+            return Some(());
+        };
+        let Self { first, last, span } = self;
+        if repeating {
+            *start_radius = first.rem_euclid(span);
+            *end_radius = *start_radius + span;
+        } else if last <= 0.0 {
+            *geometry = Geometry::Solid(stops.last()?.1);
+            stops.clear();
+        } else if first >= 0.0 && span > 0.0 {
+            *start_radius = first;
+            *end_radius = last;
+        } else {
+            // Negative radial stops contribute to the center color, but negative
+            // radii do not exist. Clip that prefix with premultiplied interpolation.
+            let zero = if span > 0.0 { -first / span } else { 0.0 };
+            let center = color_at(stops, zero);
+            stops.retain(|(offset, _)| *offset > zero);
+            for (offset, _) in stops.iter_mut() {
+                *offset = (first + *offset * span) / last;
             }
+            stops.insert(0, (0.0, center));
+            *start_radius = 0.0;
+            *end_radius = last;
         }
-        Some(ResolvedGradient {
-            geometry,
-            stops: transparent_stops_take_neighbour_rgb(stops),
-            repeating: self.repeating,
-        })
+        Some(())
     }
 }
 

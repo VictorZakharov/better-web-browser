@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::renderer_protocol::{FilePickerRequest, FilePickerUpdate};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl ChildConnection {
     pub(in crate::renderer_process::child) fn send_file_picker_request(
@@ -20,28 +19,8 @@ impl ChildConnection {
         update: FilePickerUpdate,
     ) -> Result<(), String> {
         update.validate().map_err(|error| error.to_string())?;
-        let Some(mut runtime) = self.document.take() else {
-            return Ok(());
-        };
-        if runtime.id() != update.document() {
-            self.document = Some(runtime);
-            return Ok(());
-        }
-        let document = update.document();
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            runtime.deliver_file_picker_update(update, self)
-        }));
-        match result {
-            Ok(Ok(Some(update))) => self.send_document_update(update)?,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => return self.send_document_failure(document, error),
-            Err(payload) => {
-                return self.send_document_failure(document, super::runtime::panic_detail(payload));
-            }
-        }
-        if !self.stopping {
-            self.document = Some(runtime);
-        }
-        Ok(())
+        self.deliver_to_document(update.document(), |runtime, connection| {
+            runtime.deliver_file_picker_update(update, connection)
+        })
     }
 }

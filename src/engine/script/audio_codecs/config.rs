@@ -49,6 +49,18 @@ pub(super) struct OpusOptions {
     pub(super) usedtx: bool,
 }
 
+impl OpusOptions {
+    fn is_supported(&self) -> bool {
+        matches!(self.format.as_str(), "opus" | "ogg")
+            && matches!(self.application.as_str(), "audio" | "voip" | "lowdelay")
+            && matches!(self.signal.as_str(), "auto" | "music" | "voice")
+            && (2_500..=120_000).contains(&self.frame_duration)
+            && self.frame_duration.is_multiple_of(2_500)
+            && self.complexity <= 10
+            && self.packetlossperc <= 100
+    }
+}
+
 impl Default for OpusOptions {
     fn default() -> Self {
         Self {
@@ -95,21 +107,29 @@ impl Config {
             return super::compressed::validate(self, encode);
         }
         if super::pcm::supported(&self.codec) {
-            if encode
-                || self.description.is_some()
-                || self.opus.is_some()
-                || self.bitrate.is_some()
-                || self.bitrate_mode.is_some()
-                || !(1..=384_000).contains(&self.sample_rate)
-                || !(1..=32).contains(&self.number_of_channels)
-            {
-                return Err(
-                    "Linear PCM requires decoder-only 1–384 kHz, 1–32 channels, without extradata"
-                        .into(),
-                );
-            }
-            return Ok(());
+            return self.validate_pcm(encode);
         }
+        self.validate_opus(encode)
+    }
+
+    fn validate_pcm(&self, encode: bool) -> Result<(), String> {
+        if encode
+            || self.description.is_some()
+            || self.opus.is_some()
+            || self.bitrate.is_some()
+            || self.bitrate_mode.is_some()
+            || !(1..=384_000).contains(&self.sample_rate)
+            || !(1..=32).contains(&self.number_of_channels)
+        {
+            return Err(
+                "Linear PCM requires decoder-only 1–384 kHz, 1–32 channels, without extradata"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_opus(&self, encode: bool) -> Result<(), String> {
         if self.codec != "opus"
             || !matches!(self.sample_rate, 8_000 | 12_000 | 16_000 | 24_000 | 48_000)
             || !matches!(self.number_of_channels, 1 | 2)
@@ -119,37 +139,42 @@ impl Config {
             );
         }
         if encode {
-            if self.description.is_some()
-                || self
-                    .bitrate
-                    .is_some_and(|rate| !(6_000..=510_000).contains(&rate))
-                || self
-                    .bitrate_mode
-                    .as_deref()
-                    .is_some_and(|mode| !matches!(mode, "constant" | "variable"))
-            {
-                return Err("unsupported Opus encoder configuration".into());
-            }
-            if let Some(options) = &self.opus
-                && (!matches!(options.format.as_str(), "opus" | "ogg")
-                    || !matches!(options.application.as_str(), "audio" | "voip" | "lowdelay")
-                    || !matches!(options.signal.as_str(), "auto" | "music" | "voice")
-                    || !(2_500..=120_000).contains(&options.frame_duration)
-                    || !options.frame_duration.is_multiple_of(2_500)
-                    || options.complexity > 10
-                    || options.packetlossperc > 100)
-            {
-                return Err("unsupported Opus packet encoder options".into());
-            }
+            self.validate_opus_encoder()
         } else {
-            if self.bitrate.is_some() || self.bitrate_mode.is_some() || self.opus.is_some() {
-                return Err("decoder configuration contains encoder-only members".into());
-            }
-            if let Some(bytes) = &self.description {
-                let head = crate::webm_opus::header::read(bytes)?;
-                if u32::from(head.channels) != self.number_of_channels {
-                    return Err("OpusHead channels disagree with the decoder configuration".into());
-                }
+            self.validate_opus_decoder()
+        }
+    }
+
+    fn validate_opus_encoder(&self) -> Result<(), String> {
+        if self.description.is_some()
+            || self
+                .bitrate
+                .is_some_and(|rate| !(6_000..=510_000).contains(&rate))
+            || self
+                .bitrate_mode
+                .as_deref()
+                .is_some_and(|mode| !matches!(mode, "constant" | "variable"))
+        {
+            return Err("unsupported Opus encoder configuration".into());
+        }
+        if self
+            .opus
+            .as_ref()
+            .is_some_and(|options| !options.is_supported())
+        {
+            return Err("unsupported Opus packet encoder options".into());
+        }
+        Ok(())
+    }
+
+    fn validate_opus_decoder(&self) -> Result<(), String> {
+        if self.bitrate.is_some() || self.bitrate_mode.is_some() || self.opus.is_some() {
+            return Err("decoder configuration contains encoder-only members".into());
+        }
+        if let Some(bytes) = &self.description {
+            let head = crate::webm_opus::header::read(bytes)?;
+            if u32::from(head.channels) != self.number_of_channels {
+                return Err("OpusHead channels disagree with the decoder configuration".into());
             }
         }
         Ok(())

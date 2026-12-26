@@ -1,8 +1,11 @@
 //! Shared delimiter and balanced-block CSS syntax helpers.
 mod components;
 mod function;
+mod scan;
 pub(super) use components::{borrowed_components, components};
 pub(super) use function::{function, ident};
+use scan::Nesting;
+pub(super) use scan::{Unquoted, closing_bracket};
 
 /// Match an at-keyword without confusing `@media` with `@media-custom`.
 pub(super) fn at_rule_prelude<'a>(input: &'a str, name: &str) -> Option<&'a str> {
@@ -49,27 +52,12 @@ pub(super) fn skip_css_whitespace(input: &str, mut cursor: usize) -> usize {
 }
 
 pub(super) fn find_css_delimiter(input: &str, start: usize, wanted: char) -> Option<usize> {
-    let mut quote = None;
-    let mut parentheses = 0_i32;
-    let mut escaped = false;
-    for (offset, character) in input[start..].char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match (quote, character) {
-            (Some(active), candidate) if candidate == active => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '(') => parentheses += 1,
-            (None, ')') => parentheses = (parentheses - 1).max(0),
-            (None, candidate) if candidate == wanted && parentheses == 0 => {
-                return Some(start + offset);
-            }
+    let mut parentheses = 0_u32;
+    for (offset, character) in Unquoted::new(&input[start..]) {
+        match character {
+            '(' => parentheses += 1,
+            ')' => parentheses = parentheses.saturating_sub(1),
+            candidate if candidate == wanted && parentheses == 0 => return Some(start + offset),
             _ => {}
         }
     }
@@ -77,64 +65,23 @@ pub(super) fn find_css_delimiter(input: &str, start: usize, wanted: char) -> Opt
 }
 
 pub(super) fn find_matching_brace(input: &str, open: usize) -> Option<usize> {
-    let mut depth = 0_i32;
-    let mut quote = None;
-    let mut escaped = false;
-    for (offset, character) in input[open..].char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match (quote, character) {
-            (Some(active), candidate) if candidate == active => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '{') => depth += 1,
-            (None, '}') => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    find_matching(input, open, '{', '}')
 }
 
 pub(super) fn find_matching_parenthesis(input: &str, open: usize) -> Option<usize> {
+    find_matching(input, open, '(', ')')
+}
+
+fn find_matching(input: &str, start: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0_i32;
-    let mut quote = None;
-    let mut escaped = false;
-    for (offset, character) in input[open..].char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if let Some(active) = quote {
-            if character == active {
-                quote = None;
+    for (offset, character) in Unquoted::new(&input[start..]) {
+        if character == open {
+            depth += 1;
+        } else if character == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(start + offset);
             }
-            continue;
-        }
-        match character {
-            '\'' | '"' => quote = Some(character),
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + offset);
-                }
-            }
-            _ => {}
         }
     }
     None
@@ -143,37 +90,11 @@ pub(super) fn find_matching_parenthesis(input: &str, open: usize) -> Option<usiz
 pub(super) fn split_css_top_level(input: &str, delimiter: char) -> impl Iterator<Item = &str> {
     let mut parts = Vec::new();
     let mut start = 0;
-    let mut parentheses = 0_i32;
-    let mut brackets = 0_i32;
-    let mut braces = 0_i32;
-    let mut quote = None;
-    let mut escaped = false;
-    for (index, character) in input.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match (quote, character) {
-            (Some(active), candidate) if candidate == active => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '(') => parentheses += 1,
-            (None, ')') => parentheses = (parentheses - 1).max(0),
-            (None, '[') => brackets += 1,
-            (None, ']') => brackets = (brackets - 1).max(0),
-            (None, '{') => braces += 1,
-            (None, '}') => braces = (braces - 1).max(0),
-            (None, candidate)
-                if candidate == delimiter && parentheses == 0 && brackets == 0 && braces == 0 =>
-            {
-                parts.push(&input[start..index]);
-                start = index + character.len_utf8();
-            }
-            _ => {}
+    let mut nesting = Nesting::default();
+    for (index, character) in Unquoted::new(input) {
+        if !nesting.count(character) && character == delimiter && nesting.is_top_level() {
+            parts.push(&input[start..index]);
+            start = index + character.len_utf8();
         }
     }
     parts.push(&input[start..]);
@@ -197,4 +118,9 @@ pub(super) fn split_css_once(input: &str, delimiter: char) -> Option<(&str, &str
         }
     }
     None
+}
+
+/// Fills the slot of a component that may occur once, or returns `None` for a second one.
+pub(super) fn fill_once<T>(slot: &mut Option<T>, value: T) -> Option<()> {
+    slot.replace(value).is_none().then_some(())
 }

@@ -177,6 +177,16 @@ impl Allocation {
             return None;
         }
         self.question = None;
+        Some(self.answered(now, socket, message))
+    }
+
+    /// Takes the reply to a request to allocate or renew.
+    fn answered(
+        &mut self,
+        now: Instant,
+        socket: SocketAddr,
+        message: &Message<'_>,
+    ) -> Option<Found> {
         match message.class {
             Class::Success => {
                 self.challenges = 0;
@@ -185,7 +195,7 @@ impl Allocation {
                 if self.relay.is_none() {
                     self.relay = message.relayed;
                     self.failed = self.relay.is_none();
-                    return Some(self.relay.map(|relay| Found::Relayed { socket, relay }));
+                    return self.relay.map(|relay| Found::Relayed { socket, relay });
                 }
             }
             // The server wants to know who asks, or its nonce is out of date.
@@ -196,7 +206,7 @@ impl Allocation {
             }
             _ => self.failed = true,
         }
-        Some(None)
+        None
     }
 
     fn accept_challenge(&mut self, message: &Message<'_>) {

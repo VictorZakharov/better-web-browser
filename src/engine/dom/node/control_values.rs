@@ -174,48 +174,44 @@ pub(crate) fn is_valid_float(value: &str) -> bool {
 
 pub(crate) fn parse_float_value(value: &str) -> Option<f64> {
     let trimmed = value.trim_matches(|char| matches!(char, ' ' | '\t' | '\n' | '\x0C' | '\r'));
-    if trimmed.is_empty() {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    let mut index = 0;
-    if bytes[index] == b'+' || bytes[index] == b'-' {
-        index += 1;
-    }
-    let mut digits = 0;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        digits += 1;
-        index += 1;
-    }
-    if index < bytes.len() && bytes[index] == b'.' {
-        index += 1;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            digits += 1;
-            index += 1;
-        }
-    }
-    if digits == 0 {
-        return None;
-    }
-    if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
-        index += 1;
-        if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
-            index += 1;
-        }
-        let mut exponent_digits = 0;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            exponent_digits += 1;
-            index += 1;
-        }
-        if exponent_digits == 0 {
-            return None;
-        }
-    }
-    if index != bytes.len() {
+    if !is_float_syntax(trimmed.as_bytes()) {
         return None;
     }
     let parsed: f64 = trimmed.parse().ok()?;
     parsed.is_finite().then_some(parsed)
+}
+
+fn is_float_syntax(bytes: &[u8]) -> bool {
+    let rest = skip_sign(bytes);
+    let (integer_digits, mut rest) = skip_digits(rest);
+    let mut fraction_digits = 0;
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        (fraction_digits, rest) = skip_digits(fraction);
+    }
+    if integer_digits + fraction_digits == 0 {
+        return false;
+    }
+    if let [b'e' | b'E', exponent @ ..] = rest {
+        let (exponent_digits, after) = skip_digits(skip_sign(exponent));
+        return exponent_digits > 0 && after.is_empty();
+    }
+    rest.is_empty()
+}
+
+fn skip_sign(bytes: &[u8]) -> &[u8] {
+    match bytes {
+        [b'+' | b'-', rest @ ..] => rest,
+        _ => bytes,
+    }
+}
+
+/// The number of leading digits, and what follows them.
+fn skip_digits(bytes: &[u8]) -> (usize, &[u8]) {
+    let count = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (count, &bytes[count..])
 }
 
 /// Serializes a finite float like the platform number-to-string rule:
@@ -226,9 +222,33 @@ pub(crate) fn number_to_string(value: f64) -> String {
     if value == 0.0 {
         return "0".to_string();
     }
-    // Shortest round-trip mantissa via Rust's Display, then reposition.
+    let (digits, point) = decimal_digits(value);
+    let mut out = String::new();
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    if point <= -6 || point > 21 {
+        push_exponential(&mut out, &digits, point - 1);
+    } else if point <= 0 {
+        out.push_str("0.");
+        out.push_str(&"0".repeat((-point) as usize));
+        out.push_str(&digits);
+    } else if point as usize >= digits.len() {
+        out.push_str(&digits);
+        out.push_str(&"0".repeat(point as usize - digits.len()));
+    } else {
+        out.push_str(&digits[..point as usize]);
+        out.push('.');
+        out.push_str(&digits[point as usize..]);
+    }
+    out
+}
+
+/// The shortest round-trip digits of a nonzero value, via Rust's Display, and the position of
+/// its decimal point relative to the first of them.
+fn decimal_digits(value: f64) -> (String, i32) {
     let plain = format!("{value}");
-    let (mantissa, point) = if plain.contains('e') {
+    let (digits, point) = if plain.contains('e') {
         let debug = format!("{value:.17e}");
         let (mantissa, exponent) = debug.split_once('e').unwrap_or((debug.as_str(), "0"));
         let exponent: i32 = exponent.parse().unwrap_or(0);
@@ -237,12 +257,6 @@ pub(crate) fn number_to_string(value: f64) -> String {
             .chars()
             .filter(|char| *char != '.')
             .collect();
-        let digits = digits.trim_end_matches('0').to_string();
-        let digits = if digits.is_empty() {
-            "0".to_string()
-        } else {
-            digits
-        };
         (digits, exponent + 1)
     } else {
         let body = plain.trim_start_matches('-');
@@ -254,48 +268,25 @@ pub(crate) fn number_to_string(value: f64) -> String {
             int_part.len() as i32
         };
         let combined = format!("{before}{after}");
-        let digits = combined
-            .trim_start_matches('0')
-            .trim_end_matches('0')
-            .to_string();
-        let digits = if digits.is_empty() {
-            "0".to_string()
-        } else {
-            digits
-        };
-        (digits, point)
+        (combined.trim_start_matches('0').to_string(), point)
     };
-    let mut out = String::new();
-    if value.is_sign_negative() {
-        out.push('-');
+    match digits.trim_end_matches('0') {
+        "" => ("0".to_string(), point),
+        digits => (digits.to_string(), point),
     }
-    if point <= -6 || point > 21 {
-        out.push(mantissa.chars().next().unwrap_or('0'));
-        if mantissa.len() > 1 {
-            out.push('.');
-            out.push_str(&mantissa[1..]);
-        }
-        out.push('e');
-        let shift = point - 1;
-        if shift >= 0 {
-            out.push('+');
-        }
-        out.push_str(&shift.to_string());
-        return out;
-    }
-    if point <= 0 {
-        out.push_str("0.");
-        out.push_str(&"0".repeat((-point) as usize));
-        out.push_str(&mantissa);
-    } else if point as usize >= mantissa.len() {
-        out.push_str(&mantissa);
-        out.push_str(&"0".repeat(point as usize - mantissa.len()));
-    } else {
-        out.push_str(&mantissa[..point as usize]);
+}
+
+fn push_exponential(out: &mut String, digits: &str, exponent: i32) {
+    out.push(digits.chars().next().unwrap_or('0'));
+    if digits.len() > 1 {
         out.push('.');
-        out.push_str(&mantissa[point as usize..]);
+        out.push_str(&digits[1..]);
     }
-    out
+    out.push('e');
+    if exponent >= 0 {
+        out.push('+');
+    }
+    out.push_str(&exponent.to_string());
 }
 
 /// Warms the stored pattern verdict from the current inputs using the

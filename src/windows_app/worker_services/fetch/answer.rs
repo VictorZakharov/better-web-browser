@@ -23,33 +23,8 @@ impl WorkerServices {
         signal: &FetchSignal,
         client: &HttpClient,
     ) -> Option<Answer> {
-        match head.response_type.as_str() {
-            "opaque" if request.mode != RequestMode::NoCors => {
-                return Some(Err(network(
-                    "an opaque response cannot answer this request",
-                )));
-            }
-            // Without its content, as after a stay in the cache, the page needs the original.
-            "opaque" => {
-                let kept = self.with(|state| state.opaque_responses.remove(&head.opaque?));
-                let (_, mut response) = kept?;
-                if request.context == RequestContext::Script {
-                    return Some(Ok(StreamingFetchResponse::supplied(
-                        ResponseType::Opaque,
-                        vec![request.url.clone()],
-                        0,
-                        HeaderList::new(),
-                        None,
-                    )));
-                }
-                response.url_list.insert(0, request.url.clone());
-                response.url_list.dedup();
-                return Some(Ok(response));
-            }
-            // Only the network knows where this leads. A navigation follows it from there.
-            "opaqueredirect" if request.redirect != RedirectMode::Error => return None,
-            "opaqueredirect" => return Some(Err(network("this request cannot be redirected"))),
-            _ => {}
+        if matches!(head.response_type.as_str(), "opaque" | "opaqueredirect") {
+            return self.opaque_answer(&head, request);
         }
         let mut headers = HeaderList::new();
         for (name, value) in &head.headers {
@@ -71,16 +46,9 @@ impl WorkerServices {
                 client,
             ));
         }
-        let own = || request.url.clone();
-        // A page keeps the address that was opened, whatever address answered.
-        let urls = if head.url.is_empty() || request.mode == RequestMode::Navigate {
-            vec![own()]
-        } else {
-            match FetchUrl::parse(&head.url) {
-                Ok(url) if head.redirected => vec![own(), url],
-                Ok(url) => vec![url],
-                Err(error) => return Some(Err(error)),
-            }
+        let urls = match answer_urls(&head, request) {
+            Ok(urls) => urls,
+            Err(error) => return Some(Err(error)),
         };
         let response_type = if head.response_type == "cors" {
             ResponseType::Cors
@@ -100,6 +68,35 @@ impl WorkerServices {
             headers,
             Some(Box::new(move || body.next())),
         )))
+    }
+
+    /// An answer whose content the worker cannot see. Without one, the network answers.
+    fn opaque_answer(&self, head: &ResponseHead, request: &FetchRequest) -> Option<Answer> {
+        match head.response_type.as_str() {
+            "opaque" if request.mode != RequestMode::NoCors => Some(Err(network(
+                "an opaque response cannot answer this request",
+            ))),
+            // Without its content, as after a stay in the cache, the page needs the original.
+            "opaque" => {
+                let kept = self.with(|state| state.opaque_responses.remove(head.opaque.as_ref()?));
+                let (_, mut response) = kept?;
+                if request.context == RequestContext::Script {
+                    return Some(Ok(StreamingFetchResponse::supplied(
+                        ResponseType::Opaque,
+                        vec![request.url.clone()],
+                        0,
+                        HeaderList::new(),
+                        None,
+                    )));
+                }
+                response.url_list.insert(0, request.url.clone());
+                response.url_list.dedup();
+                Some(Ok(response))
+            }
+            // Only the network knows where this leads. A navigation follows it from there.
+            _ if request.redirect != RedirectMode::Error => None,
+            _ => Some(Err(network("this request cannot be redirected"))),
+        }
     }
 
     /// The worker answered with a redirect. A navigation's new address can have a worker too.
@@ -125,15 +122,7 @@ impl WorkerServices {
             }
             RedirectMode::Follow => {}
         }
-        let mut next = request.clone().with_signal(signal.clone());
-        next.url = request.url.resolve(location)?;
-        if status == 303 && next.method != "HEAD"
-            || matches!(status, 301 | 302) && next.method == "POST"
-        {
-            next.method = "GET".into();
-            next.body = None;
-            next.headers.remove("content-type");
-        }
+        let next = redirected_request(status, location, request, signal)?;
         let answered = match navigation {
             Some((_, redirects)) if redirects >= MAX_NAVIGATION_REDIRECTS => {
                 return Err(network("the service worker redirects too often"));
@@ -148,6 +137,38 @@ impl WorkerServices {
         response.url_list.insert(0, request.url.clone());
         Ok(response)
     }
+}
+
+/// A page keeps the address that was opened, whatever address answered.
+fn answer_urls(head: &ResponseHead, request: &FetchRequest) -> Result<Vec<FetchUrl>, FetchError> {
+    let own = || request.url.clone();
+    if head.url.is_empty() || request.mode == RequestMode::Navigate {
+        return Ok(vec![own()]);
+    }
+    let url = FetchUrl::parse(&head.url)?;
+    Ok(if head.redirected {
+        vec![own(), url]
+    } else {
+        vec![url]
+    })
+}
+
+fn redirected_request(
+    status: u16,
+    location: &str,
+    request: &FetchRequest,
+    signal: &FetchSignal,
+) -> Result<FetchRequest, FetchError> {
+    let mut next = request.clone().with_signal(signal.clone());
+    next.url = request.url.resolve(location)?;
+    if status == 303 && next.method != "HEAD"
+        || matches!(status, 301 | 302) && next.method == "POST"
+    {
+        next.method = "GET".into();
+        next.body = None;
+        next.headers.remove("content-type");
+    }
+    Ok(next)
 }
 
 struct AnswerBody {

@@ -66,6 +66,50 @@ pub(super) struct CompiledRules {
 }
 
 impl CompiledRules {
+    /// The rules of `inputs` with every index over them, reusing `previous`'s parsed sheets.
+    /// The caller adds the scope parents and media answers it collected.
+    fn compile(
+        mut inputs: Vec<Rc<SheetInput>>,
+        environment: MediaEnvironment,
+        previous: Option<&Self>,
+    ) -> Self {
+        use attribute_dependencies::AttributeDependencies;
+        let (rules, parsed) = parsed::assemble(&mut inputs, environment, previous);
+        let cross_tree_or_scoped = dependencies::cross_tree_or_scoped(&rules);
+        let transitions = transitions::rule_indices(&rules);
+        let potential_transitions = transitions::potential_rule_indices(&rules, &transitions);
+        Self {
+            index: RuleIndex::new(&rules),
+            animation_index: RuleIndex::for_indices(&rules, &animations::rule_indices(&rules)),
+            transition_index: RuleIndex::for_indices(&rules, &transitions),
+            potential_transition_index: RuleIndex::for_indices(&rules, &potential_transitions),
+            attribute_dependencies: AttributeDependencies::for_rules(&rules),
+            transition_setting_dependencies: AttributeDependencies::for_indices(
+                &rules,
+                &transitions,
+            ),
+            transition_rule_indices: transitions,
+            potential_transition_rule_indices: potential_transitions,
+            keyframes: animations::collect(&inputs, &parsed, environment),
+            font_faces: fonts::collect(&inputs, &parsed, environment),
+            nonlocal_dependencies: dependencies::NonlocalDependencies::for_rules(&rules),
+            class_invalidation: class_invalidation::ClassInvalidation::for_rules(
+                &rules,
+                cross_tree_or_scoped,
+            ),
+            child_list_invalidation: child_list_invalidation::ChildListInvalidation::for_rules(
+                &rules,
+                cross_tree_or_scoped,
+            ),
+            cross_tree_or_scoped,
+            rules,
+            inputs,
+            parsed,
+            environment: Some(environment),
+            ..Self::default()
+        }
+    }
+
     /// Whether collecting the same sources in `environment` would give these rules.
     fn serves(&self, environment: MediaEnvironment) -> bool {
         self.environment.is_some_and(|own| {
@@ -152,62 +196,21 @@ pub(super) fn collect(
 ) -> Rc<CompiledRules> {
     let recording = Recording::start();
     let mut inputs = Vec::new();
-    owners::append(
-        document,
-        document_base_url,
-        external_stylesheets,
-        environment,
-        &mut inputs,
-        RuleScope::Document,
-    );
-    for source in external_stylesheets
-        .iter()
-        .filter(|source| source.owner_url.is_none())
-    {
-        let implicit_scope_root = default_scope_root(document);
-        let owner = inputs.len() as u32;
-        let imports = crate::engine::css::imports::expand(
-            &source.base_url,
-            &source.imports,
+    let append_tree = |root: &NodeRef, scope, inputs: &mut Vec<SheetInput>| {
+        owners::append(
+            root,
+            document_base_url,
             external_stylesheets,
             environment,
+            inputs,
+            scope,
         );
-        let mut declarations = imports.layer_declarations.into_iter().peekable();
-        for (index, imported) in imports.sheets.into_iter().enumerate() {
-            while declarations.peek().is_some_and(|(at, _)| *at == index) {
-                let (_, layer) = declarations.next().unwrap();
-                inputs.push(SheetInput::layer_marker(
-                    import_owner_path(&layer, owner),
-                    RuleScope::Document,
-                ));
-            }
-            inputs.push(SheetInput {
-                source: imported.source.clone(),
-                base_url: imported.base_url.clone(),
-                scope: RuleScope::Document,
-                implicit_scope_root,
-                layer_prefix: import_owner_path(&imported.layer_prefix, owner),
-                import_scope_prefixes: imported.scope_prefixes,
-                declared_layer: None,
-            });
+        if matches!(scope, RuleScope::Document) {
+            append_unowned(root, external_stylesheets, environment, inputs);
         }
-        for (_, layer) in declarations {
-            inputs.push(SheetInput::layer_marker(
-                import_owner_path(&layer, owner),
-                RuleScope::Document,
-            ));
-        }
-        inputs.push(SheetInput {
-            source: source.source.clone(),
-            base_url: source.base_url.clone(),
-            scope: RuleScope::Document,
-            implicit_scope_root,
-            layer_prefix: Vec::new(),
-            import_scope_prefixes: Vec::new(),
-            declared_layer: None,
-        });
-    }
-    append_adopted(document, environment, &mut inputs, RuleScope::Document);
+        append_adopted(root, environment, inputs, scope);
+    };
+    append_tree(document, RuleScope::Document, &mut inputs);
     let mut scope_parents = std::collections::HashMap::new();
     for shadow in Node::shadow_including_descendants(document)
         .filter(|node| matches!(node.data, NodeData::ShadowRoot(_)))
@@ -216,22 +219,9 @@ pub(super) fn collect(
             let parent = Node::tree_root(&host);
             scope_parents.insert(shadow.id(), parent.shadow_host().map(|_| parent.id()));
         }
-        owners::append(
-            &shadow,
-            document_base_url,
-            external_stylesheets,
-            environment,
-            &mut inputs,
-            RuleScope::Shadow(shadow.id()),
-        );
-        append_adopted(
-            &shadow,
-            environment,
-            &mut inputs,
-            RuleScope::Shadow(shadow.id()),
-        );
+        append_tree(&shadow, RuleScope::Shadow(shadow.id()), &mut inputs);
     }
-    let mut inputs = inputs.into_iter().map(Rc::new).collect::<Vec<_>>();
+    let inputs = inputs.into_iter().map(Rc::new).collect::<Vec<_>>();
     let candidates = registry::candidates(document.id());
     if let Some(cached) = candidates.iter().find(|cached| {
         cached.inputs == inputs
@@ -244,59 +234,73 @@ pub(super) fn collect(
         return Rc::clone(cached);
     }
     let serving = candidates.iter().find(|set| set.serves(environment));
-    let previous = serving.or(candidates.first());
-    let (rules, parsed) = parsed::assemble(&mut inputs, environment, previous.map(Rc::as_ref));
-    let transition_rule_indices = transitions::rule_indices(&rules);
-    let attribute_dependencies = attribute_dependencies::AttributeDependencies::for_rules(&rules);
-    let transition_setting_dependencies =
-        attribute_dependencies::AttributeDependencies::for_indices(
-            &rules,
-            &transition_rule_indices,
-        );
-    let transition_index = RuleIndex::for_indices(&rules, &transition_rule_indices);
-    let potential_transition_rule_indices =
-        transitions::potential_rule_indices(&rules, &transition_rule_indices);
-    let potential_transition_index =
-        RuleIndex::for_indices(&rules, &potential_transition_rule_indices);
-    let animation_rule_indices = animations::rule_indices(&rules);
-    let keyframes = animations::collect(&inputs, &parsed, environment);
-    let font_faces = fonts::collect(&inputs, &parsed, environment);
-    let nonlocal_dependencies = dependencies::NonlocalDependencies::for_rules(&rules);
-    let cross_tree_or_scoped = dependencies::cross_tree_or_scoped(&rules);
-    let class_invalidation =
-        class_invalidation::ClassInvalidation::for_rules(&rules, cross_tree_or_scoped);
-    let child_list_invalidation =
-        child_list_invalidation::ChildListInvalidation::for_rules(&rules, cross_tree_or_scoped);
-    let mut media_answers = recording.finish();
+    let previous = serving.or(candidates.first()).map(Rc::as_ref);
+    let mut compiled = CompiledRules::compile(inputs, environment, previous);
+    compiled.scope_parents = scope_parents;
+    compiled.media_answers = recording.finish();
     if let Some(previous) = serving {
         // Sheets that were not parsed again asked their queries when they were.
-        media_answers.merge(&previous.media_answers);
+        compiled.media_answers.merge(&previous.media_answers);
     }
-    let compiled = Rc::new(CompiledRules {
-        index: RuleIndex::new(&rules),
-        animation_index: RuleIndex::for_indices(&rules, &animation_rule_indices),
-        rules,
-        transition_rule_indices,
-        transition_index,
-        attribute_dependencies,
-        transition_setting_dependencies,
-        potential_transition_index,
-        potential_transition_rule_indices,
-        keyframes,
-        font_faces,
-        nonlocal_dependencies,
-        cross_tree_or_scoped,
-        sharing: Default::default(),
-        class_invalidation,
-        child_list_invalidation,
-        scope_parents,
-        inputs,
-        parsed,
-        environment: Some(environment),
-        media_answers,
-    });
+    let compiled = Rc::new(compiled);
     registry::remember(document.id(), &compiled);
     compiled
+}
+
+/// Appends the document's sheets that no element owns.
+fn append_unowned(
+    document: &NodeRef,
+    external_stylesheets: &[crate::engine::css::StylesheetSource],
+    environment: MediaEnvironment,
+    inputs: &mut Vec<SheetInput>,
+) {
+    let unowned = external_stylesheets
+        .iter()
+        .filter(|source| source.owner_url.is_none());
+    for source in unowned {
+        let imports = crate::engine::css::imports::expand(
+            &source.base_url,
+            &source.imports,
+            external_stylesheets,
+            environment,
+        );
+        let sheet = SheetInput::new(
+            source.source.clone(),
+            source.base_url.clone(),
+            RuleScope::Document,
+            default_scope_root(document),
+        );
+        append_with_imports(inputs, imports, sheet);
+    }
+}
+
+/// Appends `sheet` after the sheets and layer names it imports.
+fn append_with_imports(
+    inputs: &mut Vec<SheetInput>,
+    imports: crate::engine::css::imports::Expansion<'_>,
+    sheet: SheetInput,
+) {
+    let owner = inputs.len() as u32;
+    let scope = sheet.scope;
+    let marker =
+        |layer: LayerPath| SheetInput::layer_marker(import_owner_path(&layer, owner), scope);
+    let mut declarations = imports.layer_declarations.into_iter().peekable();
+    for (index, imported) in imports.sheets.into_iter().enumerate() {
+        while let Some((_, layer)) = declarations.next_if(|(at, _)| *at == index) {
+            inputs.push(marker(layer));
+        }
+        let mut input = SheetInput::new(
+            imported.source.clone(),
+            imported.base_url.clone(),
+            scope,
+            sheet.implicit_scope_root,
+        );
+        input.layer_prefix = import_owner_path(&imported.layer_prefix, owner);
+        input.import_scope_prefixes = imported.scope_prefixes;
+        inputs.push(input);
+    }
+    inputs.extend(declarations.map(|(_, layer)| marker(layer)));
+    inputs.push(sheet);
 }
 
 fn append_adopted(
@@ -312,28 +316,37 @@ fn append_adopted(
         {
             continue;
         }
-        inputs.push(SheetInput {
-            source: sheet.source,
-            base_url: sheet.base_url,
+        inputs.push(SheetInput::new(
+            sheet.source,
+            sheet.base_url,
+            scope,
+            implicit_scope_root,
+        ));
+    }
+}
+
+impl SheetInput {
+    fn new(
+        source: String,
+        base_url: String,
+        scope: RuleScope,
+        implicit_scope_root: Option<NodeId>,
+    ) -> Self {
+        Self {
+            source,
+            base_url,
             scope,
             implicit_scope_root,
             layer_prefix: Vec::new(),
             import_scope_prefixes: Vec::new(),
             declared_layer: None,
-        });
+        }
     }
-}
 
-impl SheetInput {
     fn layer_marker(path: LayerPath, scope: RuleScope) -> Self {
         Self {
-            source: String::new(),
-            base_url: String::new(),
-            scope,
-            implicit_scope_root: None,
-            layer_prefix: Vec::new(),
-            import_scope_prefixes: Vec::new(),
             declared_layer: Some(path),
+            ..Self::new(String::new(), String::new(), scope, None)
         }
     }
 }

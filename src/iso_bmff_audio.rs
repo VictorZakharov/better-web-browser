@@ -144,6 +144,41 @@ impl<'a> Atoms<'a> {
 /// Inspect a complete ordinary MP4, rejecting fragments and ambiguous track
 /// mappings. `Ok(None)` means no edit list is present, not an unsupported edit.
 pub(crate) fn ordinary_audio_edit(bytes: &[u8]) -> Result<Option<Edit>, String> {
+    let moov = movie_box(bytes)?;
+    let [mvhd, trak] = unique_boxes(
+        atoms(moov),
+        [
+            (b"mvhd", "ISO BMFF source has multiple movie headers"),
+            (b"trak", "ISO BMFF source has multiple tracks"),
+        ],
+        Some(b"mvex"),
+    )?;
+    let trak = trak.ok_or("ISO BMFF source has no track")?;
+    let [edts, mdia] = unique_boxes(
+        atoms(trak),
+        [
+            (b"edts", "ISO BMFF track has multiple edit boxes"),
+            (b"mdia", "ISO BMFF track has multiple media boxes"),
+        ],
+        None,
+    )?;
+    let Some(edts) = edts else {
+        return Ok(None);
+    };
+    let movie_timescale = timescale(mvhd.ok_or("ISO BMFF edit has no movie header")?)?.0;
+    let mdia = mdia.ok_or("ISO BMFF edit has no media box")?;
+    let (media_timescale, media_duration) = media_header(mdia)?;
+    let (segment_duration, media_time) = single_edit(edts)?;
+    Ok(Some(Edit {
+        movie_timescale,
+        media_timescale,
+        media_duration,
+        media_time,
+        segment_duration,
+    }))
+}
+
+fn movie_box(bytes: &[u8]) -> Result<&[u8], String> {
     let mut top = atoms(bytes);
     if top
         .next()
@@ -152,78 +187,52 @@ pub(crate) fn ordinary_audio_edit(bytes: &[u8]) -> Result<Option<Edit>, String> 
     {
         return Err("ISO BMFF source does not start with ftyp".into());
     }
-    let mut moov = None;
-    for atom in top {
+    let [moov] = unique_boxes(
+        top,
+        [(b"moov", "ISO BMFF source has multiple movie boxes")],
+        Some(b"moof"),
+    )?;
+    Ok(moov.ok_or("ISO BMFF source has no movie box")?)
+}
+
+fn media_header(mdia: &[u8]) -> Result<(u32, u64), String> {
+    let [mdhd] = unique_boxes(
+        atoms(mdia),
+        [(b"mdhd", "ISO BMFF edit has multiple media headers")],
+        None,
+    )?;
+    timescale(mdhd.ok_or("ISO BMFF edit has no media header")?)
+}
+
+fn single_edit(edts: &[u8]) -> Result<(u64, u64), String> {
+    let [elst] = unique_boxes(
+        atoms(edts),
+        [(b"elst", "ISO BMFF edit has multiple edit lists")],
+        None,
+    )?;
+    edit_entry(elst.ok_or("ISO BMFF edit box has no edit list")?)
+}
+
+/// Returns the payload of each wanted box. A repeated one fails with its own error,
+/// and `fragment` names a box that marks a fragmented file.
+fn unique_boxes<'a, const N: usize>(
+    boxes: Atoms<'a>,
+    wanted: [(&[u8; 4], &str); N],
+    fragment: Option<&[u8; 4]>,
+) -> Result<[Option<&'a [u8]>; N], String> {
+    let mut found = [None; N];
+    for atom in boxes {
         let atom = atom?;
-        match &atom.kind {
-            b"moof" => return Err("fragmented ISO BMFF is unsupported".into()),
-            b"moov" if moov.replace(atom.payload).is_some() => {
-                return Err("ISO BMFF source has multiple movie boxes".into());
+        if fragment == Some(&atom.kind) {
+            return Err("fragmented ISO BMFF is unsupported".into());
+        }
+        for ((kind, repeated), slot) in wanted.iter().zip(&mut found) {
+            if atom.kind == **kind && slot.replace(atom.payload).is_some() {
+                return Err((*repeated).into());
             }
-            _ => {}
         }
     }
-    let moov = moov.ok_or("ISO BMFF source has no movie box")?;
-    let mut mvhd = None;
-    let mut trak = None;
-    for atom in atoms(moov) {
-        let atom = atom?;
-        match &atom.kind {
-            b"mvex" => return Err("fragmented ISO BMFF is unsupported".into()),
-            b"mvhd" if mvhd.replace(atom.payload).is_some() => {
-                return Err("ISO BMFF source has multiple movie headers".into());
-            }
-            b"trak" if trak.replace(atom.payload).is_some() => {
-                return Err("ISO BMFF source has multiple tracks".into());
-            }
-            _ => {}
-        }
-    }
-    let trak = trak.ok_or("ISO BMFF source has no track")?;
-    let mut edts = None;
-    let mut mdia = None;
-    for atom in atoms(trak) {
-        let atom = atom?;
-        match &atom.kind {
-            b"edts" if edts.replace(atom.payload).is_some() => {
-                return Err("ISO BMFF track has multiple edit boxes".into());
-            }
-            b"mdia" if mdia.replace(atom.payload).is_some() => {
-                return Err("ISO BMFF track has multiple media boxes".into());
-            }
-            _ => {}
-        }
-    }
-    let Some(edts) = edts else {
-        return Ok(None);
-    };
-    let movie_timescale = timescale(mvhd.ok_or("ISO BMFF edit has no movie header")?)?.0;
-    let mdia = mdia.ok_or("ISO BMFF edit has no media box")?;
-    let mut mdhd = None;
-    for atom in atoms(mdia) {
-        let atom = atom?;
-        if atom.kind == *b"mdhd" && mdhd.replace(atom.payload).is_some() {
-            return Err("ISO BMFF edit has multiple media headers".into());
-        }
-    }
-    let (media_timescale, media_duration) =
-        timescale(mdhd.ok_or("ISO BMFF edit has no media header")?)?;
-    let mut elst = None;
-    for atom in atoms(edts) {
-        let atom = atom?;
-        if atom.kind == *b"elst" && elst.replace(atom.payload).is_some() {
-            return Err("ISO BMFF edit has multiple edit lists".into());
-        }
-    }
-    let (segment_duration, media_time) =
-        edit_entry(elst.ok_or("ISO BMFF edit box has no edit list")?)?;
-    Ok(Some(Edit {
-        movie_timescale,
-        media_timescale,
-        media_duration,
-        media_time,
-        segment_duration,
-    }))
+    Ok(found)
 }
 
 fn timescale(payload: &[u8]) -> Result<(u32, u64), String> {

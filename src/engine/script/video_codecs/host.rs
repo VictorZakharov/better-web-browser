@@ -49,79 +49,88 @@ fn output(value: Output) -> JsValue {
         ),
     ])
 }
+
+fn configuration(args: &[JsValue]) -> Result<Config, String> {
+    Config::read(&args.get(1).map(JsValue::string_value).unwrap_or_default())
+}
+
+fn submit(codecs: &mut VideoCodecs, id: u32, command: Command) -> JsResult<JsValue> {
+    codecs
+        .submit(id, command)
+        .map_err(|error| JsNativeError::range().with_message(error))?;
+    Ok(JsValue::undefined())
+}
+
+fn start(args: &[JsValue], codecs: &mut VideoCodecs) -> JsResult<JsValue> {
+    let config = configuration(args).map_err(|error| JsNativeError::typ().with_message(error))?;
+    let id = codecs
+        .start(config)
+        .map_err(|error| JsNativeError::range().with_message(error))?;
+    Ok(JsValue::from(id))
+}
+
+fn input(args: &[JsValue], codecs: &mut VideoCodecs) -> JsResult<JsValue> {
+    let id = id(args)?;
+    let bytes = args
+        .get(2)
+        .and_then(JsValue::as_bytes)
+        .ok_or_else(|| JsNativeError::typ().with_message("video packet bytes are required"))?;
+    if bytes.is_empty() || bytes.len() > MAX_INPUT {
+        return Err(JsNativeError::range()
+            .with_message("video packet requires 1–4 MiB of encoded bytes")
+            .into());
+    }
+    let timestamp = number(args, 3, false)?;
+    let duration = match args.get(4) {
+        None | Some(JsValue::Null) => None,
+        _ => Some(number(args, 4, true)? as u64),
+    };
+    let key = matches!(args.get(5), Some(JsValue::Boolean(true)));
+    submit(
+        codecs,
+        id,
+        Command::Input {
+            bytes: bytes.to_vec(),
+            timestamp,
+            duration,
+            key,
+        },
+    )
+}
+
+fn poll(id: u32, codecs: &mut VideoCodecs) -> JsValue {
+    match codecs.poll(id) {
+        Ok(None) => object(vec![("status", JsValue::from("pending".to_owned()))]),
+        Ok(Some(outputs)) => object(vec![
+            ("status", JsValue::from("ready".to_owned())),
+            (
+                "outputs",
+                JsValue::Array(outputs.into_iter().map(output).collect()),
+            ),
+        ]),
+        Err(error) => object(vec![
+            ("status", JsValue::from("error".to_owned())),
+            ("message", JsValue::from(error)),
+        ]),
+    }
+}
+
 pub(in crate::engine::script) fn dispatch(
     operation: &str,
     args: &[JsValue],
     codecs: &mut VideoCodecs,
 ) -> JsResult<Option<JsValue>> {
     let result = match operation {
-        "videoCodecSupported" | "videoCodecStart" => {
-            let json = args.get(1).map(JsValue::string_value).unwrap_or_default();
-            let config = Config::read(&json);
-            if operation == "videoCodecSupported" {
-                JsValue::from(config.is_ok())
-            } else {
-                JsValue::from(
-                    codecs
-                        .start(config.map_err(|error| JsNativeError::typ().with_message(error))?)
-                        .map_err(|error| JsNativeError::range().with_message(error))?,
-                )
-            }
-        }
-        "videoCodecInput" => {
-            let id = id(args)?;
-            let bytes = args.get(2).and_then(JsValue::as_bytes).ok_or_else(|| {
-                JsNativeError::typ().with_message("video packet bytes are required")
-            })?;
-            if bytes.is_empty() || bytes.len() > MAX_INPUT {
-                return Err(JsNativeError::range()
-                    .with_message("video packet requires 1–4 MiB of encoded bytes")
-                    .into());
-            }
-            let timestamp = number(args, 3, false)?;
-            let duration = match args.get(4) {
-                None | Some(JsValue::Null) => None,
-                _ => Some(number(args, 4, true)? as u64),
-            };
-            let key = matches!(args.get(5), Some(JsValue::Boolean(true)));
-            codecs
-                .submit(
-                    id,
-                    Command::Input {
-                        bytes: bytes.to_vec(),
-                        timestamp,
-                        duration,
-                        key,
-                    },
-                )
-                .map_err(|error| JsNativeError::range().with_message(error))?;
+        "videoCodecSupported" => Ok(JsValue::from(configuration(args).is_ok())),
+        "videoCodecStart" => start(args, codecs),
+        "videoCodecInput" => input(args, codecs),
+        "videoCodecFlush" => id(args).and_then(|id| submit(codecs, id, Command::Flush)),
+        "videoCodecPoll" => id(args).map(|id| poll(id, codecs)),
+        "videoCodecClose" => id(args).map(|id| {
+            codecs.close(id);
             JsValue::undefined()
-        }
-        "videoCodecFlush" => {
-            codecs
-                .submit(id(args)?, Command::Flush)
-                .map_err(|error| JsNativeError::range().with_message(error))?;
-            JsValue::undefined()
-        }
-        "videoCodecPoll" => match codecs.poll(id(args)?) {
-            Ok(None) => object(vec![("status", JsValue::from("pending".to_owned()))]),
-            Ok(Some(outputs)) => object(vec![
-                ("status", JsValue::from("ready".to_owned())),
-                (
-                    "outputs",
-                    JsValue::Array(outputs.into_iter().map(output).collect()),
-                ),
-            ]),
-            Err(error) => object(vec![
-                ("status", JsValue::from("error".to_owned())),
-                ("message", JsValue::from(error)),
-            ]),
-        },
-        "videoCodecClose" => {
-            codecs.close(id(args)?);
-            JsValue::undefined()
-        }
+        }),
         _ => return Ok(None),
     };
-    Ok(Some(result))
+    result.map(Some)
 }

@@ -37,30 +37,42 @@ pub(super) fn rgba(
     let height = u32::try_from(picture.0.p.h).map_err(|_| "invalid AV1 height")?;
     let mut output = vec![0; limits.rgba_len(width, height)?];
     let cicp = encoding(picture, override_)?;
+    let layout = picture.0.p.layout;
     match picture.0.p.bpc {
         8 => {
             let planes = Planes::<u8>::copy(picture, limits)?;
-            if picture.0.p.layout == DAV1D_PIXEL_LAYOUT_I400 {
-                monochrome(&planes.y, &mut output, 8, cicp.full_range);
-            } else if cicp.matrix == 0 {
-                identity(&planes, &mut output, 8, cicp.full_range)?;
-            } else {
-                convert8(&planes, picture.0.p.layout, &mut output, cicp)?;
+            if !convert_unmixed(&planes, layout, 8, &mut output, cicp)? {
+                convert8(&planes, layout, &mut output, cicp)?;
             }
         }
         depth @ (10 | 12) => {
             let planes = Planes::<u16>::copy(picture, limits)?;
-            if picture.0.p.layout == DAV1D_PIXEL_LAYOUT_I400 {
-                monochrome(&planes.y, &mut output, depth as u32, cicp.full_range);
-            } else if cicp.matrix == 0 {
-                identity(&planes, &mut output, depth as u32, cicp.full_range)?;
-            } else {
-                convert16(&planes, picture.0.p.layout, depth, &mut output, cicp)?;
+            if !convert_unmixed(&planes, layout, depth as u32, &mut output, cicp)? {
+                convert16(&planes, layout, depth, &mut output, cicp)?;
             }
         }
         _ => return Err("unsupported AV1 image bit depth".into()),
     }
     RasterImage::new(width, height, output, limits)
+}
+
+/// Converts pictures without a color matrix, monochrome ones and those stored as RGB.
+/// Returns false for the others.
+fn convert_unmixed<T: Copy + Into<u32>>(
+    planes: &Planes<T>,
+    layout: u32,
+    depth: u32,
+    output: &mut [u8],
+    cicp: Cicp,
+) -> DecodeResult<bool> {
+    if layout == DAV1D_PIXEL_LAYOUT_I400 {
+        monochrome(&planes.y, output, depth, cicp.full_range);
+    } else if cicp.matrix == 0 {
+        identity(planes, output, depth, cicp.full_range)?;
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn matrix(value: u16) -> DecodeResult<YuvStandardMatrix> {
@@ -141,20 +153,7 @@ fn convert16(
     let mut scratch = vec![0u16; planes.width as usize * 4 * rows];
     for top in (0..planes.height as usize).step_by(rows) {
         let count = rows.min(planes.height as usize - top);
-        let chroma_top = if rows == 2 { top / 2 } else { top };
-        let chroma_rows = if rows == 2 { 1 } else { count };
-        let y_start = top * planes.width as usize;
-        let uv_start = chroma_top * planes.chroma_width as usize;
-        let image = YuvPlanarImage {
-            y_plane: &planes.y[y_start..y_start + count * planes.width as usize],
-            y_stride: planes.width,
-            u_plane: &planes.u[uv_start..uv_start + chroma_rows * planes.chroma_width as usize],
-            v_plane: &planes.v[uv_start..uv_start + chroma_rows * planes.chroma_width as usize],
-            u_stride: planes.chroma_width,
-            v_stride: planes.chroma_width,
-            width: planes.width,
-            height: count as u32,
-        };
+        let image = row_group(planes, top, count, rows == 2);
         let samples = count * planes.width as usize * 4;
         convert(
             &image,
@@ -164,12 +163,36 @@ fn convert16(
             matrix(cicp.matrix)?,
         )
         .map_err(|error| format!("convert high-bit-depth AVIF YUV: {error}"))?;
-        let destination = &mut rgba[y_start * 4..y_start * 4 + samples];
+        let start = top * planes.width as usize * 4;
+        let destination = &mut rgba[start..start + samples];
         for (&value, output) in scratch[..samples].iter().zip(destination) {
             *output = sample(u32::from(value), depth as u32, true);
         }
     }
     Ok(())
+}
+
+/// The image of `count` luma rows from `top`, whose chroma is one row when it is `halved`.
+fn row_group(
+    planes: &Planes<u16>,
+    top: usize,
+    count: usize,
+    halved: bool,
+) -> YuvPlanarImage<'_, u16> {
+    let (chroma_top, chroma_rows) = if halved { (top / 2, 1) } else { (top, count) };
+    let y_start = top * planes.width as usize;
+    let uv_start = chroma_top * planes.chroma_width as usize;
+    let uv = uv_start..uv_start + chroma_rows * planes.chroma_width as usize;
+    YuvPlanarImage {
+        y_plane: &planes.y[y_start..y_start + count * planes.width as usize],
+        y_stride: planes.width,
+        u_plane: &planes.u[uv.clone()],
+        v_plane: &planes.v[uv],
+        u_stride: planes.chroma_width,
+        v_stride: planes.chroma_width,
+        width: planes.width,
+        height: count as u32,
+    }
 }
 
 fn sample(value: u32, depth: u32, full: bool) -> u8 {

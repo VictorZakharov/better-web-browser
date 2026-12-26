@@ -21,3 +21,7 @@ windows = { workspace = true, features = ["Win32_Graphics_Direct3D12", "Win32_Se
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+# The limit is in clippy.toml.
+[lints.clippy]
+cognitive_complexity = "warn"

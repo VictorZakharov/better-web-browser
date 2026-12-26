@@ -1,7 +1,7 @@
 //! Live input state uses rendering invalidation, never fabricated attribute mutations.
 use super::*;
 
-pub(super) fn dispatch(
+pub(in crate::engine::script) fn dispatch(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
@@ -44,26 +44,30 @@ pub(super) fn dispatch(
         _ => unreachable!(),
     };
     if node.document_mutation_version() != version {
-        state.record_mutation(Some(&node), MutationKind::State);
-        // Checking a radio unchecks its group peers; their validity flips
-        // too even when they live under a different parent.
-        if node.is_radio() && state.mutation_requires_render(&node) {
-            let document = state.document.clone();
-            for peer in node.radio_group() {
-                if peer.id() != node.id() {
-                    // Record the same state dependency as the activated radio:
-                    // its parent includes siblings, and validation adds owners.
-                    state
-                        .pending_invalidation
-                        .record(&document, Some(&peer), MutationKind::State);
-                    state.pending_layout_invalidation.record(
-                        &document,
-                        Some(&peer),
-                        MutationKind::State,
-                    );
-                }
+        record_state_change(&node, state);
+    }
+    Ok(Some(JsValue::undefined()))
+}
+
+fn record_state_change(node: &NodeRef, state: &mut HostState) {
+    state.record_mutation(Some(node), MutationKind::State);
+    // Checking a radio unchecks its group peers; their validity flips
+    // too even when they live under a different parent.
+    if node.is_radio() && state.mutation_requires_render(node) {
+        let document = state.document.clone();
+        for peer in node.radio_group() {
+            if peer.id() != node.id() {
+                // Record the same state dependency as the activated radio:
+                // its parent includes siblings, and validation adds owners.
+                state
+                    .pending_invalidation
+                    .record(&document, Some(&peer), MutationKind::State);
+                state.pending_layout_invalidation.record(
+                    &document,
+                    Some(&peer),
+                    MutationKind::State,
+                );
             }
         }
     }
-    Ok(Some(JsValue::undefined()))
 }

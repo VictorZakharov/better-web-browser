@@ -175,6 +175,49 @@ impl Drop for AudioCodecs {
     }
 }
 
+enum Codec {
+    Encode(encoder::Encoder),
+    Decode(decoder::Decoder),
+    Pcm(pcm::Decoder),
+    Compressed(compressed::Decoder),
+    Flac(flac_encoder::Encoder),
+}
+
+impl Codec {
+    fn new(config: &Config, encode: bool) -> Result<Self, String> {
+        if encode && config.codec == "flac" {
+            flac_encoder::Encoder::new(config).map(Codec::Flac)
+        } else if encode {
+            encoder::Encoder::new(config).map(Codec::Encode)
+        } else if pcm::supported(&config.codec) {
+            pcm::Decoder::new(config).map(Codec::Pcm)
+        } else if compressed::supported(&config.codec) {
+            compressed::Decoder::new(config).map(Codec::Compressed)
+        } else {
+            decoder::Decoder::new(config).map(Codec::Decode)
+        }
+    }
+
+    fn input(&mut self, bytes: &[u8], timestamp: i64, cancelled: &AtomicBool) -> ResultMessage {
+        match self {
+            Self::Flac(codec) => codec.encode(bytes, timestamp, cancelled),
+            Self::Encode(codec) => codec.encode(bytes, timestamp, cancelled),
+            Self::Decode(codec) => codec.decode(bytes, timestamp),
+            Self::Pcm(codec) => codec.decode(bytes, timestamp),
+            Self::Compressed(codec) => codec.decode(bytes, timestamp),
+        }
+    }
+
+    fn flush(&mut self, cancelled: &AtomicBool) -> ResultMessage {
+        match self {
+            Self::Flac(codec) => codec.flush(cancelled),
+            Self::Encode(codec) => codec.flush(cancelled),
+            Self::Decode(codec) => Ok(codec.flush()),
+            Self::Pcm(_) | Self::Compressed(_) => Ok(Vec::new()),
+        }
+    }
+}
+
 fn worker(
     config: Config,
     encode: bool,
@@ -182,25 +225,7 @@ fn worker(
     results: mpsc::SyncSender<ResultMessage>,
     cancelled: &AtomicBool,
 ) {
-    enum Codec {
-        Encode(encoder::Encoder),
-        Decode(decoder::Decoder),
-        Pcm(pcm::Decoder),
-        Compressed(compressed::Decoder),
-        Flac(flac_encoder::Encoder),
-    }
-    let codec = if encode && config.codec == "flac" {
-        flac_encoder::Encoder::new(&config).map(Codec::Flac)
-    } else if encode {
-        encoder::Encoder::new(&config).map(Codec::Encode)
-    } else if pcm::supported(&config.codec) {
-        pcm::Decoder::new(&config).map(Codec::Pcm)
-    } else if compressed::supported(&config.codec) {
-        compressed::Decoder::new(&config).map(Codec::Compressed)
-    } else {
-        decoder::Decoder::new(&config).map(Codec::Decode)
-    };
-    let mut codec = match codec {
+    let mut codec = match Codec::new(&config, encode) {
         Ok(codec) => codec,
         Err(error) => {
             let _ = results.send(Err(error));
@@ -214,27 +239,9 @@ fn worker(
         if cancelled.load(Ordering::Acquire) {
             return;
         }
-        let result = match (&mut codec, command) {
-            (Codec::Flac(codec), Command::Input { bytes, timestamp }) => {
-                codec.encode(&bytes, timestamp, cancelled)
-            }
-            (Codec::Flac(codec), Command::Flush) => codec.flush(cancelled),
-            (Codec::Encode(codec), Command::Input { bytes, timestamp }) => {
-                codec.encode(&bytes, timestamp, cancelled)
-            }
-            (Codec::Encode(codec), Command::Flush) => codec.flush(cancelled),
-            (Codec::Decode(codec), Command::Input { bytes, timestamp }) => {
-                codec.decode(&bytes, timestamp)
-            }
-            (Codec::Decode(codec), Command::Flush) => Ok(codec.flush()),
-            (Codec::Pcm(codec), Command::Input { bytes, timestamp }) => {
-                codec.decode(&bytes, timestamp)
-            }
-            (Codec::Pcm(_), Command::Flush) => Ok(Vec::new()),
-            (Codec::Compressed(codec), Command::Input { bytes, timestamp }) => {
-                codec.decode(&bytes, timestamp)
-            }
-            (Codec::Compressed(_), Command::Flush) => Ok(Vec::new()),
+        let result = match command {
+            Command::Input { bytes, timestamp } => codec.input(&bytes, timestamp, cancelled),
+            Command::Flush => codec.flush(cancelled),
         };
         let failed = result.is_err();
         if cancelled.load(Ordering::Acquire) || results.send(result).is_err() || failed {

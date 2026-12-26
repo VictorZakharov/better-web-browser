@@ -48,30 +48,11 @@ pub struct SelectedFileMetadata {
 
 impl SelectedFileMetadata {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        if self.name.is_empty()
-            || self.name.len() > MAX_FILE_PICKER_NAME_BYTES
-            || self.name == "."
-            || self.name == ".."
-            || self.name.chars().any(|character| {
-                character == '/'
-                    || character == '\\'
-                    || character == ':'
-                    || character.is_ascii_control()
-            })
-        {
+        if !is_basename(&self.name) {
             return Err(ProtocolError::InvalidPayload("selected file basename"));
         }
         if self.mime_type.len() > MAX_FILE_PICKER_MIME_BYTES
-            || !self.mime_type.is_empty()
-                && !self
-                    .mime_type
-                    .split_once('/')
-                    .is_some_and(|(type_, subtype)| {
-                        !type_.is_empty()
-                            && !subtype.is_empty()
-                            && type_.bytes().all(is_mime_token)
-                            && subtype.bytes().all(is_mime_token)
-                    })
+            || !self.mime_type.is_empty() && !is_mime_type(&self.mime_type)
             || self.last_modified.unsigned_abs() > 9_007_199_254_740_991
             || self.size as usize > MAX_FILE_PICKER_BYTES
         {
@@ -79,6 +60,23 @@ impl SelectedFileMetadata {
         }
         Ok(())
     }
+}
+
+fn is_basename(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.len() <= MAX_FILE_PICKER_NAME_BYTES
+        && !name
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | ':') || character.is_ascii_control())
+}
+
+fn is_mime_type(value: &str) -> bool {
+    value.split_once('/').is_some_and(|(type_, subtype)| {
+        !type_.is_empty()
+            && !subtype.is_empty()
+            && type_.bytes().all(is_mime_token)
+            && subtype.bytes().all(is_mime_token)
+    })
 }
 
 fn is_mime_token(byte: u8) -> bool {
@@ -196,21 +194,7 @@ impl FilePickerUpdate {
             ));
         }
         match self {
-            Self::Start { files, .. } => {
-                if files.is_empty() || files.len() > MAX_FILE_PICKER_FILES {
-                    return Err(ProtocolError::InvalidPayload("selected file count"));
-                }
-                let mut total = 0usize;
-                for file in files {
-                    file.validate()?;
-                    total = total
-                        .checked_add(file.size as usize)
-                        .ok_or(ProtocolError::InvalidPayload("selected file size"))?;
-                }
-                if total > MAX_FILE_PICKER_BYTES {
-                    return Err(ProtocolError::InvalidPayload("selected file size"));
-                }
-            }
+            Self::Start { files, .. } => validate_files(files),
             Self::Chunk {
                 file_index, bytes, ..
             } => {
@@ -220,11 +204,28 @@ impl FilePickerUpdate {
                 {
                     return Err(ProtocolError::InvalidPayload("selected file chunk"));
                 }
+                Ok(())
             }
-            Self::End { .. } | Self::Canceled { .. } | Self::Failed { .. } => {}
+            Self::End { .. } | Self::Canceled { .. } | Self::Failed { .. } => Ok(()),
         }
-        Ok(())
     }
+}
+
+fn validate_files(files: &[SelectedFileMetadata]) -> Result<(), ProtocolError> {
+    if files.is_empty() || files.len() > MAX_FILE_PICKER_FILES {
+        return Err(ProtocolError::InvalidPayload("selected file count"));
+    }
+    let mut total = 0usize;
+    for file in files {
+        file.validate()?;
+        total = total
+            .checked_add(file.size as usize)
+            .ok_or(ProtocolError::InvalidPayload("selected file size"))?;
+    }
+    if total > MAX_FILE_PICKER_BYTES {
+        return Err(ProtocolError::InvalidPayload("selected file size"));
+    }
+    Ok(())
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -312,33 +313,10 @@ impl FileSelectionAssembler {
                 offset,
                 bytes,
                 ..
-            } => {
-                let Some(files) = self.files.as_mut() else {
-                    return Err(ProtocolError::InvalidPayload("file chunk before start"));
-                };
-                if usize::from(file_index) != self.next_file || self.next_file >= files.len() {
-                    return Err(ProtocolError::InvalidPayload("file chunk order"));
-                }
-                let file = &mut files[self.next_file];
-                if file.bytes.len() != offset as usize
-                    || file.bytes.len().saturating_add(bytes.len()) > file.metadata.size as usize
-                {
-                    return Err(ProtocolError::InvalidPayload("file chunk offset or size"));
-                }
-                file.bytes.extend_from_slice(&bytes);
-                self.skip_empty_files();
-                Ok(None)
-            }
-            FilePickerUpdate::End { .. } => {
-                let Some(files) = self.files.take() else {
-                    return Err(ProtocolError::InvalidPayload("file end before start"));
-                };
-                if self.next_file != files.len() {
-                    return Err(ProtocolError::InvalidPayload("truncated selected file"));
-                }
-                self.finished = true;
-                Ok(Some(FilePickerSelection::Selected(files)))
-            }
+            } => self.append(file_index, offset, &bytes).map(|()| None),
+            FilePickerUpdate::End { .. } => self
+                .finish()
+                .map(|files| Some(FilePickerSelection::Selected(files))),
             FilePickerUpdate::Canceled { .. } if self.files.is_none() => {
                 self.finished = true;
                 Ok(Some(FilePickerSelection::Canceled))
@@ -350,6 +328,35 @@ impl FileSelectionAssembler {
             }
             _ => Err(ProtocolError::InvalidPayload("file picker reply order")),
         }
+    }
+
+    fn append(&mut self, file_index: u8, offset: u32, bytes: &[u8]) -> Result<(), ProtocolError> {
+        let Some(files) = self.files.as_mut() else {
+            return Err(ProtocolError::InvalidPayload("file chunk before start"));
+        };
+        if usize::from(file_index) != self.next_file || self.next_file >= files.len() {
+            return Err(ProtocolError::InvalidPayload("file chunk order"));
+        }
+        let file = &mut files[self.next_file];
+        if file.bytes.len() != offset as usize
+            || file.bytes.len().saturating_add(bytes.len()) > file.metadata.size as usize
+        {
+            return Err(ProtocolError::InvalidPayload("file chunk offset or size"));
+        }
+        file.bytes.extend_from_slice(bytes);
+        self.skip_empty_files();
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Vec<SelectedFile>, ProtocolError> {
+        let Some(files) = self.files.take() else {
+            return Err(ProtocolError::InvalidPayload("file end before start"));
+        };
+        if self.next_file != files.len() {
+            return Err(ProtocolError::InvalidPayload("truncated selected file"));
+        }
+        self.finished = true;
+        Ok(files)
     }
 
     fn skip_empty_files(&mut self) {

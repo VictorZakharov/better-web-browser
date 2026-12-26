@@ -179,6 +179,30 @@ impl<'a> Cursor<'a> {
         Ok(value)
     }
 
+    /// Reads `N` required identifiers in order. Each error names its own field.
+    pub(super) fn nonzero_u64s<const N: usize>(
+        &mut self,
+        fields: [&'static str; N],
+    ) -> Result<[u64; N], MediaProtocolError> {
+        let mut values = [0; N];
+        for (value, field) in values.iter_mut().zip(fields) {
+            *value = self.nonzero_u64(field)?;
+        }
+        Ok(values)
+    }
+
+    /// Reads `N` consecutive values of the same type.
+    pub(super) fn each<T: Copy + Default, const N: usize>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<T, MediaProtocolError>,
+    ) -> Result<[T; N], MediaProtocolError> {
+        let mut values = [T::default(); N];
+        for value in &mut values {
+            *value = read(self)?;
+        }
+        Ok(values)
+    }
+
     pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], MediaProtocolError> {
         Ok(self.take(N)?.try_into().unwrap())
     }
@@ -204,6 +228,18 @@ pub(super) fn require_nonzero(value: u64, field: &'static str) -> Result<(), Med
     (value != 0)
         .then_some(())
         .ok_or(MediaProtocolError::InvalidPayload(field))
+}
+
+/// Writes required identifiers in order. Each error names its own field.
+pub(super) fn vec_nonzero_u64s<const N: usize>(
+    output: &mut Vec<u8>,
+    values: [(u64, &'static str); N],
+) -> Result<(), MediaProtocolError> {
+    for (value, field) in values {
+        require_nonzero(value, field)?;
+        vec_u64(output, value);
+    }
+    Ok(())
 }
 
 pub(super) fn boolean(output: &mut Vec<u8>, value: bool) {

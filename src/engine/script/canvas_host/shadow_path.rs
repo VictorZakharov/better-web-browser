@@ -105,42 +105,8 @@ fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Opti
     if request.len() > 1024 * 1024 {
         return None;
     }
-    let region: Region = serde_json::from_str(request).ok()?;
-    let width = super::source_layer::dimension(args.get(5)?)?;
-    let height = super::source_layer::dimension(args.get(6)?)?;
-    let pixels = (width as usize).checked_mul(height as usize)?;
-    if pixels > MAX_CANVAS_PIXELS
-        || destination.len() != pixels.checked_mul(4)?
-        || region.width == 0
-        || region.height == 0
-        || region.left.checked_add(region.width)? > width
-        || region.top.checked_add(region.height)? > height
-    {
-        return None;
-    }
-    let JsValue::String(kind) = args.get(12)? else {
-        return None;
-    };
-    let opacity = args.get(14)?.as_number()?;
-    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
-        return None;
-    }
-    let mask = match kind.as_str() {
-        "fill" => super::fill::coverage_from_source(request)?,
-        "stroke" => super::path::coverage_from_source(request)?,
-        _ => return None,
-    };
-    if mask.len() != region.width as usize * region.height as usize {
-        return None;
-    }
-    let source = match args.get(13)? {
-        JsValue::Array(channels) => solid_source(channels, opacity, &mask)?,
-        // A gradient's request carries its own opacity.
-        JsValue::String(gradient) => {
-            super::gradient_mask::paint_source(gradient, region.bounds(), mask)?
-        }
-        _ => return None,
-    };
+    let region = admitted_region(args, request, destination.len())?;
+    let source = source_pixels(args, request, &region)?;
     // The final drawing clip is intentionally applied only after generating
     // coverage and shadow, exactly as the ordinary source-layer path does.
     super::source_layer::render_region_in(
@@ -157,6 +123,48 @@ fn render_in(args: &[JsValue], destination: &mut [u8], everywhere: bool) -> Opti
         destination,
         everywhere,
     )
+}
+
+/// The painted region, when it lies inside the canvas whose bitmap has `bytes` bytes.
+fn admitted_region(args: &[JsValue], request: &str, bytes: usize) -> Option<Region> {
+    let region: Region = serde_json::from_str(request).ok()?;
+    let width = super::source_layer::dimension(args.get(5)?)?;
+    let height = super::source_layer::dimension(args.get(6)?)?;
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    let fits = pixels <= MAX_CANVAS_PIXELS
+        && bytes == pixels.checked_mul(4)?
+        && region.width != 0
+        && region.height != 0
+        && region.left.checked_add(region.width)? <= width
+        && region.top.checked_add(region.height)? <= height;
+    fits.then_some(region)
+}
+
+/// The filled or stroked shape in its paint, on transparent pixels of the region's size.
+fn source_pixels(args: &[JsValue], request: &str, region: &Region) -> Option<Vec<u8>> {
+    let JsValue::String(kind) = args.get(12)? else {
+        return None;
+    };
+    let opacity = args.get(14)?.as_number()?;
+    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+        return None;
+    }
+    let mask = match kind.as_str() {
+        "fill" => super::fill::coverage_from_source(request)?,
+        "stroke" => super::path::coverage_from_source(request)?,
+        _ => return None,
+    };
+    if mask.len() != region.width as usize * region.height as usize {
+        return None;
+    }
+    match args.get(13)? {
+        JsValue::Array(channels) => solid_source(channels, opacity, &mask),
+        // A gradient's request carries its own opacity.
+        JsValue::String(gradient) => {
+            super::gradient_mask::paint_source(gradient, region.bounds(), mask)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

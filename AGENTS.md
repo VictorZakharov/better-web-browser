@@ -49,7 +49,7 @@
 - Treat `main` as protected. Never commit or push directly to it, and never bypass branch protection.
 - Start each logical change from an up-to-date `origin/main`: fetch, fast-forward local `main`, then create a focused topic branch.
 - Keep every pull-request branch linear. Rebase onto `origin/main` when it moves; do not merge `main` or another branch into the topic branch. CI's `Linear PR history` check rejects merge commits introduced by a pull request.
-- Keep commits reviewable and scoped to one logical batch. Before pushing, run the relevant local checks plus `./scripts/check-source-size.ps1` and `cargo fmt --all -- --check`. After any change to `Cargo.lock`, also refresh `fuzz/Cargo.lock` (`cargo metadata --manifest-path fuzz/Cargo.toml` without `--locked`) and run `./scripts/test-fuzz-dependencies.ps1` and `./scripts/generate-third-party-notices.ps1 -Check`; CI requires both and the local final gate does not run them.
+- Keep commits reviewable and scoped to one logical batch. Before pushing, run the relevant local checks plus `./scripts/check-source-size.ps1`, `./scripts/check-function-complexity.ps1` and `cargo fmt --all -- --check`. After any change to `Cargo.lock`, also refresh `fuzz/Cargo.lock` (`cargo metadata --manifest-path fuzz/Cargo.toml` without `--locked`) and run `./scripts/test-fuzz-dependencies.ps1` and `./scripts/generate-third-party-notices.ps1 -Check`; CI requires both and the local final gate does not run them.
 - Before handing any pull request to the user for review, run `./scripts/prepare-v8.ps1 -Profile release`, rebuild the local release browser from the final PR head with `cargo build --release --locked --bin better-web-browser`, and report the exact executable path. If the branch changes after that build, rebuild it again before handoff.
 - Push the topic branch, open a pull request, and wait for all required checks. Only the user may merge pull requests; never run `gh pr merge` or enable auto-merge. Stop at "ready to merge" and provide the pull-request link.
 - Write each PR-body prose paragraph and list item on one physical line; let GitHub wrap it responsively. Do not hard-wrap prose at a source-file column limit or use wide fenced blocks for reports. Keep before/after tables compact, and inspect the submitted body for manual line breaks before handoff.
@@ -70,6 +70,11 @@
 - Keep `src/engine/css.rs`, `src/engine/dom.rs`, `src/engine/layout.rs`, `src/engine/page.rs`, `src/windows_app.rs`, `src/engine/script.rs`, and `src/winhttp.rs` as small facades; extend their responsibility-based submodules instead of moving implementation back into the coordinators.
 - Treat files reported above the 400-line target as the next refactor queue. Split high-churn production modules before substantial expansion, and keep low-churn adapters or tests cohesive when a further split would obscure ownership.
 - Split by ownership or responsibility, not arbitrary line ranges. Keep a small coordinating module and move tests, platform adapters, bindings, parsing, or lifecycle policy behind focused interfaces.
+
+## Function complexity
+
+- Keep functions at or below ten branches where that reads better, and split by responsibility: one step or one kind of input per function. A flat `match` with one short arm per case is fine as it is.
+- `./scripts/check-function-complexity.ps1` (run in CI, `-Top 20` lists the worst) limits the branches of the most complex function and the share of code in functions over ten. `clippy.toml` limits Clippy's `cognitive_complexity`. Lower the limits when the code allows it; never raise them to accommodate new code.
 
 ## Automated browser execution
 

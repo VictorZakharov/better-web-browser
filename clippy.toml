@@ -1,0 +1,3 @@
+# The highest value outside tests when the lint was first enabled. Only lower it. Branches as other
+# engines are measured, `match` arms included, are limited by scripts/check-function-complexity.ps1.
+cognitive-complexity-threshold = 18

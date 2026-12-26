@@ -173,24 +173,8 @@ impl Node {
         let Some(host) = root.shadow_host() else {
             return Vec::new();
         };
-        let mut assigned = if matches!(&root.data, NodeData::ShadowRoot(data) if data.manual_slot_assignment)
-        {
-            slot.manual_slot_state
-                .get()
-                .map(|state| {
-                    state
-                        .borrow()
-                        .assigned_nodes
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|node| {
-                            node.parent().is_some_and(|parent| parent.id() == host.id())
-                                && Node::assigned_slot(node)
-                                    .is_some_and(|assigned| assigned.id() == slot.id())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+        let mut assigned = if uses_manual_assignment(&root) {
+            manually_assigned_nodes(slot, &host)
         } else {
             let name = slot.attr("name").unwrap_or_default();
             host.children
@@ -199,8 +183,7 @@ impl Node {
                 .filter(|node| {
                     matches!(node.data, NodeData::Element(_) | NodeData::Text(_))
                         && node.attr("slot").unwrap_or_default() == name
-                        && Node::assigned_slot(node)
-                            .is_some_and(|assigned| assigned.id() == slot.id())
+                        && is_assigned_to(node, slot)
                 })
                 .cloned()
                 .collect::<Vec<_>>()
@@ -232,27 +215,10 @@ impl Node {
         // The HTML algorithm returns before changing manual assignment state when this
         // slot is not in a shadow tree using manual slot assignment.
         let root = Node::tree_root(slot);
-        if !matches!(&root.data, NodeData::ShadowRoot(data) if data.manual_slot_assignment) {
+        if !uses_manual_assignment(&root) {
             return Vec::new();
         }
-        let state = slot
-            .manual_slot_state
-            .get_or_init(|| RefCell::new(ManualSlotState::default()));
-        let previous = std::mem::take(&mut state.borrow_mut().assigned_nodes);
-        for node in previous.into_iter().filter_map(|node| node.upgrade()) {
-            let current = node
-                .manual_slot_state
-                .get_or_init(|| RefCell::new(ManualSlotState::default()));
-            let mut current = current.borrow_mut();
-            if current
-                .assigned_slot
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|assigned| assigned.id() == slot.id())
-            {
-                current.assigned_slot = None;
-            }
-        }
+        release_manual_nodes(slot);
         let mut affected = vec![slot.clone()];
         let mut seen = HashSet::new();
         let mut assigned = Vec::new();
@@ -262,9 +228,7 @@ impl Node {
             {
                 continue;
             }
-            let current = node
-                .manual_slot_state
-                .get_or_init(|| RefCell::new(ManualSlotState::default()));
+            let current = manual_state(node);
             let prior_slot = current
                 .borrow()
                 .assigned_slot
@@ -285,7 +249,7 @@ impl Node {
             current.borrow_mut().assigned_slot = Some(Rc::downgrade(slot));
             assigned.push(Rc::downgrade(node));
         }
-        state.borrow_mut().assigned_nodes = assigned;
+        manual_state(slot).borrow_mut().assigned_nodes = assigned;
         for changed in &affected {
             changed.mark_mutated();
         }
@@ -392,6 +356,51 @@ impl Iterator for ComposedDescendants {
                 .extend(node.children.borrow().iter().rev().cloned());
         }
         Some(node)
+    }
+}
+
+fn uses_manual_assignment(root: &NodeRef) -> bool {
+    matches!(&root.data, NodeData::ShadowRoot(data) if data.manual_slot_assignment)
+}
+
+fn manual_state(node: &NodeRef) -> &RefCell<ManualSlotState> {
+    node.manual_slot_state
+        .get_or_init(|| RefCell::new(ManualSlotState::default()))
+}
+
+fn is_assigned_to(node: &NodeRef, slot: &NodeRef) -> bool {
+    Node::assigned_slot(node).is_some_and(|assigned| assigned.id() == slot.id())
+}
+
+fn manually_assigned_nodes(slot: &NodeRef, host: &NodeRef) -> Vec<NodeRef> {
+    let Some(state) = slot.manual_slot_state.get() else {
+        return Vec::new();
+    };
+    state
+        .borrow()
+        .assigned_nodes
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|node| {
+            node.parent().is_some_and(|parent| parent.id() == host.id())
+                && is_assigned_to(node, slot)
+        })
+        .collect()
+}
+
+/// Empties the slot's manual assignment and forgets the slot in the nodes that still name it.
+fn release_manual_nodes(slot: &NodeRef) {
+    let previous = std::mem::take(&mut manual_state(slot).borrow_mut().assigned_nodes);
+    for node in previous.into_iter().filter_map(|node| node.upgrade()) {
+        let mut current = manual_state(&node).borrow_mut();
+        if current
+            .assigned_slot
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|assigned| assigned.id() == slot.id())
+        {
+            current.assigned_slot = None;
+        }
     }
 }
 

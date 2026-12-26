@@ -1,6 +1,9 @@
 use super::*;
 
+mod page;
 mod presentation;
+mod services;
+mod state;
 mod transfer;
 use crate::limits::{
     MAX_RENDERER_FETCH_BATCH_BODY_BYTES, MAX_RENDERER_FETCH_BATCH_METADATA_BYTES,
@@ -13,6 +16,19 @@ use crate::renderer_protocol::{
 };
 use crate::storage::{StorageAreaKind, StorageAreaSnapshot};
 
+impl IncomingFetchBatch {
+    fn expects(&self, batch_id: u64, request: &FetchRequestHead) -> bool {
+        self.batch_id == batch_id
+            && self.document == request.document
+            && self.active.is_none()
+            && self.requests.len() < self.expected
+            && !self
+                .requests
+                .iter()
+                .any(|existing| existing.head.request_id == request.request_id)
+    }
+}
+
 impl Broker {
     pub(super) fn process_document_message(
         &mut self,
@@ -20,59 +36,70 @@ impl Broker {
     ) -> Result<(), ProtocolError> {
         self.note_renderer_activity();
         match message {
+            RendererMessage::FetchBatchStart { .. }
+            | RendererMessage::FetchRequestStart { .. }
+            | RendererMessage::FetchRequestChunk(_)
+            | RendererMessage::FetchRequestEnd(_)
+            | RendererMessage::FetchRequestAbort { .. }
+            | RendererMessage::FetchResponseConsumed { .. } => self.process_fetch_message(message),
+            RendererMessage::PresentationStart { .. }
+            | RendererMessage::PresentationChunk(_)
+            | RendererMessage::PresentationEnd { .. } => self.process_presentation_message(message),
+            RendererMessage::RuntimeUpdate(_)
+            | RendererMessage::DocumentFailed { .. }
+            | RendererMessage::NavigationRequested { .. }
+            | RendererMessage::PointerCursor(_)
+            | RendererMessage::ScrollCompleted { .. }
+            | RendererMessage::TextSelectionUpdate(_)
+            | RendererMessage::FullscreenRequest(_)
+            | RendererMessage::PointerLockRequest(_)
+            | RendererMessage::WakeLockRequest(_) => self.process_page_message(message),
+            RendererMessage::CookieMutation(_)
+            | RendererMessage::PolicyMutation(_)
+            | RendererMessage::StorageMutation(_)
+            | RendererMessage::StateSnapshotApplied(_) => self.process_state_message(message),
+            _ => self.process_service_message(message),
+        }
+    }
+
+    fn process_fetch_message(&mut self, message: RendererMessage) -> Result<(), ProtocolError> {
+        match message {
             RendererMessage::FetchBatchStart {
                 document,
                 batch_id,
                 request_count,
-            } => self.begin_fetch_batch(document, batch_id, request_count)?,
+            } => self.begin_fetch_batch(document, batch_id, request_count),
             RendererMessage::FetchRequestStart { batch_id, request } => {
-                self.begin_fetch_request(batch_id, request)?;
+                self.begin_fetch_request(batch_id, request)
             }
             RendererMessage::FetchRequestChunk(chunk) => {
-                self.active_fetch_request()?.body.push(chunk)?
+                self.active_fetch_request()?.body.push(chunk)
             }
-            RendererMessage::FetchRequestEnd(request_id) => {
-                self.finish_fetch_request(request_id)?;
-            }
+            RendererMessage::FetchRequestEnd(request_id) => self.finish_fetch_request(request_id),
             RendererMessage::FetchRequestAbort {
                 document,
                 request_id,
-            } => {
-                let owns_document = self.active_document == Some(document)
-                    || self.retired_document == Some(document);
-                if !owns_document {
-                    return Err(ProtocolError::InvalidPayload(
-                        "renderer Fetch abort document",
-                    ));
-                }
-                if self.active_document == Some(document) {
-                    self.resources().fetch_flow.retire(document, request_id);
-                    self.emit_event(RendererEvent::FetchAbort {
-                        document,
-                        request_id,
-                    })?;
-                }
-            }
+            } => self.abort_fetch_request(document, request_id),
             RendererMessage::FetchResponseConsumed {
                 document,
                 request_id,
                 total,
-            } => {
-                if self.active_document == Some(document) {
-                    self.resources()
-                        .fetch_flow
-                        .consume(document, request_id, total)
-                        .map_err(|_| ProtocolError::InvalidPayload("Fetch consumption credit"))?;
-                } else if self.retired_document != Some(document) {
-                    return Err(ProtocolError::InvalidPayload("Fetch consumption document"));
-                }
-            }
+            } => self.consume_fetch_response(document, request_id, total),
+            _ => Err(ProtocolError::InvalidPayload("renderer document message")),
+        }
+    }
+
+    fn process_presentation_message(
+        &mut self,
+        message: RendererMessage,
+    ) -> Result<(), ProtocolError> {
+        match message {
             RendererMessage::PresentationStart {
                 document,
                 revision,
                 total_length,
                 encode_micros,
-            } => self.begin_presentation(document, revision, total_length, encode_micros)?,
+            } => self.begin_presentation(document, revision, total_length, encode_micros),
             RendererMessage::PresentationChunk(chunk) => self
                 .incoming_presentation
                 .as_mut()
@@ -80,239 +107,61 @@ impl Broker {
                     "unsolicited presentation chunk",
                 ))?
                 .body
-                .push(chunk)?,
+                .push(chunk),
             RendererMessage::PresentationEnd { document, revision } => {
-                self.finish_presentation(document, revision)?;
+                self.finish_presentation(document, revision)
             }
-            RendererMessage::RuntimeUpdate(update) => {
-                if self.active_document == Some(update.document) {
-                    self.emit_event(RendererEvent::RuntimeUpdate(update))?;
-                }
-            }
-            RendererMessage::DocumentFailed { document, detail } => {
-                if self.active_document == Some(document) {
-                    // Retire browser-to-renderer work before publishing the failure to the UI;
-                    // otherwise the UI can enqueue a state correction for a runtime already gone.
-                    self.document_load_deadline = None;
-                    self.active_document = None;
-                    self.retired_document = None;
-                    self.outgoing_fetch.clear();
-                    self.resources().fetch_flow.clear();
-                    self.fetch_response_streaming.clear();
-                    self.resources().state_updates.discard_document(document);
-                    if self
-                        .outgoing_state_update
-                        .as_ref()
-                        .is_some_and(|update| update.document == document)
-                    {
-                        self.outgoing_state_update = None;
-                        self.resources().state_updates.complete();
-                    }
-                    self.emit_event(RendererEvent::DocumentFailed { document, detail })?;
-                }
-            }
-            RendererMessage::NavigationRequested {
+            _ => Err(ProtocolError::InvalidPayload("renderer document message")),
+        }
+    }
+
+    /// Publishes an event of the active document; one from a replaced document is stale.
+    fn emit_active(
+        &mut self,
+        document: DocumentId,
+        event: RendererEvent,
+    ) -> Result<(), ProtocolError> {
+        if self.active_document == Some(document) {
+            self.emit_event(event)?;
+        }
+        Ok(())
+    }
+
+    fn abort_fetch_request(
+        &mut self,
+        document: DocumentId,
+        request_id: u64,
+    ) -> Result<(), ProtocolError> {
+        let owns_document =
+            self.active_document == Some(document) || self.retired_document == Some(document);
+        if !owns_document {
+            return Err(ProtocolError::InvalidPayload(
+                "renderer Fetch abort document",
+            ));
+        }
+        if self.active_document == Some(document) {
+            self.resources().fetch_flow.retire(document, request_id);
+            self.emit_event(RendererEvent::FetchAbort {
                 document,
-                url,
-                disposition,
-                cause,
-            } => {
-                if self.active_document == Some(document) {
-                    self.document_load_deadline = None;
-                    self.emit_event(RendererEvent::NavigationRequested {
-                        document,
-                        url,
-                        disposition,
-                        cause,
-                    })?;
-                }
-            }
-            RendererMessage::PointerCursor(result) => {
-                let result = result.validate()?;
-                if self.active_document == Some(result.document) {
-                    self.emit_event(RendererEvent::PointerCursor(result))?;
-                }
-            }
-            RendererMessage::ScrollCompleted { document, sequence } => {
-                if self.active_document == Some(document) {
-                    self.emit_event(RendererEvent::ScrollCompleted { document, sequence })?;
-                }
-            }
-            RendererMessage::TextSelectionUpdate(update) => {
-                update.validate()?;
-                if self.active_document == Some(update.document) {
-                    self.emit_event(RendererEvent::TextSelectionUpdate(update))?;
-                }
-            }
-            RendererMessage::FullscreenRequest(request) => {
-                let request = request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::FullscreenRequested(request))?;
-                }
-            }
-            RendererMessage::PointerLockRequest(request) => {
-                let request = request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::PointerLockRequested(request))?;
-                }
-            }
-            RendererMessage::WakeLockRequest(request) => {
-                let request = request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::WakeLockRequested(request))?;
-                }
-            }
-            RendererMessage::CookieMutation(mutation) => {
-                if self.active_document != Some(mutation.document) {
-                    // Cancellation and pipe delivery can race. A well-formed mutation from the
-                    // replaced document has no authority, but it is not a renderer violation.
-                    return Ok(());
-                }
-                mutation.validate()?;
-                self.emit_event(RendererEvent::CookieMutation(mutation))?;
-            }
-            RendererMessage::PolicyMutation(mutation) => {
-                if self.active_document != Some(mutation.document) {
-                    return Ok(());
-                }
-                mutation.validate()?;
-                self.emit_event(RendererEvent::PolicyMutation(mutation))?;
-            }
-            RendererMessage::StorageMutation(request) => {
-                if self.active_document != Some(request.document) {
-                    return Ok(());
-                }
-                request.validate()?;
-                self.emit_event(RendererEvent::StorageMutation(request))?;
-            }
-            RendererMessage::BroadcastCommand(command) => {
-                if self.active_document == Some(command.document) {
-                    command.validate()?;
-                    self.emit_event(RendererEvent::BroadcastCommand(command))?;
-                }
-            }
-            RendererMessage::WebSocketCommand(command) => {
-                command.validate()?;
-                if self.active_document == Some(command.document) {
-                    self.emit_event(RendererEvent::WebSocketCommand(command))?;
-                }
-            }
-            RendererMessage::DatabaseCommand(command) => {
-                command.validate()?;
-                if self.active_document == Some(command.document) {
-                    self.emit_event(RendererEvent::DatabaseCommand(command))?;
-                }
-            }
-            RendererMessage::SpeechRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::SpeechRequest(request))?;
-                }
-            }
-            RendererMessage::NotificationRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::NotificationRequest(request))?;
-                }
-            }
-            RendererMessage::ProtocolHandlerRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::ProtocolHandlerRequest(request))?;
-                }
-            }
-            RendererMessage::PermissionRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::PermissionRequest(request))?;
-                }
-            }
-            RendererMessage::GeolocationRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::GeolocationRequest(request))?;
-                }
-            }
-            RendererMessage::MediaDeviceRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::MediaDeviceRequest(request))?;
-                }
-            }
-            RendererMessage::MediaCaptureRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::MediaCaptureRequest(request))?;
-                }
-            }
-            RendererMessage::SensorRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::SensorRequest(request))?;
-                }
-            }
-            RendererMessage::ClipboardRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::ClipboardRequest(request))?;
-                }
-            }
-            RendererMessage::WorkerServiceRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::WorkerServiceRequest(request))?;
-                }
-            }
-            RendererMessage::PeerSocketCommand(command) => {
-                command.validate()?;
-                if self.active_document == Some(command.document) {
-                    self.emit_event(RendererEvent::PeerSocketCommand(command))?;
-                }
-            }
-            RendererMessage::CredentialRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::CredentialRequest(request))?;
-                }
-            }
-            RendererMessage::DeviceRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::DeviceRequest(request))?;
-                }
-            }
-            RendererMessage::FilePickerRequest(request) => {
-                request.validate()?;
-                if self.active_document == Some(request.document) {
-                    self.emit_event(RendererEvent::FilePickerRequest(request))?;
-                }
-            }
-            RendererMessage::StateSnapshotApplied(applied) => {
-                applied.validate()?;
-                if self.active_document != Some(applied.document) {
-                    return Ok(());
-                }
-                let Some(outgoing) = self.outgoing_state_update.as_ref() else {
-                    // Cancellation can retire a document after the child has written its final
-                    // acknowledgement. With no browser transfer awaiting it, the stale receipt
-                    // grants no authority and can be discarded safely.
-                    return if self.active_document == Some(applied.document) {
-                        Err(ProtocolError::InvalidPayload(
-                            "unsolicited state snapshot acknowledgement",
-                        ))
-                    } else {
-                        Ok(())
-                    };
-                };
-                if !outgoing.messages.is_empty() || outgoing.acknowledgement != applied {
-                    return Err(ProtocolError::InvalidPayload(
-                        "state snapshot acknowledgement",
-                    ));
-                }
-                self.outgoing_state_update = None;
-                self.resources().state_updates.complete();
-            }
-            _ => return Err(ProtocolError::InvalidPayload("renderer document message")),
+                request_id,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn consume_fetch_response(
+        &mut self,
+        document: DocumentId,
+        request_id: u64,
+        total: u32,
+    ) -> Result<(), ProtocolError> {
+        if self.active_document == Some(document) {
+            self.resources()
+                .fetch_flow
+                .consume(document, request_id, total)
+                .map_err(|_| ProtocolError::InvalidPayload("Fetch consumption credit"))?;
+        } else if self.retired_document != Some(document) {
+            return Err(ProtocolError::InvalidPayload("Fetch consumption document"));
         }
         Ok(())
     }
@@ -359,15 +208,7 @@ impl Broker {
             .incoming_fetch
             .as_mut()
             .ok_or(ProtocolError::InvalidPayload("unsolicited Fetch request"))?;
-        if batch.batch_id != batch_id
-            || batch.document != request.document
-            || batch.active.is_some()
-            || batch.requests.len() >= batch.expected
-            || batch
-                .requests
-                .iter()
-                .any(|existing| existing.head.request_id == request.request_id)
-        {
+        if !batch.expects(batch_id, &request) {
             return Err(ProtocolError::InvalidPayload(
                 "renderer Fetch request order",
             ));

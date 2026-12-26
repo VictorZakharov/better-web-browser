@@ -104,42 +104,11 @@ impl PendingRendererInputs {
     }
 
     pub(super) fn enqueue(&mut self, input: DocumentInput) -> QueueResult {
-        if let (DocumentInput::Wheel(wheel), Some(DocumentInput::Scroll(pending))) =
-            (&input, self.inputs.back())
-            && wheel.document == pending.document
-            && pending.x == 0.0
-        {
-            // The wheel carries the browser's newer viewport Y. CSSOM View queues
-            // one document scroll event for the next rendering update, so the
-            // unsent position need not block this discrete, cancelable input.
-            // A preceding discrete input remains an ordering barrier.
-            self.inputs.pop_back();
+        self.drop_superseded_scroll(&input);
+        if let Some(result) = self.coalesce_wheel(&input) {
+            return result;
         }
-        if let DocumentInput::Wheel(newer) = &input
-            && let Some(index) =
-                wheel::coalescible_index(&self.inputs, newer, self.wheel_coalescing_floor)
-            && let Some(DocumentInput::Wheel(older)) = self.inputs.remove(index)
-        {
-            self.compact_continuous_tail();
-            self.inputs
-                .push_back(DocumentInput::Wheel(wheel::merge(&older, newer)));
-            return QueueResult::WheelCoalesced(older.sequence);
-        }
-        if let (DocumentInput::Pointer(newer), Some(DocumentInput::Pointer(previous))) =
-            (&input, self.inputs.back_mut())
-            && newer.phase == PointerPhase::LockedMove
-            && previous.phase == PointerPhase::LockedMove
-            && newer.document == previous.document
-            && newer.target == previous.target
-            && newer.buttons == previous.buttons
-            && newer.modifiers == previous.modifiers
-        {
-            // Relative movement is additive, unlike ordinary absolute mousemove.
-            // Losing a delta under renderer backpressure would rotate a game camera
-            // less than the user's actual motion.
-            previous.x = (previous.x + newer.x).clamp(-16_777_216.0, 16_777_216.0);
-            previous.y = (previous.y + newer.y).clamp(-16_777_216.0, 16_777_216.0);
-            previous.sequence = newer.sequence;
+        if self.coalesce_locked_move(&input) {
             return QueueResult::Coalesced;
         }
         if self
@@ -150,23 +119,7 @@ impl PendingRendererInputs {
             *self.inputs.back_mut().expect("pending input exists") = input;
             return QueueResult::Coalesced;
         }
-        // Alternating move/scroll updates still describe replaceable state. Search only the
-        // current continuous run so a click, key, focus, or lifecycle input remains an ordering
-        // barrier.
-        let mut compact = None;
-        for (index, pending) in self.inputs.iter().enumerate().rev() {
-            if !is_continuous(pending) {
-                break;
-            }
-            if pointer_barrier(&input, pending) {
-                break;
-            }
-            if can_compact_across(&input, pending) {
-                compact = Some(index);
-                break;
-            }
-        }
-        if let Some(index) = compact {
+        if let Some(index) = self.compactible_index(&input) {
             self.inputs.remove(index);
             self.inputs.push_back(input);
             return QueueResult::Coalesced;
@@ -190,6 +143,70 @@ impl PendingRendererInputs {
         }
         self.inputs.push_back(input);
         QueueResult::Queued
+    }
+
+    fn drop_superseded_scroll(&mut self, input: &DocumentInput) {
+        if let (DocumentInput::Wheel(wheel), Some(DocumentInput::Scroll(pending))) =
+            (input, self.inputs.back())
+            && wheel.document == pending.document
+            && pending.x == 0.0
+        {
+            // The wheel carries the browser's newer viewport Y. CSSOM View queues
+            // one document scroll event for the next rendering update, so the
+            // unsent position need not block this discrete, cancelable input.
+            // A preceding discrete input remains an ordering barrier.
+            self.inputs.pop_back();
+        }
+    }
+
+    fn coalesce_wheel(&mut self, input: &DocumentInput) -> Option<QueueResult> {
+        if let DocumentInput::Wheel(newer) = input
+            && let Some(index) =
+                wheel::coalescible_index(&self.inputs, newer, self.wheel_coalescing_floor)
+            && let Some(DocumentInput::Wheel(older)) = self.inputs.remove(index)
+        {
+            self.compact_continuous_tail();
+            self.inputs
+                .push_back(DocumentInput::Wheel(wheel::merge(&older, newer)));
+            return Some(QueueResult::WheelCoalesced(older.sequence));
+        }
+        None
+    }
+
+    fn coalesce_locked_move(&mut self, input: &DocumentInput) -> bool {
+        if let (DocumentInput::Pointer(newer), Some(DocumentInput::Pointer(previous))) =
+            (input, self.inputs.back_mut())
+            && newer.phase == PointerPhase::LockedMove
+            && previous.phase == PointerPhase::LockedMove
+            && newer.document == previous.document
+            && newer.target == previous.target
+            && newer.buttons == previous.buttons
+            && newer.modifiers == previous.modifiers
+        {
+            // Relative movement is additive, unlike ordinary absolute mousemove.
+            // Losing a delta under renderer backpressure would rotate a game camera
+            // less than the user's actual motion.
+            previous.x = (previous.x + newer.x).clamp(-16_777_216.0, 16_777_216.0);
+            previous.y = (previous.y + newer.y).clamp(-16_777_216.0, 16_777_216.0);
+            previous.sequence = newer.sequence;
+            return true;
+        }
+        false
+    }
+
+    /// Alternating move/scroll updates still describe replaceable state. Search only the
+    /// current continuous run so a click, key, focus, or lifecycle input remains an ordering
+    /// barrier.
+    fn compactible_index(&self, input: &DocumentInput) -> Option<usize> {
+        for (index, pending) in self.inputs.iter().enumerate().rev() {
+            if !is_continuous(pending) || pointer_barrier(input, pending) {
+                return None;
+            }
+            if can_compact_across(input, pending) {
+                return Some(index);
+            }
+        }
+        None
     }
 
     /// Replaceable state that an absorbed wheel used to separate is now one

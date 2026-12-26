@@ -33,8 +33,3 @@ pub(super) fn parse_flex_direction(value: &str) -> Option<FlexDirection> {
         _ => None,
     }
 }
-
-pub(in crate::engine::css) fn parse_text_spacing(value: &str, font_size: f32) -> Option<f32> {
-    values::text_spacing::SpacingValue::parse(value)
-        .map(|value| value.resolve(font_size, font_size, font_size, font_size))
-}

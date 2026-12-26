@@ -31,6 +31,22 @@ struct Remembered {
     style: Arc<ComputedStyle>,
 }
 
+impl Remembered {
+    fn has_inputs(&self, version: u64, viewport: (f32, f32), matching: &[&Rule]) -> bool {
+        self.version == version
+            && (self.viewport == viewport || !self.reads.viewport)
+            && self.rules.len() == matching.len()
+            && std::iter::zip(&self.rules, matching).all(|((data, rank), now)| {
+                Rc::as_ptr(data) == now.data_ptr() && *rank == now.layer_rank
+            })
+    }
+}
+
+/// Shadow and `@scope` rules also depend on where their roots are.
+fn depends_on_other_roots(rule: &Rule) -> bool {
+    !matches!(rule.scope, RuleScope::Document) || !rule.css_scopes.is_empty() || rule.part.is_some()
+}
+
 /// What every style of a set depends on.
 #[derive(Clone)]
 struct Inputs {
@@ -191,12 +207,7 @@ impl StyleSet {
         matching: &[&Rule],
         cascade: impl Fn() -> ComputedStyle,
     ) -> Arc<ComputedStyle> {
-        // Shadow and `@scope` rules also depend on where their roots are.
-        if matching.iter().any(|rule| {
-            !matches!(rule.scope, RuleScope::Document)
-                || !rule.css_scopes.is_empty()
-                || rule.part.is_some()
-        }) {
+        if matching.iter().any(|rule| depends_on_other_roots(rule)) {
             return Arc::new(cascade());
         }
         let key = (node.id(), pseudo);
@@ -206,13 +217,9 @@ impl StyleSet {
         self.sync_remembered_inputs(&mut remembered);
         let entry = remembered.elements.remove(&key);
         if let Some(mut entry) = entry {
-            let same_inputs = entry.version == version
-                && (entry.viewport == viewport || !entry.reads.viewport)
-                && entry.rules.len() == matching.len()
-                && std::iter::zip(&entry.rules, matching).all(|((data, rank), now)| {
-                    Rc::as_ptr(data) == now.data_ptr() && *rank == now.layer_rank
-                });
-            if same_inputs && self.adopt_parent(&mut remembered, &mut entry, parent) {
+            if entry.has_inputs(version, viewport, matching)
+                && self.adopt_parent(&mut remembered, &mut entry, parent)
+            {
                 let style = Arc::clone(&entry.style);
                 #[cfg(debug_assertions)]
                 assert_eq!(

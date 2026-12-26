@@ -29,39 +29,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             );
             return BlockMetrics::flowing_to(bottom);
         };
-        let original_style = self.styles.get(node).clone();
-        // Flexbox cross-axis alignment stretches heights only in row containers.
-        // Column widths are resolved by layout_flex_column; their available height
-        // remains a percentage basis, not an instruction to stretch every child.
-        let stretched_sizes = containing_height
-            .filter(|_| {
-                container_style.flex_direction.is_row()
-                    && original_style
-                        .align_self
-                        .unwrap_or(container_style.align_items)
-                        == AlignItems::Stretch
-                    && original_style.height == Length::Auto
-                    && original_style.margin.top != Length::Auto
-                    && original_style.margin.bottom != Length::Auto
-            })
-            .map(|cross_size| {
-                let margins = original_style
-                    .margin
-                    .resolve(percentage_basis, original_style.font_size);
-                let border = original_style
-                    .border_width
-                    .resolve(percentage_basis, original_style.font_size);
-                let padding = original_style
-                    .padding
-                    .resolve(percentage_basis, original_style.font_size);
-                let border_box = (cross_size - margins.vertical()).max(0.0);
-                (
-                    border_box,
-                    (border_box - border.vertical() - padding.vertical()).max(0.0),
-                )
-            });
-        let tag = node.tag_name().unwrap_or_default();
-        if !matches!(tag, "img" | "image" | "input" | "textarea" | "svg") {
+        let style = self.styles.get(node);
+        let edges = ItemEdges::resolve(style, percentage_basis);
+        let stretched_sizes =
+            containing_height.and_then(|height| edges.stretched(style, container_style, height));
+        if !matches!(
+            node.tag_name(),
+            Some("img" | "image" | "input" | "textarea" | "svg")
+        ) {
             return self.layout_block_with_content_height(
                 node,
                 x,
@@ -75,80 +50,109 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 used_content_height.or_else(|| stretched_sizes.map(|(_, content)| content)),
             );
         }
+        let ItemEdges {
+            border, padding, ..
+        } = edges;
+        let heights = used_content_height
+            .map(|content| (content + border.vertical() + padding.vertical(), content))
+            .or(stretched_sizes);
+        let style = edges.atomic_item_style(style, width, heights);
+        let atoms = self.collect_atomic_item(
+            node,
+            &style,
+            InlineContainingBlock {
+                width,
+                height: containing_height,
+            },
+        );
+        let bottom = self.layout_inline_atoms(&atoms, x, y, width, &style, &mut None, false);
+        BlockMetrics::flowing_to(bottom)
+    }
 
-        let mut style = original_style;
-        let margin = style.margin.resolve(percentage_basis, style.font_size);
-        let border = style
-            .border_width
-            .resolve(percentage_basis, style.font_size);
-        let padding = style.padding.resolve(percentage_basis, style.font_size);
-        let border_box_width = (width - margin.horizontal()).max(1.0);
+    fn collect_atomic_item(
+        &self,
+        node: &NodeRef,
+        style: &ComputedStyle,
+        containing_block: InlineContainingBlock,
+    ) -> Vec<InlineAtom> {
+        let mut atoms = Vec::new();
+        match node.tag_name() {
+            Some("img" | "image") => self.collect_image(node, style, &mut atoms, containing_block),
+            Some("input") if is_image_button(node) => {
+                self.collect_image(node, style, &mut atoms, containing_block)
+            }
+            Some("input" | "textarea") => {
+                self.collect_input(node, style, &mut atoms, containing_block)
+            }
+            Some("svg") => self.collect_svg(node, style, &mut atoms, containing_block),
+            _ => {}
+        }
+        atoms
+    }
+}
+
+struct ItemEdges {
+    margin: ResolvedEdges,
+    border: ResolvedEdges,
+    padding: ResolvedEdges,
+}
+
+impl ItemEdges {
+    fn resolve(style: &ComputedStyle, basis: f32) -> Self {
+        Self {
+            margin: style.margin.resolve(basis, style.font_size),
+            border: style.border_width.resolve(basis, style.font_size),
+            padding: style.padding.resolve(basis, style.font_size),
+        }
+    }
+
+    /// The border-box and content heights of an item that fills a line of this cross size.
+    ///
+    /// Flexbox cross-axis alignment stretches heights only in row containers.
+    /// Column widths are resolved by layout_flex_column; their available height
+    /// remains a percentage basis, not an instruction to stretch every child.
+    fn stretched(
+        &self,
+        style: &ComputedStyle,
+        container_style: &ComputedStyle,
+        cross_size: f32,
+    ) -> Option<(f32, f32)> {
+        let stretches = container_style.flex_direction.is_row()
+            && style.align_self.unwrap_or(container_style.align_items) == AlignItems::Stretch
+            && style.height == Length::Auto
+            && style.margin.top != Length::Auto
+            && style.margin.bottom != Length::Auto;
+        stretches.then(|| {
+            let border_box = (cross_size - self.margin.vertical()).max(0.0);
+            (
+                border_box,
+                (border_box - self.border.vertical() - self.padding.vertical()).max(0.0),
+            )
+        })
+    }
+
+    /// The style of a replaced item or control, with its resolved flex size as its own.
+    /// `heights` are its border-box and content heights, when the line decides them.
+    fn atomic_item_style(
+        &self,
+        style: &ComputedStyle,
+        width: f32,
+        heights: Option<(f32, f32)>,
+    ) -> ComputedStyle {
+        let mut style = style.clone();
+        let border_box_width = (width - self.margin.horizontal()).max(1.0);
         style.width = Length::Px(if style.box_sizing == BoxSizing::BorderBox {
             border_box_width
         } else {
-            (border_box_width - border.horizontal() - padding.horizontal()).max(1.0)
+            (border_box_width - self.border.horizontal() - self.padding.horizontal()).max(1.0)
         });
-        if let Some((border_box, content)) = used_content_height
-            .map(|content| (content + border.vertical() + padding.vertical(), content))
-            .or(stretched_sizes)
-        {
+        if let Some((border_box, content)) = heights {
             style.height = Length::Px(if style.box_sizing == BoxSizing::BorderBox {
                 border_box
             } else {
                 content
             });
         }
-
-        let mut atoms = Vec::new();
-        match tag {
-            "img" | "image" => self.collect_image(
-                node,
-                &style,
-                None,
-                &mut atoms,
-                InlineContainingBlock {
-                    width,
-                    height: containing_height,
-                },
-            ),
-            "input"
-                if node
-                    .attr("type")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
-                    && node.attr("src").is_some_and(|src| !src.trim().is_empty()) =>
-            {
-                self.collect_image(
-                    node,
-                    &style,
-                    None,
-                    &mut atoms,
-                    InlineContainingBlock {
-                        width,
-                        height: containing_height,
-                    },
-                )
-            }
-            "input" | "textarea" => self.collect_input(
-                node,
-                &style,
-                &mut atoms,
-                InlineContainingBlock {
-                    width,
-                    height: containing_height,
-                },
-            ),
-            "svg" => self.collect_svg(
-                node,
-                &style,
-                &mut atoms,
-                InlineContainingBlock {
-                    width,
-                    height: containing_height,
-                },
-            ),
-            _ => {}
-        }
-        let bottom = self.layout_inline_atoms(&atoms, x, y, width, &style, &mut None, false);
-        BlockMetrics::flowing_to(bottom)
+        style
     }
 }

@@ -39,8 +39,7 @@ impl WebGl {
     }
 
     pub(super) fn uniform_block_property(&mut self, c: &Command, program: u32) -> Result<Value> {
-        let index = c.u(1)?;
-        let pname = c.u(2)?;
+        let [index, pname] = c.unsigned(1)?;
         if ![0x8a3f, 0x8a40, 0x8a42, 0x8a43, 0x8a44, 0x8a46].contains(&pname) {
             return Err(gl::INVALID_ENUM);
         }
@@ -53,25 +52,7 @@ impl WebGl {
             .ok_or(gl::INVALID_OPERATION)?
             .uniform_block_query;
         if pname == 0x8a43 {
-            let mut count = 0;
-            unsafe { function(program, index, 0x8a42, &mut count) };
-            self.driver_result()?;
-            let uniforms = program_count(program, gl::ACTIVE_UNIFORMS)?;
-            if count < 0 || count as u32 > uniforms {
-                return Err(gl::INVALID_OPERATION);
-            }
-            let mut values = vec![0; count as usize];
-            if count != 0 {
-                unsafe { function(program, index, pname, values.as_mut_ptr()) };
-            }
-            self.driver_result()?;
-            if values
-                .iter()
-                .any(|value| *value < 0 || *value as u32 >= uniforms)
-            {
-                return Err(gl::INVALID_OPERATION);
-            }
-            return Ok(json!(values));
+            return self.block_uniforms(program, index);
         }
         let mut value = 0;
         unsafe { function(program, index, pname, &mut value) };
@@ -81,5 +62,33 @@ impl WebGl {
         } else {
             json!(value)
         })
+    }
+
+    /// The indices of the uniforms in a block, checked against the program's own count.
+    fn block_uniforms(&mut self, program: u32, index: u32) -> Result<Value> {
+        let function = self
+            .core
+            .as_ref()
+            .ok_or(gl::INVALID_OPERATION)?
+            .uniform_block_query;
+        let mut count = 0;
+        unsafe { function(program, index, 0x8a42, &mut count) };
+        self.driver_result()?;
+        let uniforms = program_count(program, gl::ACTIVE_UNIFORMS)?;
+        if count < 0 || count as u32 > uniforms {
+            return Err(gl::INVALID_OPERATION);
+        }
+        let mut values = vec![0; count as usize];
+        if count != 0 {
+            unsafe { function(program, index, 0x8a43, values.as_mut_ptr()) };
+        }
+        self.driver_result()?;
+        if values
+            .iter()
+            .any(|value| *value < 0 || *value as u32 >= uniforms)
+        {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok(json!(values))
     }
 }

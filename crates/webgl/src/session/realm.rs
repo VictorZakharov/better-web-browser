@@ -204,44 +204,59 @@ impl Contexts {
         if let Some(payload) = bytes.as_ref()
             && command_batch::Pending::upload_candidate(command, payload.len())
         {
-            if !self.pending.upload_fits(payload.len()) {
-                self.submit_pending();
-            }
-            // Submission can retire a lost owner before the next allocation.
-            if !self.live.contains(&id) {
-                return json!({"lost":true});
-            }
-            self.sync_replies.remove(id);
-            self.pending
-                .push_upload(id, command, bytes.unwrap().into_owned());
-            if self.pending.full() {
-                self.submit_pending();
-            }
-            return if self.live.contains(&id) {
-                Value::Null
-            } else {
-                json!({"lost":true})
-            };
+            return self.queue_upload(id, command, bytes.unwrap());
         }
-        if bytes.is_none() && command_batch::Pending::candidate(command) {
-            self.queue(id, command);
-            return if self.live.contains(&id) {
-                Value::Null
-            } else {
-                json!({"lost":true})
-            };
-        }
-        if bytes.is_none()
-            && let Some(value) = self
+        if bytes.is_none() {
+            if command_batch::Pending::candidate(command) {
+                self.queue(id, command);
+                return self.reply_if_live(id, Value::Null);
+            }
+            if let Some(value) = self
                 .answer_locally(id, command)
                 .or_else(|| self.poll_build(id, command))
-        {
-            return value;
+            {
+                return value;
+            }
         }
         self.flush_pending();
         if !self.live.contains(&id) {
             return json!({"lost":true});
         }
+        self.wait_for_reply(id, command, bytes)
+    }
+
+    fn queue_upload(&mut self, id: u32, command: &str, bytes: std::borrow::Cow<'_, [u8]>) -> Value {
+        if !self.pending.upload_fits(bytes.len()) {
+            self.submit_pending();
+        }
+        // Submission can retire a lost owner before the next allocation.
+        if !self.live.contains(&id) {
+            return json!({"lost":true});
+        }
+        self.sync_replies.remove(id);
+        self.pending.push_upload(id, command, bytes.into_owned());
+        if self.pending.full() {
+            self.submit_pending();
+        }
+        self.reply_if_live(id, Value::Null)
+    }
+
+    /// `value`, unless the context was lost on the way to it.
+    fn reply_if_live(&self, id: u32, value: Value) -> Value {
+        if self.live.contains(&id) {
+            value
+        } else {
+            json!({"lost":true})
+        }
+    }
+
+    /// Ask the owner, or repeat what it said before nothing else was submitted.
+    fn wait_for_reply(
+        &mut self,
+        id: u32,
+        command: &str,
+        bytes: Option<std::borrow::Cow<'_, [u8]>>,
+    ) -> Value {
         if command.starts_with("{\"op\":\"finish\"") {
             self.fences.note_wait();
         }

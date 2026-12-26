@@ -51,3 +51,19 @@ impl DocumentRuntime {
         outcome
     }
 }
+
+pub(super) fn attach_acknowledgement(
+    presentation: &mut Option<AdvanceResult>,
+    sequence: u64,
+) -> Result<(), String> {
+    match presentation {
+        Some(AdvanceResult::Presentation(presentation)) => {
+            presentation.runtime.history_traversal_ack = Some(sequence);
+        }
+        Some(AdvanceResult::Runtime(update)) => {
+            update.runtime.history_traversal_ack = Some(sequence);
+        }
+        _ => return Err("history traversal produced no renderer report".into()),
+    }
+    Ok(())
+}

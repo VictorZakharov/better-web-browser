@@ -13,33 +13,22 @@ pub(super) fn dispatch(
     if operation != "textSelectionSet" {
         return Ok(None);
     }
-    let Some(node) = state.node(argument_id(args, 1)) else {
-        return Ok(Some(JsValue::undefined()));
+    mirror(args, state)?;
+    Ok(Some(JsValue::undefined()))
+}
+
+/// HTML selection APIs also work on detached controls. Never make their
+/// success depend on a native HWND; this action only mirrors private JS state.
+fn mirror(args: &[JsValue], state: &mut HostState) -> JsResult<()> {
+    let node = state.node(argument_id(args, 1)).filter(is_text_control);
+    let Some(node) = node else {
+        return Ok(());
     };
-    // HTML selection APIs also work on detached controls. Never make their
-    // success depend on a native HWND; this action only mirrors private JS state.
-    let selectable = match node.tag_name() {
-        Some("textarea") => true,
-        Some("input") => matches!(
-            node.input_state_name().as_str(),
-            "text" | "search" | "tel" | "url" | "password"
-        ),
-        _ => false,
+    let (Some(start), Some(end)) = (offset(args, 2), offset(args, 3)) else {
+        return Ok(());
     };
-    if !selectable {
-        return Ok(Some(JsValue::undefined()));
-    }
-    let Some(start) = offset(args, 2) else {
-        return Ok(Some(JsValue::undefined()));
-    };
-    let Some(end) = offset(args, 3) else {
-        return Ok(Some(JsValue::undefined()));
-    };
-    let direction = match argument_string(args, 4)?.as_str() {
-        "none" => TextSelectionDirection::None,
-        "forward" => TextSelectionDirection::Forward,
-        "backward" => TextSelectionDirection::Backward,
-        _ => return Ok(Some(JsValue::undefined())),
+    let Some(direction) = direction(&argument_string(args, 4)?) else {
+        return Ok(());
     };
     let value = match node.tag_name() {
         Some("textarea") => node.textarea_api_value(),
@@ -54,15 +43,42 @@ pub(super) fn dispatch(
         || end as usize > length
         || value.len() > crate::limits::MAX_RENDERER_TEXT_INPUT_BYTES
     {
-        return Ok(Some(JsValue::undefined()));
+        return Ok(());
     }
-    let action = ScriptSelectionAction {
-        node: node.id(),
-        value,
-        selection_start: start,
-        selection_end: end,
-        direction,
-    };
+    queue(
+        state,
+        ScriptSelectionAction {
+            node: node.id(),
+            value,
+            selection_start: start,
+            selection_end: end,
+            direction,
+        },
+    );
+    Ok(())
+}
+
+fn is_text_control(node: &NodeRef) -> bool {
+    match node.tag_name() {
+        Some("textarea") => true,
+        Some("input") => matches!(
+            node.input_state_name().as_str(),
+            "text" | "search" | "tel" | "url" | "password"
+        ),
+        _ => false,
+    }
+}
+
+fn direction(name: &str) -> Option<TextSelectionDirection> {
+    match name {
+        "none" => Some(TextSelectionDirection::None),
+        "forward" => Some(TextSelectionDirection::Forward),
+        "backward" => Some(TextSelectionDirection::Backward),
+        _ => None,
+    }
+}
+
+fn queue(state: &mut HostState, action: ScriptSelectionAction) {
     // Native mirrors share one 64 KiB snapshot budget per task. Selection APIs
     // remain successful when the bounded native projection drops old mirrors.
     let mut pending_bytes = state
@@ -76,7 +92,6 @@ pub(super) fn dispatch(
         pending_bytes -= state.pending_selection_actions.remove(0).value.len();
     }
     state.pending_selection_actions.push(action);
-    Ok(Some(JsValue::undefined()))
 }
 
 fn offset(args: &[JsValue], index: usize) -> Option<u32> {

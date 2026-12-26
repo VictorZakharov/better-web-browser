@@ -62,31 +62,10 @@ impl Store {
         if ![1, 2, 4, 8].contains(&self.alignment) || bytes == 0 || bytes > 16 {
             return Err(gl::INVALID_OPERATION);
         }
-        let rows = if self.image_height == 0 || !volume {
-            height
-        } else {
-            self.image_height
-        };
-        let columns = if self.row_length == 0 {
-            width
-        } else {
-            self.row_length
-        };
-        if self
-            .skip_pixels
-            .checked_add(width)
-            .is_none_or(|end| end > columns)
-            || volume
-                && self
-                    .skip_rows
-                    .checked_add(height)
-                    .is_none_or(|end| end > rows)
-        {
-            return Err(gl::INVALID_OPERATION);
-        }
-        let row_bytes = columns.checked_mul(bytes).ok_or(gl::INVALID_OPERATION)?;
-        let row_stride = row_bytes
-            .checked_add(self.alignment - 1)
+        let (columns, rows) = self.stored_extent(width, height, volume)?;
+        let row_stride = columns
+            .checked_mul(bytes)
+            .and_then(|row| row.checked_add(self.alignment - 1))
             .ok_or(gl::INVALID_OPERATION)?
             / self.alignment
             * self.alignment;
@@ -99,33 +78,58 @@ impl Store {
         }
         let slice_stride = row_stride.checked_mul(rows).ok_or(gl::INVALID_OPERATION)?;
         let skip_images = if volume { self.skip_images } else { 0 };
-        let start = skip_images
-            .checked_mul(slice_stride)
-            .and_then(|n| {
-                self.skip_rows
-                    .checked_mul(row_stride)
-                    .and_then(|r| n.checked_add(r))
-            })
-            .and_then(|n| {
-                self.skip_pixels
-                    .checked_mul(bytes)
-                    .and_then(|p| n.checked_add(p))
-            })
-            .ok_or(gl::INVALID_OPERATION)?;
-        let size = (depth - 1)
-            .checked_mul(slice_stride)
-            .and_then(|n| n.checked_add(start))
-            .and_then(|n| {
-                (height - 1)
-                    .checked_mul(row_stride)
-                    .and_then(|r| n.checked_add(r))
-            })
-            .and_then(|n| width.checked_mul(bytes).and_then(|r| n.checked_add(r)))
-            .ok_or(gl::INVALID_OPERATION)?;
+        let start = sum_products(
+            0,
+            [
+                (skip_images, slice_stride),
+                (self.skip_rows, row_stride),
+                (self.skip_pixels, bytes),
+            ],
+        )?;
+        let size = sum_products(
+            start,
+            [
+                (depth - 1, slice_stride),
+                (height - 1, row_stride),
+                (width, bytes),
+            ],
+        )?;
         Ok(Layout {
             size,
             start,
             row_stride,
         })
     }
+
+    /// Columns and rows of each stored image, which the skipped part and the
+    /// selected one must share.
+    fn stored_extent(self, width: usize, height: usize, volume: bool) -> Result<(usize, usize)> {
+        let rows = if self.image_height == 0 || !volume {
+            height
+        } else {
+            self.image_height
+        };
+        let columns = if self.row_length == 0 {
+            width
+        } else {
+            self.row_length
+        };
+        let fits = |skip: usize, size: usize, extent: usize| {
+            skip.checked_add(size).is_some_and(|end| end <= extent)
+        };
+        if !fits(self.skip_pixels, width, columns) || volume && !fits(self.skip_rows, height, rows)
+        {
+            return Err(gl::INVALID_OPERATION);
+        }
+        Ok((columns, rows))
+    }
+}
+
+fn sum_products(base: usize, terms: [(usize, usize); 3]) -> Result<usize> {
+    terms
+        .into_iter()
+        .try_fold(base, |sum, (count, size)| {
+            count.checked_mul(size)?.checked_add(sum)
+        })
+        .ok_or(gl::INVALID_OPERATION)
 }

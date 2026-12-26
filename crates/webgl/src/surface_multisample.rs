@@ -73,16 +73,10 @@ impl Multisample {
         resolve: u32,
     ) -> Result<Self, String> {
         let color = if options.alpha { 0x8058 } else { 0x8051 };
-        let depth = if options.depth && options.stencil {
-            0x88f0
-        } else if options.depth {
-            0x81a6
-        } else {
-            gl::STENCIL_INDEX8
-        };
+        let depth = super::surface::depth_stencil_format(options);
         supported(core, color)?;
-        if options.depth || options.stencil {
-            supported(core, depth)?;
+        if let Some((format, _)) = depth {
+            supported(core, format)?;
         }
         let mut result = Self {
             draw: 0,
@@ -95,39 +89,10 @@ impl Multisample {
         unsafe {
             gl::GenFramebuffers(1, &mut result.draw);
             gl::BindFramebuffer(gl::FRAMEBUFFER, result.draw);
-            gl::GenRenderbuffers(1, &mut result.color);
-            gl::BindRenderbuffer(gl::RENDERBUFFER, result.color);
-            (core.renderbuffer_multisample)(
-                gl::RENDERBUFFER,
-                4,
-                color,
-                width as i32,
-                height as i32,
-            );
-            gl::FramebufferRenderbuffer(
-                gl::FRAMEBUFFER,
-                gl::COLOR_ATTACHMENT0,
-                gl::RENDERBUFFER,
-                result.color,
-            );
-            if options.depth || options.stencil {
-                gl::GenRenderbuffers(1, &mut result.depth);
-                gl::BindRenderbuffer(gl::RENDERBUFFER, result.depth);
-                (core.renderbuffer_multisample)(
-                    gl::RENDERBUFFER,
-                    4,
-                    depth,
-                    width as i32,
-                    height as i32,
-                );
-                let point = if options.depth && options.stencil {
-                    0x821a
-                } else if options.depth {
-                    gl::DEPTH_ATTACHMENT
-                } else {
-                    gl::STENCIL_ATTACHMENT
-                };
-                gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, point, gl::RENDERBUFFER, result.depth);
+            let (width, height) = (width as i32, height as i32);
+            result.color = attach_samples(core, color, gl::COLOR_ATTACHMENT0, width, height);
+            if let Some((format, point)) = depth {
+                result.depth = attach_samples(core, format, point, width, height);
             }
             let status = gl::CheckFramebufferStatus(gl::FRAMEBUFFER);
             let error = gl::GetError();
@@ -183,6 +148,27 @@ impl Multisample {
             gl::DeleteRenderbuffers(1, &self.depth);
         }
     }
+}
+
+/// Allocate a renderbuffer of samples at `point` of the bound framebuffer.
+///
+/// # Safety
+/// The context of `core` is current, and `format` supports four samples.
+unsafe fn attach_samples(
+    core: &CoreEntries,
+    format: u32,
+    point: u32,
+    width: i32,
+    height: i32,
+) -> u32 {
+    let mut name = 0;
+    unsafe {
+        gl::GenRenderbuffers(1, &mut name);
+        gl::BindRenderbuffer(gl::RENDERBUFFER, name);
+        (core.renderbuffer_multisample)(gl::RENDERBUFFER, 4, format, width, height);
+        gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, point, gl::RENDERBUFFER, name);
+    }
+    name
 }
 
 fn supported(core: &CoreEntries, format: u32) -> Result<(), String> {

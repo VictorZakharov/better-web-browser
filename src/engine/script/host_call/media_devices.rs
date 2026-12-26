@@ -18,83 +18,140 @@ pub(super) fn dispatch(
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if operation == "mediaCaptureActivated" {
-        return Ok(Some(JsValue::from(state.user_input_active)));
-    }
-    if operation == "mediaDevicesAvailable" {
-        return Ok(Some(JsValue::from(
-            state.document_origin.is_potentially_trustworthy(),
-        )));
-    }
-    if operation == "mediaStreamPlay" {
-        let node = state
-            .node(argument_id(args, 1))
-            .ok_or_else(|| JsNativeError::typ().with_message("Invalid media element"))?;
-        let text = super::super::binding_helpers::argument_string(args, 2)?;
-        let tracks: Vec<u64> = serde_json::from_str(&text).unwrap_or_default();
-        let volume = args.get(3).and_then(JsValue::as_number).unwrap_or(0.0);
-        state.capture.play(node.id(), tracks, volume as f32);
-        return Ok(Some(JsValue::undefined()));
-    }
-    if matches!(
-        operation,
-        "mediaCaptureAttach" | "mediaCaptureDetach" | "mediaCaptureEnable"
-    ) {
-        let id = argument_id(args, 1);
-        if id == 0 || state.fetch_identifiers.borrow().owner(id) != Some(state.document.id()) {
-            return Err(JsNativeError::typ()
-                .with_message("Invalid capture stream")
-                .into());
+    let value = match operation {
+        "mediaCaptureActivated" => JsValue::from(state.user_input_active),
+        "mediaDevicesAvailable" => {
+            JsValue::from(state.document_origin.is_potentially_trustworthy())
         }
-        if operation == "mediaCaptureEnable" {
-            let track_id = argument_id(args, 2);
-            if !(1..=2).contains(&track_id) {
-                return Err(JsNativeError::range()
-                    .with_message("Invalid capture track")
-                    .into());
-            }
-            state.capture.set_enabled(
-                id.into(),
-                track_id as u8,
-                args.get(3).is_some_and(JsValue::to_boolean),
-            );
-            if track_id == 1 && !args.get(3).is_some_and(JsValue::to_boolean) {
-                for (node, _) in state.capture.video_nodes(id.into()) {
-                    state.media_images.blacken(node);
-                }
-            }
-            return Ok(Some(JsValue::undefined()));
-        }
-        let node = state
-            .node(argument_id(args, 2))
-            .ok_or_else(|| JsNativeError::typ().with_message("Invalid capture element"))?;
-        if !matches!(node.tag_name(), Some("video" | "audio")) {
-            return Err(JsNativeError::typ()
-                .with_message("Expected media element")
-                .into());
-        }
-        if operation == "mediaCaptureAttach" {
-            if node.tag_name() == Some("video") {
-                state
-                    .capture
-                    .attach(id.into(), node.id())
-                    .map_err(|message| JsNativeError::range().with_message(message))?;
-            }
-        } else {
-            state.capture.detach(id.into(), node.id());
-            state.media_images.remove(node.id());
-        }
-        return Ok(Some(JsValue::undefined()));
+        "mediaStreamPlay" => play_stream(args, state)?,
+        "mediaCaptureEnable" => enable_track(args, state)?,
+        "mediaCaptureAttach" => attach_capture(args, state)?,
+        "mediaCaptureDetach" => detach_capture(args, state)?,
+        _ => return device_request_call(operation, args, state),
+    };
+    Ok(Some(value))
+}
+
+fn play_stream(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let node = state
+        .node(argument_id(args, 1))
+        .ok_or_else(|| JsNativeError::typ().with_message("Invalid media element"))?;
+    let text = super::super::binding_helpers::argument_string(args, 2)?;
+    let tracks: Vec<u64> = serde_json::from_str(&text).unwrap_or_default();
+    let volume = args.get(3).and_then(JsValue::as_number).unwrap_or(0.0);
+    state.capture.play(node.id(), tracks, volume as f32);
+    Ok(JsValue::undefined())
+}
+
+/// The capture stream named by the first argument, which this document must own.
+fn owned_stream(args: &[JsValue], state: &HostState) -> JsResult<u32> {
+    let id = argument_id(args, 1);
+    if id == 0 || state.fetch_identifiers.borrow().owner(id) != Some(state.document.id()) {
+        return Err(JsNativeError::typ()
+            .with_message("Invalid capture stream")
+            .into());
     }
-    if !matches!(
-        operation,
-        "mediaDeviceRequest"
-            | "mediaCaptureStart"
-            | "mediaCaptureStartDisplay"
-            | "mediaCaptureStop"
-    ) {
-        return Ok(None);
+    Ok(id)
+}
+
+/// The capture stream and the media element that a call connects.
+fn stream_and_element(args: &[JsValue], state: &HostState) -> JsResult<(u32, NodeRef)> {
+    let id = owned_stream(args, state)?;
+    let node = state
+        .node(argument_id(args, 2))
+        .ok_or_else(|| JsNativeError::typ().with_message("Invalid capture element"))?;
+    if !matches!(node.tag_name(), Some("video" | "audio")) {
+        return Err(JsNativeError::typ()
+            .with_message("Expected media element")
+            .into());
     }
+    Ok((id, node))
+}
+
+fn enable_track(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let id = owned_stream(args, state)?;
+    let track_id = argument_id(args, 2);
+    if !(1..=2).contains(&track_id) {
+        return Err(JsNativeError::range()
+            .with_message("Invalid capture track")
+            .into());
+    }
+    state.capture.set_enabled(
+        id.into(),
+        track_id as u8,
+        args.get(3).is_some_and(JsValue::to_boolean),
+    );
+    if track_id == 1 && !args.get(3).is_some_and(JsValue::to_boolean) {
+        for (node, _) in state.capture.video_nodes(id.into()) {
+            state.media_images.blacken(node);
+        }
+    }
+    Ok(JsValue::undefined())
+}
+
+fn attach_capture(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let (id, node) = stream_and_element(args, state)?;
+    if node.tag_name() == Some("video") {
+        state
+            .capture
+            .attach(id.into(), node.id())
+            .map_err(|message| JsNativeError::range().with_message(message))?;
+    }
+    Ok(JsValue::undefined())
+}
+
+fn detach_capture(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    let (id, node) = stream_and_element(args, state)?;
+    state.capture.detach(id.into(), node.id());
+    state.media_images.remove(node.id());
+    Ok(JsValue::undefined())
+}
+
+/// Requests that the browser process answers.
+fn device_request_call(
+    operation: &str,
+    args: &[JsValue],
+    state: &mut HostState,
+) -> JsResult<Option<JsValue>> {
+    let action = match operation {
+        "mediaDeviceRequest" => None,
+        "mediaCaptureStart" => Some(MediaCaptureAction::Start {
+            microphone: args.get(1).is_some_and(JsValue::to_boolean),
+            camera: args.get(2).is_some_and(JsValue::to_boolean),
+        }),
+        "mediaCaptureStartDisplay" => Some(MediaCaptureAction::StartDisplay),
+        "mediaCaptureStop" => return stop_capture(args, state).map(Some),
+        _ => return Ok(None),
+    };
+    check_request(state, false)?;
+    let id = state
+        .fetch_identifiers
+        .borrow_mut()
+        .allocate(state.document.id())?;
+    queue_request(id, action, state)?;
+    Ok(Some(JsValue::from(id)))
+}
+
+fn stop_capture(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
+    check_request(state, true)?;
+    let id = owned_stream(args, state)?;
+    let track_id = argument_id(args, 2);
+    if track_id > 2 {
+        return Err(JsNativeError::range()
+            .with_message("Invalid capture track")
+            .into());
+    }
+    let action = MediaCaptureAction::Stop {
+        track_id: track_id as u8,
+    };
+    queue_request(id, Some(action), state)?;
+    if track_id <= 1 {
+        state.capture.end_track(u64::from(id), 1);
+    }
+    Ok(JsValue::from(id))
+}
+
+fn check_request(state: &HostState, stop: bool) -> JsResult<()> {
     if !state.document_origin.is_potentially_trustworthy() {
         return Err(JsNativeError::typ()
             .with_message("MediaDevices requires a secure context")
@@ -105,7 +162,7 @@ pub(super) fn dispatch(
         .iter()
         .filter(|action| matches!(action.capture, Some(MediaCaptureAction::Stop { .. })))
         .count();
-    let limit_reached = if operation == "mediaCaptureStop" {
+    let limit_reached = if stop {
         pending_stops >= MAX_MEDIA_DEVICE_STOPS_PER_TASK
     } else {
         state.pending_media_device_actions.len() - pending_stops
@@ -116,40 +173,14 @@ pub(super) fn dispatch(
             .with_message("Media-device task queue limit exceeded")
             .into());
     }
-    let (id, capture) = if operation == "mediaCaptureStop" {
-        let id = argument_id(args, 1);
-        if id == 0 || state.fetch_identifiers.borrow().owner(id) != Some(state.document.id()) {
-            return Err(JsNativeError::typ()
-                .with_message("Invalid capture stream")
-                .into());
-        }
-        let track_id = argument_id(args, 2);
-        if track_id > 2 {
-            return Err(JsNativeError::range()
-                .with_message("Invalid capture track")
-                .into());
-        }
-        (
-            id,
-            Some(MediaCaptureAction::Stop {
-                track_id: track_id as u8,
-            }),
-        )
-    } else {
-        let capture = match operation {
-            "mediaCaptureStart" => Some(MediaCaptureAction::Start {
-                microphone: args.get(1).is_some_and(JsValue::to_boolean),
-                camera: args.get(2).is_some_and(JsValue::to_boolean),
-            }),
-            "mediaCaptureStartDisplay" => Some(MediaCaptureAction::StartDisplay),
-            _ => None,
-        };
-        let id = state
-            .fetch_identifiers
-            .borrow_mut()
-            .allocate(state.document.id())?;
-        (id, capture)
-    };
+    Ok(())
+}
+
+fn queue_request(
+    id: u32,
+    capture: Option<MediaCaptureAction>,
+    state: &mut HostState,
+) -> JsResult<()> {
     if let Some(action) = capture {
         MediaCaptureRequest {
             document: crate::renderer_protocol::DocumentId::new(1).expect("nonzero document"),
@@ -167,10 +198,7 @@ pub(super) fn dispatch(
             client: state.fetch_client,
             capture,
         });
-    if let Some(MediaCaptureAction::Stop { track_id: 0 | 1 }) = capture {
-        state.capture.end_track(u64::from(id), 1);
-    }
-    Ok(Some(JsValue::from(id)))
+    Ok(())
 }
 
 pub(in crate::engine::script) fn deliver_capture_event(

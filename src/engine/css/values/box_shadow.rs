@@ -26,7 +26,7 @@ pub(in crate::engine::css) fn parse_text(value: &str) -> Option<Vec<BoxShadow>> 
 
 fn shadow(value: &str, text: bool) -> Option<BoxShadow> {
     let parts = borrowed_components(value)?;
-    let (mut lengths, mut color, mut inset) = (Vec::new(), None, false);
+    let (mut lengths, mut color, mut inset) = (Vec::new(), None, None);
     let mut ended_lengths = false;
     for part in parts {
         if let Some(length) =
@@ -37,25 +37,33 @@ fn shadow(value: &str, text: bool) -> Option<BoxShadow> {
                 return None;
             }
             lengths.push(length);
+            continue;
+        }
+        ended_lengths |= !lengths.is_empty();
+        if !text && ident(part).as_deref() == Some("inset") {
+            fill_once(&mut inset, ())?;
         } else {
-            ended_lengths |= !lengths.is_empty();
-            if !text && ident(part).as_deref() == Some("inset") {
-                if inset {
-                    return None;
-                }
-                inset = true;
-            } else {
-                let parsed = if ident(part).as_deref() == Some("currentcolor") {
-                    None
-                } else {
-                    Some(parse_color(part)?)
-                };
-                if color.replace(parsed).is_some() {
-                    return None;
-                }
-            }
+            fill_once(&mut color, shadow_color(part)?)?;
         }
     }
+    Some(BoxShadow {
+        lengths: complete_lengths(lengths)?,
+        color: color.unwrap_or(None),
+        inset: inset.is_some(),
+    })
+}
+
+/// The inner `None` is `currentcolor`.
+fn shadow_color(source: &str) -> Option<Option<Color>> {
+    if ident(source).as_deref() == Some("currentcolor") {
+        Some(None)
+    } else {
+        parse_color(source).map(Some)
+    }
+}
+
+/// Checks the count and the blur radius, and adds the omitted lengths.
+fn complete_lengths(mut lengths: Vec<Length>) -> Option<[Length; 4]> {
     if !(2..=4).contains(&lengths.len()) {
         return None;
     }
@@ -66,14 +74,8 @@ fn shadow(value: &str, text: bool) -> Option<BoxShadow> {
     }) {
         return None;
     }
-    while lengths.len() < 4 {
-        lengths.push(Length::Px(0.0))
-    }
-    Some(BoxShadow {
-        lengths: lengths.try_into().ok()?,
-        color: color.unwrap_or(None),
-        inset,
-    })
+    lengths.resize(4, Length::Px(0.0));
+    lengths.try_into().ok()
 }
 
 impl BoxShadow {

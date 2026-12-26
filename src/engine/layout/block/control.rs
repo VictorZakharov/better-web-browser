@@ -1,4 +1,6 @@
 use super::super::*;
+use super::frame::BlockFrame;
+use crate::engine::layout::controls::ControlFrame;
 
 #[cfg(test)]
 mod tests;
@@ -17,71 +19,36 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         (preferred - margins.horizontal()).min(available.max(minimum - margins.horizontal()))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn project_control(
         &mut self,
-        node: &NodeRef,
-        block_control: Option<(ControlKind, String)>,
-        style: &ComputedStyle,
+        frame: &BlockFrame<'_>,
+        control: Option<(ControlKind, String)>,
         rect: RectF,
-        borders: ResolvedEdges,
-        padding: ResolvedEdges,
-        authored_content: bool,
     ) {
+        let BlockFrame {
+            node,
+            style,
+            borders,
+            padding,
+            authored_button,
+            ..
+        } = *frame;
         if self.emit_paint
             && style.visibility
-            && let Some((kind, value)) = block_control
+            && let Some((kind, value)) = control
         {
-            let icon = self.control_background_icon(style, rect.width, rect.height);
-            let (invalid, validation_message) = control_feedback(node);
             let select = (kind == ControlKind::Select).then(|| select_data(node));
-            let label = select.as_ref().map_or_else(
-                || input_control_label(node, kind, &value),
-                |select| select.label(),
-            );
-            let value = if node.tag_name() == Some("button") {
-                node.attr("value").unwrap_or_default()
-            } else {
-                value
+            let box_edges = ControlFrame {
+                rect,
+                borders,
+                padding,
             };
-            self.output
-                .items
-                .push(DisplayItem::Control(Box::new(ControlSpec {
-                    checkable: checkable_state(node, style, kind),
-                    node_id: node_id(node),
-                    authored_content,
-                    rect,
-                    kind,
-                    name: node.attr("name").unwrap_or_default(),
-                    value,
-                    label,
-                    selected_index: select.as_ref().map_or(-1, |select| select.selected_index),
-                    options: select.map_or_else(Vec::new, |select| select.options),
-                    placeholder: node
-                        .attr("placeholder")
-                        .or_else(|| node.attr("title"))
-                        .unwrap_or_default(),
-                    form_id: nearest_form(node).map(|form| node_id(&form)),
-                    background_color: self.control_background_color(node, style, kind),
-                    text_color: style.color,
-                    placeholder_color: self
-                        .styles
-                        .placeholder_color(node, self.effective_background_color(node)),
-                    border_colors: style.resolved_border_colors(),
-                    border_width: [borders.top, borders.right, borders.bottom, borders.left],
-                    border_radius: resolve_border_radius(
-                        style.border_radius.clone(),
-                        rect,
-                        style.font_size,
-                    ),
-                    padding: [padding.top, padding.right, padding.bottom, padding.left],
-                    font: FontSpec::from_style(style),
-                    icon_url: icon.as_ref().map(|(url, _, _)| url.clone()),
-                    icon_width: icon.as_ref().map(|(_, width, _)| *width).unwrap_or(0.0),
-                    icon_height: icon.as_ref().map(|(_, _, height)| *height).unwrap_or(0.0),
-                    invalid,
-                    validation_message,
-                })));
+            let mut spec = self.control_spec(node, style, (kind, value), select, box_edges);
+            spec.authored_content = authored_button;
+            if node.tag_name() == Some("button") {
+                spec.value = node.attr("value").unwrap_or_default();
+            }
+            self.output.items.push(DisplayItem::Control(Box::new(spec)));
         }
     }
 }

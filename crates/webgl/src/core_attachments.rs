@@ -48,94 +48,81 @@ impl WebGl {
             return Err(gl::INVALID_OPERATION);
         }
         let point = c.u(1)?;
-        let layered = c.op == "framebufferTextureLayer";
-        if (gl::COLOR_ATTACHMENT0..=gl::COLOR_ATTACHMENT0 + 31).contains(&point)
+        self.require_core_attachment_point(point, c.op == "framebufferTextureLayer")?;
+        let attachment = match c.op.as_str() {
+            "framebufferTextureLayer" => self.layer_attachment(c)?,
+            "framebufferTexture2D" => self.texture_attachment(c)?,
+            _ => self.renderbuffer_attachment(c)?,
+        };
+        self.replace_core_attachment((target, framebuffer), point, attachment)
+    }
+
+    fn require_core_attachment_point(&self, point: u32, layered: bool) -> Result<()> {
+        if layered
+            && (gl::COLOR_ATTACHMENT0..=gl::COLOR_ATTACHMENT0 + 31).contains(&point)
             && !self.color_attachment_allowed(point)
         {
             // GLES3's layered attachment command distinguishes a recognized
             // but unavailable color slot. Texture2D/Renderbuffer instead use
             // INVALID_ENUM for points outside MAX_COLOR_ATTACHMENTS.
             // Khronos ES3 reference pages: glFramebufferTexture2D/Layer.
-            return Err(if layered {
-                gl::INVALID_OPERATION
-            } else {
-                gl::INVALID_ENUM
-            });
+            return Err(gl::INVALID_OPERATION);
         }
-        if !self.color_attachment_allowed(point)
-            && ![
-                gl::DEPTH_ATTACHMENT,
-                gl::STENCIL_ATTACHMENT,
-                DEPTH_STENCIL_ATTACHMENT,
-            ]
-            .contains(&point)
-        {
-            return Err(gl::INVALID_ENUM);
+        self.require_attachment_point(point)
+    }
+
+    /// GLES3.0 §4.4.2: null texture detachment ignores level, face and
+    /// layer, including negative or otherwise impossible image indices.
+    fn layer_attachment(&self, c: &Command) -> Result<Option<Attachment>> {
+        let id = c.u(2)?;
+        if id == 0 {
+            return Ok(None);
         }
-        let texture = layered || c.op == "framebufferTexture2D";
-        let kind = if texture {
-            Kind::Texture
-        } else {
-            Kind::Renderbuffer
-        };
-        let id = c.u(if layered { 2 } else { 3 })?;
-        // GLES3.0 §4.4.2: null texture detachment ignores level, face and
-        // layer, including negative or otherwise impossible image indices.
-        let level = if texture && id != 0 {
-            c.n(if layered { 3 } else { 4 })?
-        } else {
-            0
-        };
-        if !(0..=12).contains(&level) {
+        let level = attachment_level(c, 3)?;
+        let layer = c.n(4)?;
+        if layer < 0 {
             return Err(gl::INVALID_VALUE);
         }
-        let layer = if layered && id != 0 {
-            Some(c.n(4)?)
-        } else {
-            None
+        let target = self.objects.get(id, Kind::Texture)?.buffer_target;
+        let layers = match target {
+            ARRAY => 256,
+            VOLUME => 4096,
+            _ => return Err(gl::INVALID_OPERATION),
         };
-        if layer.is_some_and(|layer| layer < 0) {
+        if layer >= layers {
             return Err(gl::INVALID_VALUE);
         }
-        let image_target = if layered {
-            if id == 0 {
-                VOLUME
-            } else {
-                self.objects.get(id, kind)?.buffer_target
-            }
-        } else {
-            c.u(2)?
-        };
-        if texture && id != 0 {
-            if layered {
-                if ![VOLUME, ARRAY].contains(&image_target) {
-                    return Err(gl::INVALID_OPERATION);
-                }
-                if layer.unwrap() >= if image_target == ARRAY { 256 } else { 4096 } {
-                    return Err(gl::INVALID_VALUE);
-                }
-            } else if image_target != gl::TEXTURE_2D && !(0x8515..=0x851a).contains(&image_target) {
-                return Err(gl::INVALID_ENUM);
-            }
-        } else if !texture && image_target != gl::RENDERBUFFER {
+        self.attachment(id, Kind::Texture, (target, level, Some(layer)))
+    }
+
+    fn texture_attachment(&self, c: &Command) -> Result<Option<Attachment>> {
+        let id = c.u(3)?;
+        if id == 0 {
+            // The target argument is still required, but any value will do.
+            return c.u(2).map(|_| None);
+        }
+        let level = attachment_level(c, 4)?;
+        let target = c.u(2)?;
+        super::texture_targets::image_slot(target)?;
+        self.attachment(id, Kind::Texture, (target, level, None))
+    }
+
+    fn renderbuffer_attachment(&self, c: &Command) -> Result<Option<Attachment>> {
+        let id = c.u(3)?;
+        let target = c.u(2)?;
+        if target != gl::RENDERBUFFER {
             return Err(gl::INVALID_ENUM);
         }
-        let attachment = if id == 0 {
-            None
-        } else {
-            let object = self.objects.get(id, kind)?;
-            if object.pending_delete {
-                return Err(gl::INVALID_OPERATION);
-            }
-            Some(Attachment {
-                id,
-                native: object.native,
-                kind,
-                target: image_target,
-                level,
-                layer,
-            })
-        };
+        self.attachment(id, Kind::Renderbuffer, (target, 0, None))
+    }
+
+    /// Set one logical point, or restore the previous images if the driver refuses.
+    fn replace_core_attachment(
+        &mut self,
+        (target, framebuffer): (u32, u32),
+        point: u32,
+        attachment: Option<Attachment>,
+    ) -> Result<()> {
         let points: &[u32] = if point == DEPTH_STENCIL_ATTACHMENT {
             &[gl::DEPTH_ATTACHMENT, gl::STENCIL_ATTACHMENT]
         } else {
@@ -157,21 +144,31 @@ impl WebGl {
             return Err(error);
         }
         for &point in points {
-            if let Some(attachment) = attachment {
-                self.objects.retain(attachment.id, attachment.kind)?;
-            }
-            let entries = &mut self
-                .objects
-                .get_mut(framebuffer, Kind::Framebuffer)?
-                .framebuffer_attachments;
-            if let Some(attachment) = attachment {
-                entries.insert(point, attachment);
-            } else {
-                entries.remove(&point);
-            }
+            self.record_core_attachment(framebuffer, point, attachment)?;
             if let Some(old) = previous.get(&point) {
                 self.objects.release(old.id);
             }
+        }
+        Ok(())
+    }
+
+    fn record_core_attachment(
+        &mut self,
+        framebuffer: u32,
+        point: u32,
+        attachment: Option<Attachment>,
+    ) -> Result<()> {
+        if let Some(attachment) = attachment {
+            self.objects.retain(attachment.id, attachment.kind)?;
+        }
+        let entries = &mut self
+            .objects
+            .get_mut(framebuffer, Kind::Framebuffer)?
+            .framebuffer_attachments;
+        if let Some(attachment) = attachment {
+            entries.insert(point, attachment);
+        } else {
+            entries.remove(&point);
         }
         Ok(())
     }
@@ -229,4 +226,12 @@ impl WebGl {
         }
         Ok(())
     }
+}
+
+fn attachment_level(c: &Command, index: usize) -> Result<i32> {
+    let level = c.n(index)?;
+    if !(0..=12).contains(&level) {
+        return Err(gl::INVALID_VALUE);
+    }
+    Ok(level)
 }

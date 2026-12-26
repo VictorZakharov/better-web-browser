@@ -155,65 +155,12 @@ impl ScriptRuntime {
                 host.borrow_mut().resize_observers_pending = false;
             }
             let mut outcome = ScriptOutcome::default();
-            let delivery = (|| -> JsResult<()> {
-                if !resize {
-                    return Ok(());
-                }
-                let mut depth = 0.0_f64;
-                loop {
-                    let depth_arg = if depth.is_infinite() {
-                        "Infinity".into()
-                    } else {
-                        depth.to_string()
-                    };
-                    if !context
-                        .eval(Source::from_bytes(format!(
-                            "__gatherResizeObservers({depth_arg})"
-                        )))?
-                        .to_boolean()
-                    {
-                        break;
-                    }
-                    let mut shallowest = f64::INFINITY;
-                    loop {
-                        let value =
-                            context.eval(Source::from_bytes("__broadcastResizeObserver()"))?;
-                        let next = value.as_number().unwrap_or(-1.0);
-                        if next < 0.0 {
-                            break;
-                        }
-                        shallowest = shallowest.min(next);
-                        context.run_jobs()?;
-                    }
-                    depth = shallowest;
-                }
-                context.eval(Source::from_bytes("__finishResizeObservers()"))?;
-                context.run_jobs()?;
-                Ok(())
-            })();
-            if let Err(error) = delivery {
+            if resize && let Err(error) = deliver_resizes(context) {
                 outcome
                     .errors
                     .push(format!("notify resize observers: {error}"));
             }
-            let intersections = (|| -> JsResult<()> {
-                if gather {
-                    host.borrow_mut().intersection_observers_pending = false;
-                    context.eval(Source::from_bytes("__gatherIntersectionObservers();"))?;
-                }
-                if intersection {
-                    host.borrow_mut().intersection_task_pending = false;
-                    context.eval(Source::from_bytes("__beginIntersectionDelivery();"))?;
-                    while context
-                        .eval(Source::from_bytes("__broadcastIntersectionObserver()"))?
-                        .to_boolean()
-                    {
-                        context.run_jobs()?;
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(error) = intersections {
+            if let Err(error) = deliver_intersections(context, &host, gather, intersection) {
                 outcome
                     .errors
                     .push(format!("notify geometry observers: {error}"));
@@ -227,4 +174,62 @@ impl ScriptRuntime {
         }));
         self.finish_guarded_run(result)
     }
+}
+
+fn deliver_resizes(context: &mut Context) -> JsResult<()> {
+    let mut depth = 0.0_f64;
+    loop {
+        let depth_arg = if depth.is_infinite() {
+            "Infinity".into()
+        } else {
+            depth.to_string()
+        };
+        let gathered = context.eval(Source::from_bytes(format!(
+            "__gatherResizeObservers({depth_arg})"
+        )))?;
+        if !gathered.to_boolean() {
+            break;
+        }
+        depth = broadcast_resizes(context)?;
+    }
+    context.eval(Source::from_bytes("__finishResizeObservers()"))?;
+    context.run_jobs()?;
+    Ok(())
+}
+
+/// Notifies every gathered observer. Returns the depth of the shallowest observed element.
+fn broadcast_resizes(context: &mut Context) -> JsResult<f64> {
+    let mut shallowest = f64::INFINITY;
+    loop {
+        let value = context.eval(Source::from_bytes("__broadcastResizeObserver()"))?;
+        let next = value.as_number().unwrap_or(-1.0);
+        if next < 0.0 {
+            return Ok(shallowest);
+        }
+        shallowest = shallowest.min(next);
+        context.run_jobs()?;
+    }
+}
+
+fn deliver_intersections(
+    context: &mut Context,
+    host: &RefCell<HostState>,
+    gather: bool,
+    deliver: bool,
+) -> JsResult<()> {
+    if gather {
+        host.borrow_mut().intersection_observers_pending = false;
+        context.eval(Source::from_bytes("__gatherIntersectionObservers();"))?;
+    }
+    if deliver {
+        host.borrow_mut().intersection_task_pending = false;
+        context.eval(Source::from_bytes("__beginIntersectionDelivery();"))?;
+        while context
+            .eval(Source::from_bytes("__broadcastIntersectionObserver()"))?
+            .to_boolean()
+        {
+            context.run_jobs()?;
+        }
+    }
+    Ok(())
 }

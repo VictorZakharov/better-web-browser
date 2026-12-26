@@ -1,5 +1,5 @@
 //! Parse one animation shorthand item without treating quoted names as keywords.
-use super::super::calculated_times::TimeValue;
+use super::super::item_timing::ItemTiming;
 use super::*;
 
 pub(super) fn parse(value: &str) -> Option<AnimationSettings> {
@@ -25,62 +25,11 @@ pub(super) fn parse(value: &str) -> Option<AnimationSettings> {
         if tokens.is_empty() || tokens.len() > 8 {
             return None;
         }
-        let (mut name, mut duration, mut delay, mut timing) = (None, None, None, None);
-        let (mut repeats, mut direction, mut fill, mut state) = (None, None, None, None);
+        let mut item = Item::default();
         for token in tokens {
-            let lower = token.to_ascii_lowercase();
-            if let Some(seconds) = TimeValue::parse(&lower, true) {
-                if duration.is_none() {
-                    duration = Some(TimeValue::parse(&lower, false)?);
-                } else if delay.is_none() {
-                    delay = Some(seconds);
-                } else {
-                    return None;
-                }
-            } else if timing.is_none() && EasingValue::parse(&lower).is_some() {
-                timing = EasingValue::parse(&lower);
-            } else if repeats.is_none() && IterationValue::parse(&lower).is_some() {
-                repeats = IterationValue::parse(&lower);
-            } else if direction.is_none()
-                && matches!(
-                    lower.as_str(),
-                    "normal" | "reverse" | "alternate" | "alternate-reverse"
-                )
-            {
-                direction = Some(lower);
-            } else if fill.is_none()
-                && matches!(lower.as_str(), "none" | "forwards" | "backwards" | "both")
-            {
-                fill = Some(lower);
-            } else if state.is_none() && matches!(lower.as_str(), "running" | "paused") {
-                state = Some(lower);
-            } else if name.is_none() {
-                name = Some(AnimationName::parse(token)?);
-            } else {
-                return None;
-            }
+            item.add(token)?;
         }
-        result.names.push(name.unwrap_or(AnimationName::None));
-        duration.unwrap_or(TimeValue::Fixed(0.0)).append(
-            &mut result.durations,
-            &mut result.calculated_times.durations,
-        );
-        delay
-            .unwrap_or(TimeValue::Fixed(0.0))
-            .append(&mut result.delays, &mut result.calculated_times.delays);
-        timing
-            .unwrap_or_else(|| EasingValue::Fixed("ease".into()))
-            .append(&mut result.easings, &mut result.calculated_easings);
-        repeats
-            .unwrap_or(IterationValue::Number(NumberValue::Fixed(1.0)))
-            .append(&mut result.iterations, &mut result.calculated_iterations);
-        result
-            .directions
-            .push(direction.unwrap_or_else(|| "normal".into()));
-        result.fills.push(fill.unwrap_or_else(|| "none".into()));
-        result
-            .states
-            .push(state.unwrap_or_else(|| "running".into()));
+        item.append_to(&mut result);
     }
     result.calculated_times.compact();
     calculated_easing::compact(&mut result.calculated_easings);
@@ -129,4 +78,70 @@ fn consume<'i, 't>(
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Item {
+    name: Option<AnimationName>,
+    timing: ItemTiming,
+    repeats: Option<IterationValue>,
+    direction: Option<String>,
+    fill: Option<String>,
+    state: Option<String>,
+}
+
+impl Item {
+    /// Puts a component into the first slot that takes it, and the rest into the name.
+    fn add(&mut self, token: &str) -> Option<()> {
+        let lower = token.to_ascii_lowercase();
+        if self.timing.add(&lower)? {
+            return Some(());
+        }
+        if self.repeats.is_none() {
+            self.repeats = IterationValue::parse(&lower);
+            if self.repeats.is_some() {
+                return Some(());
+            }
+        }
+        if let Some(slot) = self.keyword_slot(&lower)
+            && slot.is_none()
+        {
+            *slot = Some(lower);
+            return Some(());
+        }
+        if self.name.is_some() {
+            return None;
+        }
+        self.name = Some(AnimationName::parse(token)?);
+        Some(())
+    }
+
+    fn keyword_slot(&mut self, keyword: &str) -> Option<&mut Option<String>> {
+        match keyword {
+            "normal" | "reverse" | "alternate" | "alternate-reverse" => Some(&mut self.direction),
+            "none" | "forwards" | "backwards" | "both" => Some(&mut self.fill),
+            "running" | "paused" => Some(&mut self.state),
+            _ => None,
+        }
+    }
+
+    fn append_to(mut self, result: &mut AnimationSettings) {
+        result.names.push(self.name.unwrap_or(AnimationName::None));
+        self.timing.append_times(
+            &mut result.durations,
+            &mut result.delays,
+            &mut result.calculated_times,
+        );
+        self.timing
+            .easing()
+            .append(&mut result.easings, &mut result.calculated_easings);
+        self.repeats
+            .unwrap_or(IterationValue::Number(NumberValue::Fixed(1.0)))
+            .append(&mut result.iterations, &mut result.calculated_iterations);
+        let keyword =
+            |value: Option<String>, initial: &str| value.unwrap_or_else(|| initial.into());
+        result.directions.push(keyword(self.direction, "normal"));
+        result.fills.push(keyword(self.fill, "none"));
+        result.states.push(keyword(self.state, "running"));
+    }
 }

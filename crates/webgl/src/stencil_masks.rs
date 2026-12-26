@@ -29,41 +29,53 @@ impl StencilMasks {
     }
 }
 
+/// Set the mask of the faces that `face` names.
+fn remember(masks: &mut [u32; 2], face: u32, mask: u32) {
+    if face != gl::BACK {
+        masks[0] = mask;
+    }
+    if face != gl::FRONT {
+        masks[1] = mask;
+    }
+}
+
+fn require_face(face: u32) -> Result<()> {
+    if ![gl::FRONT, gl::BACK, gl::FRONT_AND_BACK].contains(&face) {
+        return Err(gl::INVALID_ENUM);
+    }
+    Ok(())
+}
+
 impl WebGl {
     pub(super) fn stencil_mask_command(&mut self, c: &Command) -> Result<()> {
-        let (face, mask, write) = match c.op.as_str() {
-            "stencilMask" => (gl::FRONT_AND_BACK, c.u(0)?, true),
-            "stencilMaskSeparate" => (c.u(0)?, c.u(1)?, true),
-            "stencilFunc" => (gl::FRONT_AND_BACK, c.u(2)?, false),
-            _ => (c.u(0)?, c.u(3)?, false),
-        };
-        if ![gl::FRONT, gl::BACK, gl::FRONT_AND_BACK].contains(&face) {
-            return Err(gl::INVALID_ENUM);
+        match c.op.as_str() {
+            "stencilMask" => self.set_write_mask(gl::FRONT_AND_BACK, c.u(0)?),
+            "stencilMaskSeparate" => self.set_write_mask(c.u(0)?, c.u(1)?),
+            "stencilFunc" => self.set_stencil_function(c, gl::FRONT_AND_BACK, 0),
+            _ => self.set_stencil_function(c, c.u(0)?, 1),
         }
+    }
+
+    fn set_write_mask(&mut self, face: u32, mask: u32) -> Result<()> {
+        require_face(face)?;
         unsafe {
-            if write {
-                gl::StencilMaskSeparate(face, mask);
-            } else {
-                let (function, reference) = if c.op == "stencilFunc" {
-                    (c.u(0)?, c.n(1)?)
-                } else {
-                    (c.u(1)?, c.n(2)?)
-                };
-                gl::StencilFuncSeparate(face, function, reference, mask);
-            }
+            gl::StencilMaskSeparate(face, mask);
         }
         self.driver_result()?;
-        let masks = if write {
-            &mut self.stencil_masks.write
-        } else {
-            &mut self.stencil_masks.value
-        };
-        if face != gl::BACK {
-            masks[0] = mask;
+        remember(&mut self.stencil_masks.write, face, mask);
+        Ok(())
+    }
+
+    /// The function, reference and mask are the arguments from `first` on.
+    fn set_stencil_function(&mut self, c: &Command, face: u32, first: usize) -> Result<()> {
+        let mask = c.u(first + 2)?;
+        require_face(face)?;
+        let (function, reference) = (c.u(first)?, c.n(first + 1)?);
+        unsafe {
+            gl::StencilFuncSeparate(face, function, reference, mask);
         }
-        if face != gl::FRONT {
-            masks[1] = mask;
-        }
+        self.driver_result()?;
+        remember(&mut self.stencil_masks.value, face, mask);
         Ok(())
     }
 }

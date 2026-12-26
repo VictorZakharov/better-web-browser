@@ -126,6 +126,77 @@ impl BrowserState {
         self.commit_scroll_position(position);
     }
 
+    /// Paints a scroll step of the hidden benchmark. An invisible window has no paintable
+    /// update region, so the retained display list goes through a bounded offscreen surface.
+    unsafe fn paint_benchmark_scroll(
+        &mut self,
+        sticky_changed: bool,
+        timings: &mut ScrollCommitTimings,
+    ) {
+        let controls_started = Instant::now();
+        self.sync_page_control_positions();
+        timings.controls = controls_started.elapsed();
+        if sticky_changed {
+            self.invalidate_benchmark_scroll_surface();
+        }
+        if self.benchmark_wheel_needs_viewport_paint() {
+            self.paint_benchmark_wheel_viewport();
+        } else if let Err(error) = self.paint_benchmark_frame()
+            && let Some(benchmark) = self.benchmark.as_mut()
+        {
+            benchmark
+                .error
+                .get_or_insert_with(|| format!("early-scroll paint failed: {error}"));
+        }
+    }
+
+    unsafe fn present_scroll(
+        &mut self,
+        previous: i32,
+        sticky_changed: bool,
+        timings: &mut ScrollCommitTimings,
+    ) {
+        let mut client: Rect = std::mem::zeroed();
+        GetClientRect(self.window, &mut client);
+        let content = Rect {
+            left: 0,
+            top: self.toolbar_height(),
+            right: client.right,
+            bottom: (client.bottom - self.status_height()).max(self.toolbar_height()),
+        };
+        let delta = previous - self.scroll_y;
+        if self.compose_gpu_scroll() {
+            // The composition already shows the new position.
+        } else if !sticky_changed && delta.unsigned_abs() < content.height() as u32 {
+            // Preserve pixels that remain visible and invalidate only the exposed strip.
+            // <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-scrollwindowex>
+            ScrollWindowEx(
+                self.window,
+                0,
+                delta,
+                &content,
+                &content,
+                null_mut(),
+                null_mut(),
+                SW_INVALIDATE,
+            );
+        } else {
+            InvalidateRect(self.window, &content, 0);
+        }
+        // Move native form controls after shifting the parent's retained pixels. Moving
+        // them first lets their old/new invalidations participate in the bit scroll and
+        // can leave a stale control-shaped patch behind.
+        let controls_started = Instant::now();
+        self.sync_page_control_positions();
+        timings.controls = controls_started.elapsed();
+        // WM_PAINT is low priority. Commit this invalidated scroll frame before the next
+        // post-load task can occupy the UI thread.
+        // <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatewindow>
+        let paint_started = Instant::now();
+        UpdateWindow(self.window);
+        timings.paint = paint_started.elapsed();
+    }
+
     pub(super) unsafe fn commit_scroll_position(&mut self, position: i32) {
         let commit_started = Instant::now();
         let mut timings = ScrollCommitTimings::default();
@@ -145,63 +216,9 @@ impl BrowserState {
                 .is_some_and(|benchmark| benchmark.early_scroll.is_some())
                 || self.benchmark_wheel_needs_viewport_paint()
             {
-                let controls_started = Instant::now();
-                self.sync_page_control_positions();
-                timings.controls = controls_started.elapsed();
-                if sticky_changed {
-                    self.invalidate_benchmark_scroll_surface();
-                }
-                // An invisible window has no paintable update region. Exercise the same retained
-                // display list through a bounded offscreen surface for the hidden trace.
-                if self.benchmark_wheel_needs_viewport_paint() {
-                    self.paint_benchmark_wheel_viewport();
-                } else if let Err(error) = self.paint_benchmark_frame()
-                    && let Some(benchmark) = self.benchmark.as_mut()
-                {
-                    benchmark
-                        .error
-                        .get_or_insert_with(|| format!("early-scroll paint failed: {error}"));
-                }
+                self.paint_benchmark_scroll(sticky_changed, &mut timings);
             } else {
-                let mut client: Rect = std::mem::zeroed();
-                GetClientRect(self.window, &mut client);
-                let content = Rect {
-                    left: 0,
-                    top: self.toolbar_height(),
-                    right: client.right,
-                    bottom: (client.bottom - self.status_height()).max(self.toolbar_height()),
-                };
-                let delta = previous - self.scroll_y;
-                if self.compose_gpu_scroll() {
-                    // The composition already shows the new position.
-                } else if !sticky_changed && delta.unsigned_abs() < content.height() as u32 {
-                    // Preserve pixels that remain visible and invalidate only the exposed strip.
-                    // <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-scrollwindowex>
-                    ScrollWindowEx(
-                        self.window,
-                        0,
-                        delta,
-                        &content,
-                        &content,
-                        null_mut(),
-                        null_mut(),
-                        SW_INVALIDATE,
-                    );
-                } else {
-                    InvalidateRect(self.window, &content, 0);
-                }
-                // Move native form controls after shifting the parent's retained pixels. Moving
-                // them first lets their old/new invalidations participate in the bit scroll and
-                // can leave a stale control-shaped patch behind.
-                let controls_started = Instant::now();
-                self.sync_page_control_positions();
-                timings.controls = controls_started.elapsed();
-                // WM_PAINT is low priority. Commit this invalidated scroll frame before the next
-                // post-load task can occupy the UI thread.
-                // <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-updatewindow>
-                let paint_started = Instant::now();
-                UpdateWindow(self.window);
-                timings.paint = paint_started.elapsed();
+                self.present_scroll(previous, sticky_changed, &mut timings);
             }
         } else {
             self.sync_page_control_positions();

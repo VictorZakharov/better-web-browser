@@ -11,6 +11,17 @@ pub(crate) enum RatioValue {
     },
 }
 
+fn terms(ratio: &[&str]) -> Option<(NumberValue, NumberValue)> {
+    match ratio {
+        [width] => Some((NumberValue::nonnegative(width)?, NumberValue::Fixed(1.0))),
+        [width, "/", height] => Some((
+            NumberValue::nonnegative(width)?,
+            NumberValue::nonnegative(height)?,
+        )),
+        _ => None,
+    }
+}
+
 impl RatioValue {
     pub(crate) fn parse(input: &str) -> Option<Self> {
         if input.trim().eq_ignore_ascii_case("auto") {
@@ -22,14 +33,7 @@ impl RatioValue {
             [rest @ .., last] if last.eq_ignore_ascii_case("auto") => (true, rest),
             parts => (false, parts),
         };
-        let (width, height) = match ratio {
-            [width] => (NumberValue::nonnegative(width)?, NumberValue::Fixed(1.0)),
-            [width, "/", height] => (
-                NumberValue::nonnegative(width)?,
-                NumberValue::nonnegative(height)?,
-            ),
-            _ => return None,
-        };
+        let (width, height) = terms(ratio)?;
         Some(Self::Ratio {
             width,
             height,

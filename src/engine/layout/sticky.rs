@@ -71,24 +71,7 @@ impl LayoutOutput {
         if sticky.is_empty() {
             return;
         }
-        // Only sticky boxes need their item ranges; a retained document holds tens of thousands
-        // of node boundaries, and this runs on every layout pass.
-        let wanted = sticky.iter().map(|node| node.id()).collect::<HashSet<_>>();
-        let mut ranges = HashMap::new();
-        {
-            let mut starts = HashMap::new();
-            for (index, item) in self.items.iter().enumerate() {
-                if let DisplayItem::NodeBoundary { node_id, entering } = item
-                    && wanted.contains(node_id)
-                {
-                    if *entering {
-                        starts.insert(*node_id, index);
-                    } else if let Some(start) = starts.remove(node_id) {
-                        ranges.insert(*node_id, start..index + 1);
-                    }
-                }
-            }
-        }
+        let mut ranges = self.sticky_item_ranges(&sticky);
         let viewport = RectF {
             x: 0.0,
             y: 0.0,
@@ -106,57 +89,17 @@ impl LayoutOutput {
             let Some(parent) = parent else {
                 continue;
             };
-            let Some(mut containing) = self.visual_rect(&parent) else {
+            let Some(containing) = self.sticky_containing_block(&parent, styles.get(&parent))
+            else {
                 continue;
             };
-            let parent_style = styles.get(&parent);
-            let sticky_parent = std::iter::successors(Some(parent.clone()), Node::composed_parent)
-                .find_map(|ancestor| indices.get(&ancestor.id()).copied());
-            let padding = parent_style
-                .padding
-                .resolve(containing.width, parent_style.font_size);
-            let border = parent_style
-                .border_width
-                .resolve(containing.width, parent_style.font_size);
-            containing.x += padding.left + border.left;
-            containing.y += padding.top + border.top;
-            containing.width =
-                (containing.width - padding.horizontal() - border.horizontal()).max(0.0);
-            containing.height =
-                (containing.height - padding.vertical() - border.vertical()).max(0.0);
-            if let Some(scroll) = self.scroll_boxes.get(&parent.id()) {
-                // A scroll container's content containing block includes its scrolling
-                // area; constraining to the visible padding box would unstick direct
-                // children as soon as the first viewport of content scrolls away.
-                containing.width = containing
-                    .width
-                    .max(scroll.content_width - padding.horizontal());
-                containing.height = containing
-                    .height
-                    .max(scroll.content_height - padding.vertical());
-                containing.x -= scroll.offset_x;
-                containing.y -= scroll.offset_y;
-            }
-            let mut port = viewport;
-            let mut viewport_port = true;
-            let mut port_parent = None;
-            for ancestor in std::iter::successors(Some(parent), Node::composed_parent) {
-                if let Some(scroll) = self.scroll_boxes.get(&ancestor.id())
-                    && (scroll.scroll_x || scroll.scroll_y)
-                {
-                    let raw = self.node_bounds[&ancestor.id()];
-                    let visual = self.visual_rect(&ancestor).unwrap_or(raw);
-                    port = RectF {
-                        x: scroll.port.x + visual.x - raw.x,
-                        y: scroll.port.y + visual.y - raw.y,
-                        ..scroll.port
-                    };
-                    viewport_port = false;
-                    port_parent = std::iter::successors(Some(ancestor), Node::composed_parent)
-                        .find_map(|ancestor| indices.get(&ancestor.id()).copied());
-                    break;
-                }
-            }
+            let sticky_parent = nearest_layer(parent.clone(), &indices);
+            let (port, port_parent) = match self.sticky_port(parent) {
+                Some((port, scroller)) => (Some(port), nearest_layer(scroller, &indices)),
+                None => (None, None),
+            };
+            let viewport_port = port.is_none();
+            let port = port.unwrap_or(viewport);
             let margins = style.margin.resolve(containing.width, style.font_size);
             indices.insert(node.id(), self.sticky_layers.len());
             self.sticky_layers.push(StickyLayer {
@@ -179,6 +122,77 @@ impl LayoutOutput {
             });
         }
     }
+
+    /// Only sticky boxes need their item ranges; a retained document holds tens of thousands
+    /// of node boundaries, and this runs on every layout pass.
+    fn sticky_item_ranges(&self, sticky: &[NodeRef]) -> HashMap<NodeId, std::ops::Range<usize>> {
+        let wanted = sticky.iter().map(|node| node.id()).collect::<HashSet<_>>();
+        let mut ranges = HashMap::new();
+        let mut starts = HashMap::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if let DisplayItem::NodeBoundary { node_id, entering } = item
+                && wanted.contains(node_id)
+            {
+                if *entering {
+                    starts.insert(*node_id, index);
+                } else if let Some(start) = starts.remove(node_id) {
+                    ranges.insert(*node_id, start..index + 1);
+                }
+            }
+        }
+        ranges
+    }
+
+    /// The content box of `parent`, which a sticky child stays inside.
+    fn sticky_containing_block(&self, parent: &NodeRef, style: &ComputedStyle) -> Option<RectF> {
+        let mut containing = self.visual_rect(parent)?;
+        let padding = style.padding.resolve(containing.width, style.font_size);
+        let border = style
+            .border_width
+            .resolve(containing.width, style.font_size);
+        containing.x += padding.left + border.left;
+        containing.y += padding.top + border.top;
+        containing.width = (containing.width - padding.horizontal() - border.horizontal()).max(0.0);
+        containing.height = (containing.height - padding.vertical() - border.vertical()).max(0.0);
+        if let Some(scroll) = self.scroll_boxes.get(&parent.id()) {
+            // A scroll container's content containing block includes its scrolling
+            // area; constraining to the visible padding box would unstick direct
+            // children as soon as the first viewport of content scrolls away.
+            containing.width = containing
+                .width
+                .max(scroll.content_width - padding.horizontal());
+            containing.height = containing
+                .height
+                .max(scroll.content_height - padding.vertical());
+            containing.x -= scroll.offset_x;
+            containing.y -= scroll.offset_y;
+        }
+        Some(containing)
+    }
+
+    /// The scrollport nearest to `parent`, itself included, and its box.
+    fn sticky_port(&self, parent: NodeRef) -> Option<(RectF, NodeRef)> {
+        std::iter::successors(Some(parent), Node::composed_parent).find_map(|ancestor| {
+            let scroll = self
+                .scroll_boxes
+                .get(&ancestor.id())
+                .filter(|scroll| scroll.scroll_x || scroll.scroll_y)?;
+            let raw = self.node_bounds[&ancestor.id()];
+            let visual = self.visual_rect(&ancestor).unwrap_or(raw);
+            let port = RectF {
+                x: scroll.port.x + visual.x - raw.x,
+                y: scroll.port.y + visual.y - raw.y,
+                ..scroll.port
+            };
+            Some((port, ancestor))
+        })
+    }
+}
+
+/// The sticky layer of `node` or of its nearest ancestor that has one.
+fn nearest_layer(node: NodeRef, layers: &HashMap<NodeId, usize>) -> Option<usize> {
+    std::iter::successors(Some(node), Node::composed_parent)
+        .find_map(|ancestor| layers.get(&ancestor.id()).copied())
 }
 
 #[allow(clippy::too_many_arguments)]

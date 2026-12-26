@@ -1,8 +1,9 @@
 //! Bounded decoder input, including referenced definitions from sibling SVGs.
 use super::references::{Dependencies, IndexCache, References};
-use crate::engine::css::StyleSet;
-use crate::engine::dom::{NodeData, NodeRef};
+use crate::engine::css::{ComputedStyle, StyleSet};
+use crate::engine::dom::{ElementData, NodeData, NodeRef};
 use crate::limits::{MAX_DOM_NODES, MAX_SVG_SOURCE_BYTES};
+use html5ever::Attribute;
 
 #[cfg(test)]
 pub(super) fn source(node: &NodeRef, styles: Option<&StyleSet>) -> Result<String, String> {
@@ -53,6 +54,10 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn push_all(&mut self, values: &[&str]) -> Result<(), String> {
+        values.iter().try_for_each(|value| self.push(value))
+    }
+
     fn escape(&mut self, value: &str) -> Result<(), String> {
         for character in value.chars() {
             let mut bytes = [0; 4];
@@ -80,159 +85,212 @@ impl Writer<'_> {
             return Err("inline SVG exceeds structural budget".into());
         }
         match &node.data {
-            NodeData::Element(element) => {
-                let tag = element.name.local.as_ref();
-                // Page layout places foreign objects over the drawing (`layout::foreign_object`).
-                if tag.eq_ignore_ascii_case("script")
-                    || tag == "foreignObject"
-                    || self.references.blocked_uses.contains(&node.id())
-                {
-                    return Ok(());
-                }
-                self.push("<")?;
-                self.push(tag)?;
-                let attrs = element.attrs.borrow();
-                let color = styles
-                    .and_then(|styles| styles.styles.get(&node.id()))
-                    .map(|style| style.color);
-                if root {
-                    self.push(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"")?;
-                }
-                for attribute in attrs.iter() {
-                    if attribute.value.len() > MAX_SVG_SOURCE_BYTES {
-                        return Err("inline SVG attribute exceeds source byte budget".into());
-                    }
-                    let local = attribute.name.local.as_ref();
-                    if (color.is_some() && local == "style")
-                        || (root
-                            && (local == "xmlns"
-                                || attribute
-                                    .name
-                                    .prefix
-                                    .as_ref()
-                                    .is_some_and(|prefix| prefix.as_ref() == "xmlns")))
-                        || (local == "id"
-                            && !self.references.retain_id(&attribute.value, node.id()))
-                    {
-                        continue;
-                    }
-                    self.push(" ")?;
-                    if let Some(prefix) = &attribute.name.prefix {
-                        self.push(prefix.as_ref())?;
-                        self.push(":")?;
-                    }
-                    self.push(local)?;
-                    self.push("=\"")?;
-                    if local == "href" {
-                        self.escape(&super::urls::href(&attribute.value))?;
-                    } else if super::urls::is_paint_attribute(local) {
-                        self.escape(&super::urls::paint(&attribute.value)?)?;
-                    } else {
-                        self.escape(&attribute.value)?;
-                    }
-                    self.push("\"")?;
-                }
-                if let Some(color) = color {
-                    self.push(" style=\"")?;
-                    if let Some(style) = node.attr("style") {
-                        // The outer CSS box paints these effects exactly once.
-                        // Keep its SVG raster local and reusable while transforms,
-                        // opacity and inset wipes change from frame to frame.
-                        let filtered;
-                        let style = if root {
-                            let mut excluded = vec![
-                                "opacity",
-                                "transform",
-                                "translate",
-                                "rotate",
-                                "scale",
-                                "transform-origin",
-                                "transform-box",
-                            ];
-                            // URL clips/masks still belong to the SVG decoder;
-                            // native CSS clipping currently owns inset shapes.
-                            if styles
-                                .and_then(|styles| styles.styles.get(&node.id()))
-                                .is_some_and(|style| !style.clip_path.is_none())
-                            {
-                                excluded.push("clip-path");
-                            }
-                            filtered = crate::engine::css::cssom::declarations::without_properties(
-                                &style, &excluded,
-                            );
-                            filtered.as_str()
-                        } else {
-                            style.as_str()
-                        };
-                        let style = style.trim_end_matches([';', ' ', '\t', '\r', '\n', '\u{c}']);
-                        if !style.is_empty() {
-                            self.escape(&super::urls::paint(style)?)?;
-                            self.push(";")?;
-                        }
-                    }
-                    self.push(&format!(
-                        "color:#{:02x}{:02x}{:02x}{:02x}!important",
-                        color.red, color.green, color.blue, color.alpha
-                    ))?;
-                    if root {
-                        // Root effects, including presentation attributes and
-                        // SVG-local rules, are composed once by the CSS painter.
-                        // Preserve attributes for descendant selectors and use
-                        // a matrix accepted by both CSS and the SVG decoder.
-                        self.push(";opacity:1!important;transform:matrix(1,0,0,1,0,0)!important")?;
-                    }
-                    // The document cascade can match ancestors and rules outside
-                    // this SVG. Preserve instance inheritance in definitions:
-                    // the isolated backend resolves their use/marker context.
-                    if !std::iter::successors(Some(node.clone()), |node| node.parent())
-                        .any(|node| matches!(node.tag_name(), Some("defs" | "symbol" | "marker")))
-                        && let Some(style) = styles.and_then(|styles| styles.styles.get(&node.id()))
-                    {
-                        for (name, paint) in
-                            [("fill", &style.svg_fill), ("stroke", &style.svg_stroke)]
-                        {
-                            self.push(";")?;
-                            self.push(name)?;
-                            self.push(":")?;
-                            self.escape(&super::urls::paint(&paint.css_text(style.color))?)?;
-                            self.push("!important")?;
-                        }
-                    }
-                    if (root || matches!(tag, "text" | "tspan" | "textPath"))
-                        && !std::iter::successors(node.parent(), |parent| parent.parent())
-                            .any(|parent| matches!(parent.tag_name(), Some("defs" | "symbol")))
-                        && let Some(style) = styles.and_then(|styles| styles.styles.get(&node.id()))
-                    {
-                        self.push(";font-family:")?;
-                        self.escape(&style.font_family)?;
-                        self.push(&format!("!important;font-size:{}px!important;font-weight:{}!important;font-style:{}!important;letter-spacing:{}px!important;word-spacing:{}px!important", style.font_size, style.font_weight, if style.italic { "italic" } else { "normal" }, style.letter_spacing, style.word_spacing))?;
-                    }
-                    self.push("\"")?;
-                }
-                self.push(">")?;
-                drop(attrs);
-                if root && !self.references.targets.is_empty() {
-                    self.push("<defs>")?;
-                    // Do not freeze inherited currentColor from the original definition's
-                    // parent: use instances inherit from their referencing element.
-                    for target in &self.references.targets {
-                        self.node(target, false, None, depth + 1)?;
-                    }
-                    self.push("</defs>")?;
-                }
-                for child in node.children.borrow().iter() {
-                    if is_unused_alternative(node, child) {
-                        continue;
-                    }
-                    self.node(child, false, styles, depth + 1)?;
-                }
-                self.push("</")?;
-                self.push(tag)?;
-                self.push(">")?;
+            NodeData::Element(element) => self.element(node, element, root, styles, depth),
+            NodeData::Text(text) | NodeData::Cdata(text) => self.escape(&text.borrow()),
+            _ => Ok(()),
+        }
+    }
+
+    fn element(
+        &mut self,
+        node: &NodeRef,
+        element: &ElementData,
+        root: bool,
+        styles: Option<&StyleSet>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let tag = element.name.local.as_ref();
+        // Page layout places foreign objects over the drawing (`layout::foreign_object`).
+        if tag.eq_ignore_ascii_case("script")
+            || tag == "foreignObject"
+            || self.references.blocked_uses.contains(&node.id())
+        {
+            return Ok(());
+        }
+        let style = styles.and_then(|styles| styles.styles.get(&node.id()));
+        self.push_all(&["<", tag])?;
+        self.attributes(node, element, root, style.is_some())?;
+        if let Some(style) = style {
+            self.style_attribute(node, tag, root, style)?;
+        }
+        self.push(">")?;
+        self.contents(node, root, styles, depth)?;
+        self.push_all(&["</", tag, ">"])
+    }
+
+    fn attributes(
+        &mut self,
+        node: &NodeRef,
+        element: &ElementData,
+        root: bool,
+        styled: bool,
+    ) -> Result<(), String> {
+        if root {
+            self.push(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"")?;
+        }
+        for attribute in element.attrs.borrow().iter() {
+            if attribute.value.len() > MAX_SVG_SOURCE_BYTES {
+                return Err("inline SVG attribute exceeds source byte budget".into());
             }
-            NodeData::Text(text) | NodeData::Cdata(text) => self.escape(&text.borrow())?,
-            _ => {}
+            let local = attribute.name.local.as_ref();
+            if (styled && local == "style")
+                || (root && declares_namespace(attribute))
+                || (local == "id" && !self.references.retain_id(&attribute.value, node.id()))
+            {
+                continue;
+            }
+            self.attribute(attribute)?;
         }
         Ok(())
     }
+
+    fn attribute(&mut self, attribute: &Attribute) -> Result<(), String> {
+        let local = attribute.name.local.as_ref();
+        self.push(" ")?;
+        if let Some(prefix) = &attribute.name.prefix {
+            self.push_all(&[prefix.as_ref(), ":"])?;
+        }
+        self.push_all(&[local, "=\""])?;
+        if local == "href" {
+            self.escape(&super::urls::href(&attribute.value))?;
+        } else if super::urls::is_paint_attribute(local) {
+            self.escape(&super::urls::paint(&attribute.value)?)?;
+        } else {
+            self.escape(&attribute.value)?;
+        }
+        self.push("\"")
+    }
+
+    /// The author's own declarations, then the values the document cascade gives the element.
+    fn style_attribute(
+        &mut self,
+        node: &NodeRef,
+        tag: &str,
+        root: bool,
+        style: &ComputedStyle,
+    ) -> Result<(), String> {
+        self.push(" style=\"")?;
+        if let Some(authored) = node.attr("style") {
+            self.authored_declarations(&authored, root, style)?;
+        }
+        let color = style.color;
+        self.push(&format!(
+            "color:#{:02x}{:02x}{:02x}{:02x}!important",
+            color.red, color.green, color.blue, color.alpha
+        ))?;
+        if root {
+            // Root effects, including presentation attributes and
+            // SVG-local rules, are composed once by the CSS painter.
+            // Preserve attributes for descendant selectors and use
+            // a matrix accepted by both CSS and the SVG decoder.
+            self.push(";opacity:1!important;transform:matrix(1,0,0,1,0,0)!important")?;
+        }
+        self.paint_declarations(node, style)?;
+        if (root || matches!(tag, "text" | "tspan" | "textPath"))
+            && !is_inside(node.parent(), &["defs", "symbol"])
+        {
+            self.font_declarations(style)?;
+        }
+        self.push("\"")
+    }
+
+    fn paint_declarations(&mut self, node: &NodeRef, style: &ComputedStyle) -> Result<(), String> {
+        // The document cascade can match ancestors and rules outside
+        // this SVG. Preserve instance inheritance in definitions:
+        // the isolated backend resolves their use/marker context.
+        if is_inside(Some(node.clone()), &["defs", "symbol", "marker"]) {
+            return Ok(());
+        }
+        for (name, paint) in [("fill", &style.svg_fill), ("stroke", &style.svg_stroke)] {
+            self.push_all(&[";", name, ":"])?;
+            self.escape(&super::urls::paint(&paint.css_text(style.color))?)?;
+            self.push("!important")?;
+        }
+        Ok(())
+    }
+
+    fn font_declarations(&mut self, style: &ComputedStyle) -> Result<(), String> {
+        self.push(";font-family:")?;
+        self.escape(&style.font_family)?;
+        self.push(&format!("!important;font-size:{}px!important;font-weight:{}!important;font-style:{}!important;letter-spacing:{}px!important;word-spacing:{}px!important", style.font_size, style.font_weight, if style.italic { "italic" } else { "normal" }, style.letter_spacing, style.word_spacing))
+    }
+
+    fn authored_declarations(
+        &mut self,
+        authored: &str,
+        root: bool,
+        style: &ComputedStyle,
+    ) -> Result<(), String> {
+        // The outer CSS box paints these effects exactly once.
+        // Keep its SVG raster local and reusable while transforms,
+        // opacity and inset wipes change from frame to frame.
+        let filtered;
+        let authored = if root {
+            let mut excluded = vec![
+                "opacity",
+                "transform",
+                "translate",
+                "rotate",
+                "scale",
+                "transform-origin",
+                "transform-box",
+            ];
+            // URL clips/masks still belong to the SVG decoder;
+            // native CSS clipping currently owns inset shapes.
+            if !style.clip_path.is_none() {
+                excluded.push("clip-path");
+            }
+            filtered =
+                crate::engine::css::cssom::declarations::without_properties(authored, &excluded);
+            filtered.as_str()
+        } else {
+            authored
+        };
+        let authored = authored.trim_end_matches([';', ' ', '\t', '\r', '\n', '\u{c}']);
+        if !authored.is_empty() {
+            self.escape(&super::urls::paint(authored)?)?;
+            self.push(";")?;
+        }
+        Ok(())
+    }
+
+    fn contents(
+        &mut self,
+        node: &NodeRef,
+        root: bool,
+        styles: Option<&StyleSet>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if root && !self.references.targets.is_empty() {
+            self.push("<defs>")?;
+            // Do not freeze inherited currentColor from the original definition's
+            // parent: use instances inherit from their referencing element.
+            for target in &self.references.targets {
+                self.node(target, false, None, depth + 1)?;
+            }
+            self.push("</defs>")?;
+        }
+        for child in node.children.borrow().iter() {
+            if is_unused_alternative(node, child) {
+                continue;
+            }
+            self.node(child, false, styles, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether an attribute declares a namespace, which the serialized root already does.
+fn declares_namespace(attribute: &Attribute) -> bool {
+    attribute.name.local.as_ref() == "xmlns"
+        || attribute
+            .name
+            .prefix
+            .as_ref()
+            .is_some_and(|prefix| prefix.as_ref() == "xmlns")
+}
+
+fn is_inside(node: Option<NodeRef>, tags: &[&str]) -> bool {
+    std::iter::successors(node, |node| node.parent())
+        .any(|node| node.tag_name().is_some_and(|tag| tags.contains(&tag)))
 }

@@ -28,6 +28,7 @@ mod compressed_audio;
 mod source;
 use source::*;
 mod audio;
+mod audio_report;
 mod flac;
 mod fragmented_mp4;
 mod h264;
@@ -48,6 +49,8 @@ pub(in crate::media_process) use live_video::{LiveVideo, LiveVideoResult};
 pub(in crate::media_process) use playback::{DecodedVideoSample, VideoDecoder};
 use stream::read_stream;
 
+const VIDEO_STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+const AUDIO_STREAM: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 pub(super) struct DecodedMedia {
     pub(super) report: MediaDecodeReport,
     pub(super) playback: Option<VideoDecoder>,
@@ -107,159 +110,32 @@ fn decode_sources(
     limits: MediaLimits,
 ) -> Result<DecodedMedia, String> {
     let started = Instant::now();
-    if video_bytes.is_empty()
-        || audio_bytes.is_empty()
-        || encoded_bytes == 0
-        || encoded_bytes > limits.max_encoded_bytes
-    {
-        return Err("encoded media length exceeds worker limits".into());
-    }
+    check_encoded_length(video_bytes, audio_bytes, encoded_bytes, limits)?;
     let _apartment = ComApartment::initialize()
         .map_err(|status| format!("initialize media COM apartment: HRESULT {status:#x}"))?;
     let _foundation = MediaFoundation::start()
         .map_err(|status| format!("start Media Foundation: HRESULT {status:#x}"))?;
 
     let video_reader = source_reader(video_bytes)?;
-    match unsafe {
-        video_reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-    } {
-        Ok(_) => {}
-        Err(error) if error.code() == MF_E_INVALIDSTREAMNUMBER => {
-            // Only a missing video stream admits audio-only playback. A failed type
-            // read for an existing stream must not silently change the source kind.
-            return audio_only::decode(&video_reader, encoded_bytes, limits, started);
-        }
-        Err(error) => return Err(format!("read native video type: {error}")),
+    if !has_stream(&video_reader, VIDEO_STREAM, "video")? {
+        return audio_only::decode(&video_reader, encoded_bytes, limits, started);
     }
-    select_stream(
-        &video_reader,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-        "video",
-    )?;
-    verify_native_type(
-        &video_reader,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-        MFMediaType_Video,
-        MFVideoFormat_H264,
-        "H.264 video",
-    )?;
-    // NV12 is the H.264 decoder's native uncompressed output. Requiring RGB32 here would also
-    // require a color-converter transform unrelated to proving demux and decode.
-    let video_type = output_type(MFMediaType_Video, MFVideoFormat_NV12)?;
-    unsafe {
-        video_reader
-            .SetCurrentMediaType(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                None,
-                &video_type,
-            )
-            .map_err(|error| format!("configure NV12 video output: {error}"))?;
-    }
-    let current_video = unsafe {
-        video_reader
-            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
-            .map_err(|error| format!("read decoded video format: {error}"))?
-    };
-    let frame_size = unsafe {
-        current_video
-            .GetUINT64(&MF_MT_FRAME_SIZE)
-            .map_err(|error| format!("read decoded video dimensions: {error}"))?
-    };
-    let video_width = (frame_size >> 32) as u32;
-    let video_height = frame_size as u32;
-    let video = read_stream(
-        &video_reader,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-        "video",
-        limits.max_decoded_frame_bytes,
-    )?;
+    let (video_width, video_height, video) = read_video(&video_reader, limits)?;
 
     let audio_reader = source_reader(audio_bytes)?;
-    match unsafe {
-        audio_reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0)
-    } {
-        Ok(_) => {}
-        Err(error) if error.code() == MF_E_INVALIDSTREAMNUMBER => {
-            // A missing audio stream is a valid complete video resource. Other
-            // Media Foundation failures must not silently turn into video-only playback.
-            return video_only::decode(
-                video_bytes,
-                encoded_bytes,
-                limits,
-                started,
-                video_width,
-                video_height,
-                video,
-            );
-        }
-        Err(error) => return Err(format!("read native audio type: {error}")),
-    }
-    select_stream(
-        &audio_reader,
-        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-        "audio",
-    )?;
-    verify_native_type(
-        &audio_reader,
-        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-        MFMediaType_Audio,
-        MFAudioFormat_AAC,
-        "AAC audio",
-    )?;
-    let audio_type = output_type(MFMediaType_Audio, MFAudioFormat_PCM)?;
-    unsafe {
-        audio_reader
-            .SetCurrentMediaType(
-                MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-                None,
-                &audio_type,
-            )
-            .map_err(|error| format!("configure PCM audio output: {error}"))?;
-    }
-    let current_audio = unsafe {
-        audio_reader
-            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
-            .map_err(|error| format!("read decoded audio format: {error}"))?
-    };
-    let audio_sample_rate = unsafe {
-        current_audio
-            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-            .map_err(|error| format!("read decoded audio sample rate: {error}"))?
-    };
-    let audio_channels = unsafe {
-        current_audio
-            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-            .map_err(|error| format!("read decoded audio channels: {error}"))?
-    };
-    let audio = read_stream(
-        &audio_reader,
-        MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
-        "audio",
-        limits.max_decoded_frame_bytes,
-    )?;
-    if video.samples == 0
-        || audio.samples == 0
-        || video.samples as usize > crate::limits::MAX_MEDIA_DECODED_SAMPLES
-        || audio.samples as usize > crate::limits::MAX_MEDIA_DECODED_SAMPLES
-    {
-        let native_video_samples = native_stream_summary(
+    if !has_stream(&audio_reader, AUDIO_STREAM, "audio")? {
+        return video_only::decode(
             video_bytes,
-            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-            "native video",
+            encoded_bytes,
             limits,
-        )
-        .map(|summary| summary.samples.to_string())
-        .unwrap_or_else(|error| format!("error:{error}"));
-        return Err(format!(
-            "decoded adaptive sample counts are invalid: video={} (native={native_video_samples}) from {} bytes [{}], audio={} from {} bytes [{}]",
-            video.samples,
-            video_bytes.len(),
-            fragmented_mp4::summary(video_bytes),
-            audio.samples,
-            audio_bytes.len(),
-            fragmented_mp4::summary(audio_bytes),
-        ));
+            started,
+            video_width,
+            video_height,
+            video,
+        );
     }
+    let (audio_sample_rate, audio_channels, audio) = read_audio(&audio_reader, limits)?;
+    check_sample_counts((video_bytes, &video), (audio_bytes, &audio), limits)?;
 
     let report = MediaDecodeReport {
         buffered: crate::media_protocol::MediaBufferedExtent {
@@ -299,6 +175,145 @@ fn decode_sources(
         playback: Some(playback),
         foundation: None,
     })
+}
+
+fn check_encoded_length(
+    video_bytes: &[u8],
+    audio_bytes: &[u8],
+    encoded_bytes: u64,
+    limits: MediaLimits,
+) -> Result<(), String> {
+    if video_bytes.is_empty()
+        || audio_bytes.is_empty()
+        || encoded_bytes == 0
+        || encoded_bytes > limits.max_encoded_bytes
+    {
+        return Err("encoded media length exceeds worker limits".into());
+    }
+    Ok(())
+}
+
+/// Decodes the whole video stream and returns its width, height and totals.
+fn read_video(
+    reader: &IMFSourceReader,
+    limits: MediaLimits,
+) -> Result<(u32, u32, stream::StreamSummary), String> {
+    let (width, height) = configure_video(reader)?;
+    let video = read_stream(
+        reader,
+        VIDEO_STREAM,
+        "video",
+        limits.max_decoded_frame_bytes,
+    )?;
+    Ok((width, height, video))
+}
+
+/// Decodes the whole audio stream and returns its sample rate, channels and totals.
+fn read_audio(
+    reader: &IMFSourceReader,
+    limits: MediaLimits,
+) -> Result<(u32, u32, stream::StreamSummary), String> {
+    let (sample_rate, channels) = configure_audio(reader)?;
+    let audio = read_stream(
+        reader,
+        AUDIO_STREAM,
+        "audio",
+        limits.max_decoded_frame_bytes,
+    )?;
+    Ok((sample_rate, channels, audio))
+}
+
+/// Only a missing stream makes a source audio-only or video-only. A failed type
+/// read for an existing stream must not silently change the source kind.
+fn has_stream(reader: &IMFSourceReader, stream: u32, kind: &str) -> Result<bool, String> {
+    match unsafe { reader.GetNativeMediaType(stream, 0) } {
+        Ok(_) => Ok(true),
+        Err(error) if error.code() == MF_E_INVALIDSTREAMNUMBER => Ok(false),
+        Err(error) => Err(format!("read native {kind} type: {error}")),
+    }
+}
+
+/// Selects decoded NV12 output and returns its width and height.
+fn configure_video(reader: &IMFSourceReader) -> Result<(u32, u32), String> {
+    select_stream(reader, VIDEO_STREAM, "video")?;
+    verify_native_type(
+        reader,
+        VIDEO_STREAM,
+        MFMediaType_Video,
+        MFVideoFormat_H264,
+        "H.264 video",
+    )?;
+    // NV12 is the H.264 decoder's native uncompressed output. Requiring RGB32 here would also
+    // require a color-converter transform unrelated to proving demux and decode.
+    let video_type = output_type(MFMediaType_Video, MFVideoFormat_NV12)?;
+    let frame_size = unsafe {
+        reader
+            .SetCurrentMediaType(VIDEO_STREAM, None, &video_type)
+            .map_err(|error| format!("configure NV12 video output: {error}"))?;
+        reader
+            .GetCurrentMediaType(VIDEO_STREAM)
+            .map_err(|error| format!("read decoded video format: {error}"))?
+            .GetUINT64(&MF_MT_FRAME_SIZE)
+            .map_err(|error| format!("read decoded video dimensions: {error}"))?
+    };
+    Ok(((frame_size >> 32) as u32, frame_size as u32))
+}
+
+/// Selects decoded PCM output and returns its sample rate and channel count.
+fn configure_audio(reader: &IMFSourceReader) -> Result<(u32, u32), String> {
+    select_stream(reader, AUDIO_STREAM, "audio")?;
+    verify_native_type(
+        reader,
+        AUDIO_STREAM,
+        MFMediaType_Audio,
+        MFAudioFormat_AAC,
+        "AAC audio",
+    )?;
+    let audio_type = output_type(MFMediaType_Audio, MFAudioFormat_PCM)?;
+    let current_audio = unsafe {
+        reader
+            .SetCurrentMediaType(AUDIO_STREAM, None, &audio_type)
+            .map_err(|error| format!("configure PCM audio output: {error}"))?;
+        reader
+            .GetCurrentMediaType(AUDIO_STREAM)
+            .map_err(|error| format!("read decoded audio format: {error}"))?
+    };
+    let audio_sample_rate = unsafe {
+        current_audio
+            .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+            .map_err(|error| format!("read decoded audio sample rate: {error}"))?
+    };
+    let audio_channels = unsafe {
+        current_audio
+            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
+            .map_err(|error| format!("read decoded audio channels: {error}"))?
+    };
+    Ok((audio_sample_rate, audio_channels))
+}
+
+fn check_sample_counts(
+    (video_bytes, video): (&[u8], &stream::StreamSummary),
+    (audio_bytes, audio): (&[u8], &stream::StreamSummary),
+    limits: MediaLimits,
+) -> Result<(), String> {
+    let admitted =
+        |samples: u32| samples != 0 && samples as usize <= crate::limits::MAX_MEDIA_DECODED_SAMPLES;
+    if admitted(video.samples) && admitted(audio.samples) {
+        return Ok(());
+    }
+    let native_video_samples =
+        native_stream_summary(video_bytes, VIDEO_STREAM, "native video", limits)
+            .map(|summary| summary.samples.to_string())
+            .unwrap_or_else(|error| format!("error:{error}"));
+    Err(format!(
+        "decoded adaptive sample counts are invalid: video={} (native={native_video_samples}) from {} bytes [{}], audio={} from {} bytes [{}]",
+        video.samples,
+        video_bytes.len(),
+        fragmented_mp4::summary(video_bytes),
+        audio.samples,
+        audio_bytes.len(),
+        fragmented_mp4::summary(audio_bytes),
+    ))
 }
 
 fn native_stream_summary(

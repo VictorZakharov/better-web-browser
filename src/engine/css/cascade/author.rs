@@ -2,13 +2,33 @@
 use super::*;
 use std::collections::HashSet;
 mod helpers;
+mod order;
+mod rollback;
 use helpers::*;
+use rollback::Rollback;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LayerKey {
     band: u8,
     context: u8,
     rank: u32,
+}
+
+impl LayerKey {
+    /// The origins in cascade order, as `band`. CSS transition origin outranks even important
+    /// declarations and animation origin.
+    /// https://drafts.csswg.org/css-cascade-5/#cascade-sort
+    const NORMAL_RULES: u8 = 0;
+    const NORMAL_INLINE: u8 = 1;
+    /// Above normal author declarations, below important author.
+    const ANIMATIONS: u8 = 2;
+    const IMPORTANT_RULES: u8 = 3;
+    const IMPORTANT_INLINE: u8 = 4;
+    const TRANSITIONS: u8 = 5;
+
+    fn outranks_normal(self) -> bool {
+        self.band >= Self::IMPORTANT_RULES
+    }
 }
 
 struct Cascaded<'a> {
@@ -51,297 +71,137 @@ impl StyleSet {
         style: &mut ComputedStyle,
         input: AuthorCascadeInput<'_>,
     ) {
-        let AuthorCascadeInput {
-            node,
-            parent,
-            lower_origin,
-            matching,
-            inline_declarations,
-            animation_declarations,
-            transition_declarations,
-            element_presentation,
-        } = input;
-        let mut cascaded = Vec::new();
-        let scoped = matching
-            .iter()
-            .any(|rule| !matches!(rule.scope, RuleScope::Document));
-        let outer_context = if scoped {
-            shadow_context_depth(&Node::tree_root(node))
-        } else {
-            0
-        };
-        let slot_context = if matching
-            .iter()
-            .any(|rule| matches!(rule.scope, RuleScope::Slotted(_)))
-        {
-            Node::assigned_slot(node)
-                .map(|slot| shadow_context_depth(&Node::tree_root(&slot)))
-                .unwrap_or(outer_context)
-        } else {
-            outer_context
-        };
-        let mut rules = matching
-            .iter()
-            .map(|rule| {
-                let context = if rule.part.is_some() {
-                    part_context_depth(node, rule.scope).unwrap_or(outer_context)
-                } else {
-                    match rule.scope {
-                        RuleScope::Document => 0,
-                        RuleScope::Shadow(_) | RuleScope::HostChild(_) => outer_context,
-                        RuleScope::Host(_) => outer_context.saturating_add(1),
-                        RuleScope::Slotted(_) => slot_context,
-                    }
-                };
-                let proximity = scope::proximity(rule, node).unwrap_or(usize::MAX);
-                (*rule, context, proximity)
-            })
-            .collect::<Vec<_>>();
-        let layered = rules.iter().any(|(rule, _, _)| rule.layer_rank != u32::MAX);
-        let mixed_context = rules
-            .first()
-            .is_some_and(|first| rules.iter().any(|rule| rule.1 != first.1));
-        rules.sort_by(
-            |(left, left_context, left_proximity), (right, right_context, right_proximity)| {
-                right_context
-                    .cmp(left_context)
-                    .then_with(|| left.layer_rank.cmp(&right.layer_rank))
-                    .then_with(|| left.selector.specificity.cmp(&right.selector.specificity))
-                    .then_with(|| right_proximity.cmp(left_proximity))
-                    .then_with(|| left.order.cmp(&right.order))
-            },
-        );
-        for important in [false, true] {
-            if important && (layered || mixed_context) {
-                rules.sort_by(
-                    |(left, left_context, left_proximity),
-                     (right, right_context, right_proximity)| {
-                        left_context
-                            .cmp(right_context)
-                            .then_with(|| right.layer_rank.cmp(&left.layer_rank))
-                            .then_with(|| {
-                                left.selector.specificity.cmp(&right.selector.specificity)
-                            })
-                            .then_with(|| right_proximity.cmp(left_proximity))
-                            .then_with(|| left.order.cmp(&right.order))
-                    },
-                );
-            }
-            let mut inline = inline_declarations
-                .iter()
-                .filter(|declaration| declaration.important == important)
-                .map(|declaration| Cascaded {
-                    declaration,
-                    name_scope: tree_scope(node),
-                    base_url: &self.document_base_url,
-                    layer: LayerKey {
-                        band: if important { 4 } else { 1 },
-                        context: outer_context,
-                        rank: 0,
-                    },
-                });
-            let mut inserted_inline = false;
-            for (rule, context, _) in &rules {
-                if important && !inserted_inline && *context > outer_context {
-                    cascaded.extend(inline.by_ref());
-                    inserted_inline = true;
-                }
-                cascaded.extend(
-                    rule.declarations
-                        .iter()
-                        .filter(|declaration| declaration.important == important)
-                        .map(|declaration| Cascaded {
-                            declaration,
-                            name_scope: rule_scope(rule.scope),
-                            base_url: &rule.base_url,
-                            layer: LayerKey {
-                                band: if important { 3 } else { 0 },
-                                context: *context,
-                                rank: rule.layer_rank,
-                            },
-                        }),
-                );
-            }
-            cascaded.extend(inline);
-            if !important {
-                // Animation origin is above normal author declarations, below important author.
-                cascaded.extend(
-                    animation_declarations
-                        .iter()
-                        .filter(|declaration| !declaration.important)
-                        .map(|declaration| Cascaded {
-                            declaration,
-                            name_scope: tree_scope(node),
-                            base_url: &self.document_base_url,
-                            layer: LayerKey {
-                                band: 2,
-                                context: outer_context,
-                                rank: 0,
-                            },
-                        }),
-                );
-            }
-        }
-
-        // CSS transition origin outranks even important declarations and animation origin.
-        // https://drafts.csswg.org/css-cascade-5/#cascade-sort
-        cascaded.extend(
-            transition_declarations
-                .iter()
-                .filter(|declaration| !declaration.important)
-                .map(|declaration| Cascaded {
-                    declaration,
-                    name_scope: tree_scope(node),
-                    base_url: &self.document_base_url,
-                    layer: LayerKey {
-                        band: 5,
-                        context: outer_context,
-                        rank: 0,
-                    },
-                }),
-        );
-
+        let cascaded = self.cascaded_declarations(&input);
         // Most pages never use revert-layer. Do not clone a computed style at every layer
         // boundary on their hot style-recalculation path.
         let needs_snapshot = cascaded
             .iter()
             .any(|item| item.declaration.possible_revert_layer);
-        // Resolve custom properties before var() substitution. For important rules the rollback
-        // baseline is the normal cascade *before* that layer, plus earlier important layers;
-        // the normal declaration in the same layer and all intervening normal layers are ignored.
-        // The origin snapshots are revert-layer baselines too; text nodes and most elements
-        // need none, and each clone copies the whole computed style.
-        let custom_origin = needs_snapshot.then(|| style.clone());
-        let mut normal_history = Vec::new();
-        // None until a normal author layer ends: the origin is the end of the normal cascade.
-        let mut normal_author_end = None;
-        let mut important_custom_names: HashSet<String> = HashSet::new();
-        let mut previous = None;
-        let mut layer_start = None;
-        for item in &cascaded {
-            if previous != Some(item.layer) {
-                if needs_snapshot
-                    && let Some(prior) = previous
-                    && prior.band == 0
-                {
-                    normal_history.push((prior, style.clone()));
-                    normal_author_end = Some(style.clone());
-                }
-                if let Some(origin) = &custom_origin {
-                    let mut baseline = match item.layer.band {
-                        3 => normal_prefix(&normal_history, origin, item.layer),
-                        4 => normal_author_end.as_ref().unwrap_or(origin).clone(),
-                        _ => style.clone(),
-                    };
-                    if item.layer.band >= 3 {
-                        for name in &important_custom_names {
-                            if let Some(value) = style.custom_properties.get(name).cloned() {
-                                Arc::make_mut(&mut baseline.custom_properties)
-                                    .insert(name.clone(), value);
-                            } else {
-                                Arc::make_mut(&mut baseline.custom_properties).remove(name);
-                            }
-                        }
-                    }
-                    layer_start = Some(baseline);
-                }
-                previous = Some(item.layer);
-            }
-            apply_custom_properties(
-                style,
-                std::slice::from_ref(item.declaration),
-                parent,
-                layer_start.as_ref().unwrap_or(lower_origin),
-            );
-            if item.layer.band >= 3 && item.declaration.name.starts_with("--") {
-                important_custom_names.insert(item.declaration.name.clone());
-            }
-        }
-
+        let layer_start =
+            apply_cascaded_custom_properties(style, &input, &cascaded, needs_snapshot);
         let needs_snapshot = needs_snapshot
             || (cascaded.iter().any(|item| item.declaration.may_use_var)
                 && self.inherited_variables_may_revert_layer(&style.custom_properties));
-        if element_presentation {
-            svg_presentation::apply(
-                node,
-                style,
-                DeclarationContext {
-                    parent,
-                    lower_origin,
-                    layer_start: lower_origin,
-                    base_url: &self.document_base_url,
-                    viewport_width: self.viewport_width,
-                    viewport_height: self.viewport_height,
-                },
-            );
+        if input.element_presentation {
+            let context = self.declaration_context(&input, input.lower_origin, None);
+            svg_presentation::apply(input.node, style, context);
         }
-        let property_origin = needs_snapshot.then(|| style.clone());
-        normal_history.clear();
-        normal_author_end = None;
+        self.apply_cascaded_properties(style, &input, &cascaded, needs_snapshot, layer_start);
+    }
+
+    fn declaration_context<'a>(
+        &'a self,
+        input: &AuthorCascadeInput<'a>,
+        layer_start: &'a ComputedStyle,
+        item: Option<&Cascaded<'a>>,
+    ) -> DeclarationContext<'a> {
+        DeclarationContext {
+            parent: input.parent,
+            lower_origin: input.lower_origin,
+            layer_start,
+            base_url: item.map_or(self.document_base_url.as_str(), |item| item.base_url),
+            viewport_width: self.viewport_width,
+            viewport_height: self.viewport_height,
+        }
+    }
+
+    fn apply_cascaded_properties(
+        &self,
+        style: &mut ComputedStyle,
+        input: &AuthorCascadeInput<'_>,
+        cascaded: &[Cascaded<'_>],
+        needs_snapshot: bool,
+        mut layer_start: Option<ComputedStyle>,
+    ) {
+        let mut rollback = Rollback::new(style, needs_snapshot);
         let mut important_starts: Vec<(LayerKey, ComputedStyle)> = Vec::new();
         let mut prior_important = Vec::new();
-        previous = None;
         // Font-relative line height resolves after the cascade. Do not move declarations past
         // later font shorthands or change importance ordering.
-        for item in &cascaded {
-            if previous != Some(item.layer) {
-                if let Some(origin) = &property_origin {
-                    if let Some(prior) = previous
-                        && prior.band == 0
-                    {
-                        normal_history.push((prior, style.clone()));
-                        normal_author_end = Some(style.clone());
+        for item in cascaded {
+            if let Some(mut baseline) = rollback.enter(item.layer, style) {
+                if item.layer.outranks_normal() {
+                    for earlier in &prior_important {
+                        let earlier: &&Cascaded<'_> = earlier;
+                        let start = important_starts
+                            .iter()
+                            .rev()
+                            .find(|(key, _)| *key == earlier.layer)
+                            .map_or(input.lower_origin, |(_, start)| start);
+                        self.apply_cascaded(&mut baseline, input, earlier, start);
                     }
-                    let mut baseline = match item.layer.band {
-                        3 => normal_prefix(&normal_history, origin, item.layer),
-                        4 => normal_author_end.as_ref().unwrap_or(origin).clone(),
-                        _ => style.clone(),
-                    };
-                    if item.layer.band >= 3 {
-                        for earlier in &prior_important {
-                            let earlier: &&Cascaded<'_> = earlier;
-                            let earlier_start = important_starts
-                                .iter()
-                                .rev()
-                                .find(|(key, _)| *key == earlier.layer)
-                                .map(|(_, start)| start)
-                                .unwrap_or(lower_origin);
-                            crate::engine::css::variables::apply_scoped_declaration(
-                                &mut baseline,
-                                earlier.declaration,
-                                DeclarationContext {
-                                    parent,
-                                    lower_origin,
-                                    layer_start: earlier_start,
-                                    base_url: earlier.base_url,
-                                    viewport_width: self.viewport_width,
-                                    viewport_height: self.viewport_height,
-                                },
-                                earlier.name_scope,
-                            );
-                        }
-                        important_starts.push((item.layer, baseline.clone()));
-                    }
-                    layer_start = Some(baseline);
+                    important_starts.push((item.layer, baseline.clone()));
                 }
-                previous = Some(item.layer);
+                layer_start = Some(baseline);
             }
-            crate::engine::css::variables::apply_scoped_declaration(
-                style,
-                item.declaration,
-                DeclarationContext {
-                    parent,
-                    lower_origin,
-                    layer_start: layer_start.as_ref().unwrap_or(lower_origin),
-                    base_url: item.base_url,
-                    viewport_width: self.viewport_width,
-                    viewport_height: self.viewport_height,
-                },
-                item.name_scope,
-            );
-            if needs_snapshot && item.layer.band >= 3 {
+            let start = layer_start.as_ref().unwrap_or(input.lower_origin);
+            self.apply_cascaded(style, input, item, start);
+            if needs_snapshot && item.layer.outranks_normal() {
                 prior_important.push(item);
             }
+        }
+    }
+
+    fn apply_cascaded(
+        &self,
+        style: &mut ComputedStyle,
+        input: &AuthorCascadeInput<'_>,
+        item: &Cascaded<'_>,
+        layer_start: &ComputedStyle,
+    ) {
+        crate::engine::css::variables::apply_scoped_declaration(
+            style,
+            item.declaration,
+            self.declaration_context(input, layer_start, Some(item)),
+            item.name_scope,
+        );
+    }
+}
+
+/// Resolve custom properties before var() substitution. For important rules the rollback
+/// baseline is the normal cascade *before* that layer, plus earlier important layers;
+/// the normal declaration in the same layer and all intervening normal layers are ignored.
+/// Returns where the last layer started, if layers are tracked.
+fn apply_cascaded_custom_properties(
+    style: &mut ComputedStyle,
+    input: &AuthorCascadeInput<'_>,
+    cascaded: &[Cascaded<'_>],
+    needs_snapshot: bool,
+) -> Option<ComputedStyle> {
+    let mut rollback = Rollback::new(style, needs_snapshot);
+    let mut important_names: HashSet<String> = HashSet::new();
+    let mut layer_start = None;
+    for item in cascaded {
+        if let Some(mut baseline) = rollback.enter(item.layer, style) {
+            if item.layer.outranks_normal() {
+                copy_custom_properties(&mut baseline, style, &important_names);
+            }
+            layer_start = Some(baseline);
+        }
+        apply_custom_properties(
+            style,
+            std::slice::from_ref(item.declaration),
+            input.parent,
+            layer_start.as_ref().unwrap_or(input.lower_origin),
+        );
+        if item.layer.outranks_normal() && item.declaration.name.starts_with("--") {
+            important_names.insert(item.declaration.name.clone());
+        }
+    }
+    layer_start
+}
+
+fn copy_custom_properties(
+    baseline: &mut ComputedStyle,
+    style: &ComputedStyle,
+    names: &HashSet<String>,
+) {
+    for name in names {
+        let properties = Arc::make_mut(&mut baseline.custom_properties);
+        if let Some(value) = style.custom_properties.get(name).cloned() {
+            properties.insert(name.clone(), value);
+        } else {
+            properties.remove(name);
         }
     }
 }

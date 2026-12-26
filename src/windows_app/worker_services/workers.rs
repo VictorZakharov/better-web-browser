@@ -1,5 +1,8 @@
 //! What workers ask for: messages to pages, answers to events, and the `clients` interface.
 
+mod clients;
+
+use self::clients::{client_message, worker_started};
 use super::WorkerServices;
 use super::fetch::FetchReply;
 use super::host::Host;
@@ -56,26 +59,7 @@ impl WorkerServices {
     fn handle(&self, state: &mut State, id: u32, message: FromWorker) {
         match message {
             FromWorker::Wake => {}
-            FromWorker::Started => {
-                let Some(run) = state
-                    .workers
-                    .get_mut(&id)
-                    .and_then(|worker| worker.run.as_mut())
-                else {
-                    return;
-                };
-                run.started = true;
-                let (queue, waiters) = (
-                    std::mem::take(&mut run.queue),
-                    std::mem::take(&mut run.on_start),
-                );
-                for waiter in waiters {
-                    let _ = waiter.send(Ok(()));
-                }
-                for payload in queue {
-                    state.post(id, payload);
-                }
-            }
+            FromWorker::Started => worker_started(state, id),
             FromWorker::Ended { error } => state.worker_ended(id, error.as_deref()),
             FromWorker::HandlesFetch => {
                 if let Some(worker) = state.workers.get_mut(&id) {
@@ -87,17 +71,7 @@ impl WorkerServices {
                 endpoint,
                 data,
             } => state.port_to_page(id, &client, endpoint, data),
-            FromWorker::ClientMessage { client, data } => {
-                let worker = state.describe_worker(Some(id));
-                let origin = state.workers[&id].origin.clone();
-                if let Some(client) = state
-                    .clients
-                    .values_mut()
-                    .find(|record| record.id == client && record.origin.as_deref() == Some(&origin))
-                {
-                    client.send(&json!({"type": "message", "worker": worker, "data": data}));
-                }
-            }
+            FromWorker::ClientMessage { client, data } => client_message(state, id, &client, &data),
             FromWorker::Done { event, ok } => {
                 if state
                     .events
@@ -107,6 +81,13 @@ impl WorkerServices {
                     state.finish_event(event, ok);
                 }
             }
+            message => self.fetch_answer(state, id, message),
+        }
+    }
+
+    /// The parts of an answer to a fetch event.
+    fn fetch_answer(&self, state: &mut State, id: u32, message: FromWorker) {
+        match message {
             FromWorker::Respond { event, head } => {
                 // An opaque response's content comes from the browser, so nothing follows.
                 let last = head.response_type.starts_with("opaque");
@@ -162,31 +143,8 @@ impl WorkerServices {
                 kind,
                 uncontrolled,
             } => {
-                let mut found: Vec<_> = state
-                    .clients
-                    .values()
-                    .filter(|client| client.origin.as_deref() == Some(&origin))
-                    .filter(|client| {
-                        uncontrolled
-                            || client.controller == Some(registration)
-                                && state.active_worker(client.controller) == Some(id)
-                    })
-                    .filter(|client| match client.kind {
-                        ClientKind::Window | ClientKind::Frame => {
-                            matches!(kind.as_str(), "window" | "all")
-                        }
-                        ClientKind::Worker => matches!(kind.as_str(), "worker" | "all"),
-                        ClientKind::SharedWorker => {
-                            matches!(kind.as_str(), "sharedworker" | "all")
-                        }
-                    })
-                    .collect();
-                found.sort_by_key(|client| (client.key.0.get(), client.key.1.get(), client.key.2));
-                let described = found
-                    .into_iter()
-                    .map(|client| client.describe(!state.hidden_tabs.contains(&client.key.0)))
-                    .collect();
-                state.reply_to_worker(id, request, Ok(Value::Array(described)));
+                let clients = state.matching_clients(id, registration, &kind, uncontrolled);
+                state.reply_to_worker(id, request, Ok(clients));
             }
             FromWorker::Update {
                 request,

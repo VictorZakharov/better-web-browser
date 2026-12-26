@@ -3,6 +3,37 @@
 use super::*;
 use crate::windows_app::renderer_input_queue::{KeyboardAdmission, PendingRendererInputs};
 use better_web_browser::limits::MAX_QUEUED_BROWSER_COMMANDS;
+use better_web_browser::renderer_protocol::DocumentId;
+
+/// The queues an input reports to once it leaves the browser.
+#[derive(Clone, Copy)]
+struct InputKeys {
+    pointer_move: Option<(DocumentId, u64)>,
+    scroll: Option<(DocumentId, u64)>,
+    wheel: Option<(DocumentId, u64)>,
+}
+
+impl InputKeys {
+    fn of(input: &DocumentInput) -> Self {
+        Self {
+            pointer_move: PendingRendererInputs::move_key(input),
+            scroll: PendingRendererInputs::scroll_key(input),
+            wheel: match input {
+                DocumentInput::Wheel(wheel) => Some((wheel.document, wheel.sequence)),
+                _ => None,
+            },
+        }
+    }
+}
+
+enum InputDelivery {
+    /// The front input was sent or belonged to a retired document.
+    MadeRoom,
+    /// Nothing can be sent now.
+    Waiting,
+    /// The tab is gone or its page engine failed.
+    Ended,
+}
 
 impl BrowserState {
     pub(in crate::windows_app) fn submit_renderer_input(&mut self, input: DocumentInput) -> bool {
@@ -32,74 +63,85 @@ impl BrowserState {
         {
             unsafe { self.observe_native_wheel(wheel.sequence, wheel.delta_y) };
         }
-        let move_key = PendingRendererInputs::move_key(&input);
-        let scroll_key = PendingRendererInputs::scroll_key(&input);
-        let wheel_key = match &input {
-            DocumentInput::Wheel(wheel) => Some((wheel.document, wheel.sequence)),
-            _ => None,
-        };
+        let keys = InputKeys::of(&input);
         // The broker discards inputs for documents that are not active yet.
         // Continuous inputs sent there cannot supply a completion signal.
-        if move_key.or(scroll_key).is_some_and(|(document, _)| {
-            self.renderer_revision == 0 || !self.navigation.owns_document(document)
-        }) {
+        if keys
+            .pointer_move
+            .or(keys.scroll)
+            .is_some_and(|(document, _)| {
+                self.renderer_revision == 0 || !self.navigation.owns_document(document)
+            })
+        {
             return false;
         }
-        let result = if self.pending_renderer_inputs.is_empty()
-            && self.pending_renderer_inputs.can_send(&input)
-        {
-            self.renderer_session
-                .as_ref()
-                .ok_or_else(|| "renderer session is unavailable".to_string())
-                .and_then(|session| session.try_send_input_retained(input))
-        } else {
-            Ok(Some(input))
-        };
-        match result {
+        match self.send_renderer_input(input) {
             Ok(None) => {
-                if let Some((document, sequence)) = wheel_key {
+                if let Some((document, sequence)) = keys.wheel {
                     self.record_benchmark_wheel_sent(document, sequence);
                 }
                 self.pending_renderer_inputs.note_direct_keyboard(keyboard);
-                self.pending_renderer_inputs.note_sent(move_key);
-                self.pending_renderer_inputs.note_scroll_sent(scroll_key);
+                self.pending_renderer_inputs.note_sent(keys.pointer_move);
+                self.pending_renderer_inputs.note_scroll_sent(keys.scroll);
                 self.note_renderer_input_activity();
                 true
             }
-            Ok(Some(input)) => match self.pending_renderer_inputs.enqueue(input) {
-                result @ (QueueResult::Queued
-                | QueueResult::Coalesced
-                | QueueResult::WheelCoalesced(_)) => {
-                    if let (QueueResult::WheelCoalesced(retired), Some((document, sequence))) =
-                        (result, wheel_key)
-                    {
-                        // The retired sequence will never be acknowledged; its native
-                        // preapplied distance is reconciled by the merged verdict.
-                        self.wheel_gesture.coalesce(retired, sequence);
-                        self.record_benchmark_wheel_coalesced(document, retired);
-                    }
-                    self.note_renderer_input_activity();
-                    if wheel_key.is_some() {
-                        unsafe { self.flush_renderer_inputs_for(self.id) };
-                    }
-                    true
-                }
-                QueueResult::Full => {
-                    self.note_renderer_input_activity();
-                    unsafe {
-                        self.set_status(
-                            "Renderer is busy; this input was not accepted. Try again.",
-                        );
-                    }
-                    false
-                }
-            },
+            Ok(Some(input)) => self.hold_renderer_input(input, keys.wheel),
             Err(error) => {
                 unsafe {
                     self.contain_page_engine_failure(
                         self.id,
                         format!("could not deliver document input: {error}"),
                     );
+                }
+                false
+            }
+        }
+    }
+
+    /// Sends the input now if nothing waits before it. Returns it when it has to be queued.
+    fn send_renderer_input(
+        &mut self,
+        input: DocumentInput,
+    ) -> Result<Option<DocumentInput>, String> {
+        if !self.pending_renderer_inputs.is_empty()
+            || !self.pending_renderer_inputs.can_send(&input)
+        {
+            return Ok(Some(input));
+        }
+        self.renderer_session
+            .as_ref()
+            .ok_or_else(|| "renderer session is unavailable".to_string())
+            .and_then(|session| session.try_send_input_retained(input))
+    }
+
+    fn hold_renderer_input(
+        &mut self,
+        input: DocumentInput,
+        wheel_key: Option<(DocumentId, u64)>,
+    ) -> bool {
+        match self.pending_renderer_inputs.enqueue(input) {
+            result @ (QueueResult::Queued
+            | QueueResult::Coalesced
+            | QueueResult::WheelCoalesced(_)) => {
+                if let (QueueResult::WheelCoalesced(retired), Some((document, sequence))) =
+                    (result, wheel_key)
+                {
+                    // The retired sequence will never be acknowledged; its native
+                    // preapplied distance is reconciled by the merged verdict.
+                    self.wheel_gesture.coalesce(retired, sequence);
+                    self.record_benchmark_wheel_coalesced(document, retired);
+                }
+                self.note_renderer_input_activity();
+                if wheel_key.is_some() {
+                    unsafe { self.flush_renderer_inputs_for(self.id) };
+                }
+                true
+            }
+            QueueResult::Full => {
+                self.note_renderer_input_activity();
+                unsafe {
+                    self.set_status("Renderer is busy; this input was not accepted. Try again.");
                 }
                 false
             }
@@ -114,62 +156,10 @@ impl BrowserState {
     pub(in crate::windows_app) unsafe fn flush_renderer_inputs_for(&mut self, id: TabId) {
         let mut made_room = false;
         for _ in 0..MAX_QUEUED_BROWSER_COMMANDS {
-            let delivery = {
-                let Some(tab) = self.tabs.get_mut(id) else {
-                    return;
-                };
-                let Some(input) = tab.pending_renderer_inputs.pop_front() else {
-                    break;
-                };
-                if !tab.navigation.owns_document(input.document()) {
-                    tab.pending_renderer_inputs
-                        .note_delivered(input.document(), input.sequence());
-                    made_room = true;
-                    continue;
-                }
-                let move_key = PendingRendererInputs::move_key(&input);
-                let scroll_key = PendingRendererInputs::scroll_key(&input);
-                let wheel_key = match &input {
-                    DocumentInput::Wheel(wheel) => Some((wheel.document, wheel.sequence)),
-                    _ => None,
-                };
-                let input_key = (input.document(), input.sequence());
-                let result = tab
-                    .renderer_session
-                    .as_ref()
-                    .ok_or_else(|| "renderer session is unavailable".to_string())
-                    .and_then(|session| session.try_send_input_retained(input));
-                (result, move_key, scroll_key, wheel_key, input_key)
-            };
-            match delivery {
-                (Ok(None), move_key, scroll_key, wheel_key, input_key) => {
-                    if let Some(tab) = self.tabs.get_mut(id) {
-                        tab.pending_renderer_inputs
-                            .note_delivered(input_key.0, input_key.1);
-                        tab.pending_renderer_inputs.note_sent(move_key);
-                        tab.pending_renderer_inputs.note_scroll_sent(scroll_key);
-                    }
-                    if id == self.tabs.active_id()
-                        && let Some((document, sequence)) = wheel_key
-                    {
-                        self.record_benchmark_wheel_sent(document, sequence);
-                    }
-                    made_room = true;
-                }
-                (Ok(Some(input)), _, _, _, _) => {
-                    if let Some(tab) = self.tabs.get_mut(id) {
-                        tab.pending_renderer_inputs.restore_front(input);
-                        tab.renderer_input_poll_budget = RENDERER_INPUT_POLL_BUDGET;
-                    }
-                    break;
-                }
-                (Err(error), _, _, _, _) => {
-                    self.contain_page_engine_failure(
-                        id,
-                        format!("could not deliver document input: {error}"),
-                    );
-                    return;
-                }
+            match self.deliver_next_input(id) {
+                InputDelivery::MadeRoom => made_room = true,
+                InputDelivery::Waiting => break,
+                InputDelivery::Ended => return,
             }
         }
         if let Some(tab) = self.tabs.get_mut(id)
@@ -189,6 +179,53 @@ impl BrowserState {
                     state.acknowledge_history_traversal(document, None);
                 }
             });
+        }
+    }
+
+    unsafe fn deliver_next_input(&mut self, id: TabId) -> InputDelivery {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return InputDelivery::Ended;
+        };
+        let Some(input) = tab.pending_renderer_inputs.pop_front() else {
+            return InputDelivery::Waiting;
+        };
+        let (document, sequence) = (input.document(), input.sequence());
+        if !tab.navigation.owns_document(document) {
+            tab.pending_renderer_inputs
+                .note_delivered(document, sequence);
+            return InputDelivery::MadeRoom;
+        }
+        let keys = InputKeys::of(&input);
+        let result = tab
+            .renderer_session
+            .as_ref()
+            .ok_or_else(|| "renderer session is unavailable".to_string())
+            .and_then(|session| session.try_send_input_retained(input));
+        match result {
+            Ok(None) => {
+                tab.pending_renderer_inputs
+                    .note_delivered(document, sequence);
+                tab.pending_renderer_inputs.note_sent(keys.pointer_move);
+                tab.pending_renderer_inputs.note_scroll_sent(keys.scroll);
+                if id == self.tabs.active_id()
+                    && let Some((document, sequence)) = keys.wheel
+                {
+                    self.record_benchmark_wheel_sent(document, sequence);
+                }
+                InputDelivery::MadeRoom
+            }
+            Ok(Some(input)) => {
+                tab.pending_renderer_inputs.restore_front(input);
+                tab.renderer_input_poll_budget = RENDERER_INPUT_POLL_BUDGET;
+                InputDelivery::Waiting
+            }
+            Err(error) => {
+                self.contain_page_engine_failure(
+                    id,
+                    format!("could not deliver document input: {error}"),
+                );
+                InputDelivery::Ended
+            }
         }
     }
 }

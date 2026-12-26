@@ -3,8 +3,7 @@
 use crate::renderer_protocol::speech::{MAX_SPEECH_TEXT_BYTES, MAX_SPEECH_VOICES};
 use crate::renderer_protocol::wire::{WireReader, WireWriter};
 use crate::renderer_protocol::{
-    DocumentId, ProtocolError, SpeechAction, SpeechEvent, SpeechRequest, SpeechUpdate,
-    SpeechVoiceInfo,
+    ProtocolError, SpeechAction, SpeechEvent, SpeechRequest, SpeechUpdate, SpeechVoiceInfo,
 };
 
 const MAX_VOICE_FIELD_BYTES: usize = 256;
@@ -40,25 +39,33 @@ pub(super) fn encode_request(request: &SpeechRequest) -> Result<Vec<u8>, Protoco
     Ok(writer.finish())
 }
 
-pub(super) fn decode_request(bytes: &[u8]) -> Result<SpeechRequest, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let utterance_id = reader.u64()?;
-    let action = match reader.u8()? {
-        1 => SpeechAction::Speak {
-            text: reader.string(MAX_SPEECH_TEXT_BYTES)?,
-            voice_uri: reader.string(MAX_VOICE_FIELD_BYTES)?,
-            lang: reader.string(MAX_VOICE_FIELD_BYTES)?,
-            rate: reader.f32()?,
-            pitch: reader.f32()?,
-            volume: reader.f32()?,
-        },
+fn decode_action(reader: &mut WireReader<'_>) -> Result<SpeechAction, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => decode_utterance(reader)?,
         2 => SpeechAction::Pause,
         3 => SpeechAction::Resume,
         4 => SpeechAction::Cancel,
         5 => SpeechAction::GetVoices,
         _ => return Err(ProtocolError::InvalidPayload("speech action tag")),
-    };
+    })
+}
+
+fn decode_utterance(reader: &mut WireReader<'_>) -> Result<SpeechAction, ProtocolError> {
+    Ok(SpeechAction::Speak {
+        text: reader.string(MAX_SPEECH_TEXT_BYTES)?,
+        voice_uri: reader.string(MAX_VOICE_FIELD_BYTES)?,
+        lang: reader.string(MAX_VOICE_FIELD_BYTES)?,
+        rate: reader.f32()?,
+        pitch: reader.f32()?,
+        volume: reader.f32()?,
+    })
+}
+
+pub(super) fn decode_request(bytes: &[u8]) -> Result<SpeechRequest, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let utterance_id = reader.u64()?;
+    let action = decode_action(&mut reader)?;
     reader.finish()?;
     let request = SpeechRequest {
         document,
@@ -75,16 +82,7 @@ pub(super) fn encode_update(update: &SpeechUpdate) -> Result<Vec<u8>, ProtocolEr
     writer.u64(update.document.get());
     writer.u64(update.utterance_id);
     match &update.event {
-        SpeechEvent::Voices(voices) => {
-            writer.u8(1);
-            writer.u16(voices.len() as u16);
-            for voice in voices {
-                writer.string(&voice.voice_uri)?;
-                writer.string(&voice.name)?;
-                writer.string(&voice.lang)?;
-                writer.bool(voice.is_default);
-            }
-        }
+        SpeechEvent::Voices(voices) => encode_voices(&mut writer, voices)?,
         SpeechEvent::Started => writer.u8(2),
         SpeechEvent::Ended => writer.u8(3),
         SpeechEvent::Paused => writer.u8(4),
@@ -98,27 +96,21 @@ pub(super) fn encode_update(update: &SpeechUpdate) -> Result<Vec<u8>, ProtocolEr
     Ok(writer.finish())
 }
 
-pub(super) fn decode_update(bytes: &[u8]) -> Result<SpeechUpdate, ProtocolError> {
-    let mut reader = WireReader::new(bytes);
-    let document = DocumentId::new(reader.u64()?)?;
-    let utterance_id = reader.u64()?;
-    let event = match reader.u8()? {
-        1 => {
-            let count = reader.u16()? as usize;
-            if count > MAX_SPEECH_VOICES {
-                return Err(ProtocolError::InvalidPayload("speech voice count"));
-            }
-            let mut voices = Vec::with_capacity(count);
-            for _ in 0..count {
-                voices.push(SpeechVoiceInfo {
-                    voice_uri: reader.string(MAX_VOICE_FIELD_BYTES)?,
-                    name: reader.string(MAX_VOICE_FIELD_BYTES)?,
-                    lang: reader.string(MAX_VOICE_FIELD_BYTES)?,
-                    is_default: reader.bool()?,
-                });
-            }
-            SpeechEvent::Voices(voices)
-        }
+fn encode_voices(writer: &mut WireWriter, voices: &[SpeechVoiceInfo]) -> Result<(), ProtocolError> {
+    writer.u8(1);
+    writer.u16(voices.len() as u16);
+    for voice in voices {
+        writer.string(&voice.voice_uri)?;
+        writer.string(&voice.name)?;
+        writer.string(&voice.lang)?;
+        writer.bool(voice.is_default);
+    }
+    Ok(())
+}
+
+fn decode_event(reader: &mut WireReader<'_>) -> Result<SpeechEvent, ProtocolError> {
+    Ok(match reader.u8()? {
+        1 => SpeechEvent::Voices(decode_voices(reader)?),
         2 => SpeechEvent::Started,
         3 => SpeechEvent::Ended,
         4 => SpeechEvent::Paused,
@@ -126,7 +118,30 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<SpeechUpdate, ProtocolError>
         6 => SpeechEvent::Cancelled,
         7 => SpeechEvent::Error(reader.string(MAX_ERROR_BYTES)?),
         _ => return Err(ProtocolError::InvalidPayload("speech event tag")),
-    };
+    })
+}
+
+fn decode_voices(reader: &mut WireReader<'_>) -> Result<Vec<SpeechVoiceInfo>, ProtocolError> {
+    let count = reader.u16()? as usize;
+    if count > MAX_SPEECH_VOICES {
+        return Err(ProtocolError::InvalidPayload("speech voice count"));
+    }
+    let mut voices = Vec::with_capacity(count);
+    for _ in 0..count {
+        voices.push(SpeechVoiceInfo {
+            voice_uri: reader.string(MAX_VOICE_FIELD_BYTES)?,
+            name: reader.string(MAX_VOICE_FIELD_BYTES)?,
+            lang: reader.string(MAX_VOICE_FIELD_BYTES)?,
+            is_default: reader.bool()?,
+        });
+    }
+    Ok(voices)
+}
+pub(super) fn decode_update(bytes: &[u8]) -> Result<SpeechUpdate, ProtocolError> {
+    let mut reader = WireReader::new(bytes);
+    let document = reader.document()?;
+    let utterance_id = reader.u64()?;
+    let event = decode_event(&mut reader)?;
     reader.finish()?;
     let update = SpeechUpdate {
         document,
@@ -140,6 +155,7 @@ pub(super) fn decode_update(bytes: &[u8]) -> Result<SpeechUpdate, ProtocolError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer_protocol::DocumentId;
 
     #[test]
     fn speech_request_and_update_roundtrip_with_bounded_validation() {

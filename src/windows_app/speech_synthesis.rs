@@ -121,97 +121,127 @@ fn run_worker(
     retired: Arc<Mutex<HashMap<TabId, (u64, u64)>>>,
     stopping: Arc<AtomicBool>,
 ) {
-    // Each document has independent queue, pause state, and SAPI voice. A paused
-    // tab must not stall another tab; COM remains confined to this worker thread.
-    // Idle browsing opens no native voice, and idle owner states are discarded.
-    let mut owners = HashMap::<SpeechOwner, OwnerSpeech>::new();
-    let mut voice_catalog: Option<Result<Vec<SpeechVoiceInfo>, String>> = None;
-    loop {
-        if stopping.load(Ordering::Acquire) {
-            break;
+    let mut worker = SpeechWorker {
+        owners: HashMap::new(),
+        voice_catalog: None,
+        retired,
+    };
+    while !stopping.load(Ordering::Acquire) {
+        worker.drop_retired();
+        match incoming.recv_timeout(POLL_INTERVAL) {
+            Ok(WorkerCommand::Request(owner, request, sink)) => {
+                worker.request(owner, request, sink);
+            }
+            Ok(WorkerCommand::Retire(owner)) => worker.retire(owner),
+            Ok(WorkerCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        owners.retain(|owner, state| {
-            if is_retired(&retired, *owner) {
+        worker.advance();
+    }
+    for (owner, state) in &mut worker.owners {
+        cancel_owner(*owner, state, true);
+    }
+}
+
+/// Each document has independent queue, pause state, and SAPI voice. A paused
+/// tab must not stall another tab; COM remains confined to the worker thread.
+/// Idle browsing opens no native voice, and idle owner states are discarded.
+struct SpeechWorker {
+    owners: HashMap<SpeechOwner, OwnerSpeech>,
+    voice_catalog: Option<Result<Vec<SpeechVoiceInfo>, String>>,
+    retired: Arc<Mutex<HashMap<TabId, (u64, u64)>>>,
+}
+
+impl SpeechWorker {
+    fn drop_retired(&mut self) {
+        let retired = &self.retired;
+        self.owners.retain(|owner, state| {
+            if is_retired(retired, *owner) {
                 cancel_owner(*owner, state, true);
                 false
             } else {
                 true
             }
         });
-        match incoming.recv_timeout(POLL_INTERVAL) {
-            Ok(WorkerCommand::Request(owner, request, sink)) if is_retired(&retired, owner) => {
-                if request.utterance_id != 0 {
-                    emit(&sink, owner, request.utterance_id, SpeechEvent::Cancelled);
-                }
-            }
-            Ok(WorkerCommand::Request(owner, request, sink)) => match &request.action {
-                SpeechAction::GetVoices => {
-                    // One lazy enumeration per browser process also bounds work
-                    // from scripts that repeatedly call getVoices().
-                    let event = match voice_catalog
-                        .get_or_insert_with(|| SapiVoice::open().map(|voice| voice.voices()))
-                    {
-                        Ok(voices) => SpeechEvent::Voices(voices.clone()),
-                        Err(error) => SpeechEvent::Error(error.clone()),
-                    };
-                    emit(&sink, owner, request.utterance_id, event);
-                }
-                SpeechAction::Speak { .. } => {
-                    if !owners.contains_key(&owner) && owners.len() >= MAX_ACTIVE_OWNERS {
-                        emit(
-                            &sink,
-                            owner,
-                            request.utterance_id,
-                            SpeechEvent::Error("too many active speech documents".into()),
-                        );
-                    } else if owners.entry(owner).or_default().queue.len() >= MAX_QUEUED_UTTERANCES
-                    {
-                        emit(
-                            &sink,
-                            owner,
-                            request.utterance_id,
-                            SpeechEvent::Error("speech queue is full".into()),
-                        );
-                    } else {
-                        owners
-                            .entry(owner)
-                            .or_default()
-                            .queue
-                            .push_back(PendingUtterance { request, sink });
-                    }
-                }
-                SpeechAction::Pause => {
-                    if owners.contains_key(&owner) || owners.len() < MAX_ACTIVE_OWNERS {
-                        pause_owner(owner, owners.entry(owner).or_default());
-                    }
-                }
-                SpeechAction::Resume => {
-                    if let Some(state) = owners.get_mut(&owner) {
-                        resume_owner(owner, state);
-                    }
-                }
-                SpeechAction::Cancel => {
-                    if let Some(state) = owners.get_mut(&owner) {
-                        cancel_owner(owner, state, false);
-                    }
-                }
-            },
-            Ok(WorkerCommand::Retire(owner)) => {
-                if let Some(mut state) = owners.remove(&owner) {
-                    cancel_owner(owner, &mut state, true);
-                }
-            }
-            Ok(WorkerCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+    }
+
+    fn retire(&mut self, owner: SpeechOwner) {
+        if let Some(mut state) = self.owners.remove(&owner) {
+            cancel_owner(owner, &mut state, true);
         }
-        for (owner, state) in &mut owners {
+    }
+
+    fn advance(&mut self) {
+        for (owner, state) in &mut self.owners {
             advance_owner(*owner, state);
         }
-        owners
+        self.owners
             .retain(|_, state| state.paused || state.speaking.is_some() || !state.queue.is_empty());
     }
-    for (owner, state) in &mut owners {
-        cancel_owner(*owner, state, true);
+
+    fn request(&mut self, owner: SpeechOwner, request: SpeechRequest, sink: SpeechUpdateSink) {
+        if is_retired(&self.retired, owner) {
+            if request.utterance_id != 0 {
+                emit(&sink, owner, request.utterance_id, SpeechEvent::Cancelled);
+            }
+            return;
+        }
+        match &request.action {
+            SpeechAction::GetVoices => {
+                emit(&sink, owner, request.utterance_id, self.voices());
+            }
+            SpeechAction::Speak { .. } => self.speak(owner, request, sink),
+            SpeechAction::Pause => {
+                if self.may_speak(owner) {
+                    pause_owner(owner, self.owners.entry(owner).or_default());
+                }
+            }
+            SpeechAction::Resume => {
+                if let Some(state) = self.owners.get_mut(&owner) {
+                    resume_owner(owner, state);
+                }
+            }
+            SpeechAction::Cancel => {
+                if let Some(state) = self.owners.get_mut(&owner) {
+                    cancel_owner(owner, state, false);
+                }
+            }
+        }
+    }
+
+    fn voices(&mut self) -> SpeechEvent {
+        // One lazy enumeration per browser process also bounds work
+        // from scripts that repeatedly call getVoices().
+        match self
+            .voice_catalog
+            .get_or_insert_with(|| SapiVoice::open().map(|voice| voice.voices()))
+        {
+            Ok(voices) => SpeechEvent::Voices(voices.clone()),
+            Err(error) => SpeechEvent::Error(error.clone()),
+        }
+    }
+
+    fn may_speak(&self, owner: SpeechOwner) -> bool {
+        self.owners.contains_key(&owner) || self.owners.len() < MAX_ACTIVE_OWNERS
+    }
+
+    fn speak(&mut self, owner: SpeechOwner, request: SpeechRequest, sink: SpeechUpdateSink) {
+        let refusal = if !self.may_speak(owner) {
+            "too many active speech documents"
+        } else {
+            let queue = &mut self.owners.entry(owner).or_default().queue;
+            if queue.len() < MAX_QUEUED_UTTERANCES {
+                queue.push_back(PendingUtterance { request, sink });
+                return;
+            }
+            "speech queue is full"
+        };
+        emit(
+            &sink,
+            owner,
+            request.utterance_id,
+            SpeechEvent::Error(refusal.into()),
+        );
     }
 }
 

@@ -51,36 +51,21 @@ impl Playback {
         writer: &mut MediaFrameWriter<File>,
         limits: MediaLimits,
     ) -> Result<(), String> {
-        if self.pending.is_some() {
-            return Err("media worker received a decode before acknowledging its frame".into());
-        }
-        let expected_source_id = self
-            .last_source_id
-            .checked_add(1)
-            .ok_or_else(|| "media source generation exhausted".to_string())?;
+        self.require_acknowledged_frame()?;
+        let expected_source_id = next_source_id(self.last_source_id)?;
         if source_id != expected_source_id {
             return Err(format!(
                 "stale media source generation {source_id}; expected {expected_source_id}"
             ));
         }
-        let expected_frame_id = self
-            .last_frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame generation exhausted".to_string())?;
-        if frame_id != expected_frame_id {
-            return Err(format!(
-                "stale media frame generation {frame_id}; expected {expected_frame_id}"
-            ));
-        }
+        self.admit_frame(frame_id)?;
         // Complete-source admission is intentionally restricted to the resident budget until the
         // streaming network service can feed this worker without privileged byte ownership.
         if encoded_length > limits.max_encoded_queue_bytes {
             return Err("declared media source exceeds resident worker limits".into());
         }
         let source = MediaSourceId::new(source_id).map_err(|error| error.to_string())?;
-        let bytes = data_reader
-            .read_source(source, encoded_length)
-            .map_err(|error| format!("read encoded media source: {error}"))?;
+        let bytes = read_encoded(data_reader, source, encoded_length, "encoded media")?;
         self.last_source_id = source_id;
         self.last_frame_id = frame_id;
         let decoded = backend::decode(&bytes, limits)?;
@@ -110,30 +95,15 @@ impl Playback {
         writer: &mut MediaFrameWriter<File>,
         limits: MediaLimits,
     ) -> Result<(), String> {
-        if self.pending.is_some() {
-            return Err("media worker received a decode before acknowledging its frame".into());
-        }
-        let expected_video_id = self
-            .last_source_id
-            .checked_add(1)
-            .ok_or_else(|| "media source generation exhausted".to_string())?;
-        let expected_audio_id = expected_video_id
-            .checked_add(1)
-            .ok_or_else(|| "media source generation exhausted".to_string())?;
+        self.require_acknowledged_frame()?;
+        let expected_video_id = next_source_id(self.last_source_id)?;
+        let expected_audio_id = next_source_id(expected_video_id)?;
         if video_source_id != expected_video_id || audio_source_id != expected_audio_id {
             return Err(format!(
                 "stale adaptive source generation {video_source_id}/{audio_source_id}; expected {expected_video_id}/{expected_audio_id}"
             ));
         }
-        let expected_frame_id = self
-            .last_frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame generation exhausted".to_string())?;
-        if frame_id != expected_frame_id {
-            return Err(format!(
-                "stale media frame generation {frame_id}; expected {expected_frame_id}"
-            ));
-        }
+        self.admit_frame(frame_id)?;
         let encoded_length = video_length
             .checked_add(audio_length)
             .ok_or_else(|| "adaptive media length overflowed".to_string())?;
@@ -144,12 +114,8 @@ impl Playback {
             MediaSourceId::new(video_source_id).map_err(|error| error.to_string())?;
         let audio_source =
             MediaSourceId::new(audio_source_id).map_err(|error| error.to_string())?;
-        let video_bytes = data_reader
-            .read_source(video_source, video_length)
-            .map_err(|error| format!("read encoded video source: {error}"))?;
-        let audio_bytes = data_reader
-            .read_source(audio_source, audio_length)
-            .map_err(|error| format!("read encoded audio source: {error}"))?;
+        let video_bytes = read_encoded(data_reader, video_source, video_length, "encoded video")?;
+        let audio_bytes = read_encoded(data_reader, audio_source, audio_length, "encoded audio")?;
         self.last_source_id = audio_source_id;
         self.last_frame_id = frame_id;
         let decoded = backend::decode_tracks(&video_bytes, &audio_bytes, limits)?;
@@ -163,6 +129,26 @@ impl Playback {
             frame_writer,
             writer,
         )
+    }
+
+    fn require_acknowledged_frame(&self) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("media worker received a decode before acknowledging its frame".into());
+        }
+        Ok(())
+    }
+
+    fn admit_frame(&self, frame_id: u64) -> Result<(), String> {
+        let expected_frame_id = self
+            .last_frame_id
+            .checked_add(1)
+            .ok_or_else(|| "media frame generation exhausted".to_string())?;
+        if frame_id != expected_frame_id {
+            return Err(format!(
+                "stale media frame generation {frame_id}; expected {expected_frame_id}"
+            ));
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -192,16 +178,13 @@ impl Playback {
                 self.silent_audio,
             )?)
         };
-        let (playback, frame) = if let Some(mut playback) = playback {
-            let video = playback
-                .next_frame()?
-                .ok_or_else(|| "decoded video stream did not produce a frame".to_string())?;
-            let frame = video_frame_metadata(source_id, frame_id, &video);
-            validate_and_write(frame_writer, frame, &video.bytes)?;
-            self.pending = Some((frame, video.bytes));
-            (Some(playback), Some(frame))
-        } else {
-            (None, None)
+        let (playback, frame) = match playback {
+            Some(mut playback) => {
+                let frame =
+                    self.write_first_frame(&mut playback, source_id, frame_id, frame_writer)?;
+                (Some(playback), Some(frame))
+            }
+            None => (None, None),
         };
         self.last_source_id = last_transfer_source_id;
         self.last_frame_id = frame_id;
@@ -218,6 +201,22 @@ impl Playback {
                 frame,
             })
             .map_err(|error| error.to_string())
+    }
+
+    fn write_first_frame(
+        &mut self,
+        playback: &mut backend::VideoDecoder,
+        source_id: u64,
+        frame_id: u64,
+        frame_writer: &mut DecodedFrameWriter<File>,
+    ) -> Result<MediaVideoFrameMetadata, String> {
+        let video = playback
+            .next_frame()?
+            .ok_or_else(|| "decoded video stream did not produce a frame".to_string())?;
+        let frame = video_frame_metadata(source_id, frame_id, &video);
+        validate_and_write(frame_writer, frame, &video.bytes)?;
+        self.pending = Some((frame, video.bytes));
+        Ok(frame)
     }
 
     pub(super) fn acknowledge(
@@ -263,15 +262,7 @@ impl Playback {
         {
             return Err(format!("stale media frame request for source {source_id}"));
         }
-        let expected_frame_id = self
-            .last_frame_id
-            .checked_add(1)
-            .ok_or_else(|| "media frame generation exhausted".to_string())?;
-        if frame_id != expected_frame_id {
-            return Err(format!(
-                "stale media frame generation {frame_id}; expected {expected_frame_id}"
-            ));
-        }
+        self.admit_frame(frame_id)?;
         self.last_frame_id = frame_id;
         let Some((_, playback)) = self.active.as_mut() else {
             return writer
@@ -309,6 +300,23 @@ impl Playback {
             .send_worker(&WorkerMediaMessage::FrameReady { frame })
             .map_err(|error| error.to_string())
     }
+}
+
+fn next_source_id(last_source_id: u64) -> Result<u64, String> {
+    last_source_id
+        .checked_add(1)
+        .ok_or_else(|| "media source generation exhausted".to_string())
+}
+
+fn read_encoded<R: std::io::Read>(
+    data_reader: &mut MediaDataReader<R>,
+    source: MediaSourceId,
+    length: u64,
+    kind: &str,
+) -> Result<Vec<u8>, String> {
+    data_reader
+        .read_source(source, length)
+        .map_err(|error| format!("read {kind} source: {error}"))
 }
 
 fn video_frame_metadata(

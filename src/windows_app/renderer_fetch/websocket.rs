@@ -11,6 +11,7 @@ use better_web_browser::renderer_protocol::{
     DocumentId, WebSocketCommand, WebSocketEvent, WebSocketEventKind, WebSocketOperation,
 };
 use better_web_browser::winhttp::{HttpClient, WebSocketConnection, WebSocketFrame};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -115,7 +116,8 @@ fn run_socket(job: SocketJob) {
         sink,
         receiver,
     } = job;
-    if signal.is_aborted() || canceled.load(Ordering::Acquire) {
+    let stopped = || signal.is_aborted() || canceled.load(Ordering::Acquire);
+    if stopped() {
         return;
     }
     let opened = client.open_websocket(
@@ -125,7 +127,7 @@ fn run_socket(job: SocketJob) {
         &owner.policy,
         &protocols,
     );
-    if signal.is_aborted() || canceled.load(Ordering::Acquire) {
+    if stopped() {
         return;
     }
     let Ok(opened) = opened else {
@@ -137,143 +139,145 @@ fn run_socket(job: SocketJob) {
         emit_failure(&sink, key);
         return;
     }
-    let socket = Arc::new(opened.connection);
-    let closing = Arc::new(AtomicBool::new(false));
-    let write_socket = Arc::clone(&socket);
-    let write_closing = Arc::clone(&closing);
-    let write_canceled = Arc::clone(&canceled);
-    let write_sink = sink.clone();
-    let write_signal = signal.clone();
+    let link = SocketLink {
+        key,
+        socket: Arc::new(opened.connection),
+        closing: Arc::new(AtomicBool::new(false)),
+        canceled,
+        signal,
+        sink,
+    };
+    let write_link = link.clone();
     let writer = std::thread::Builder::new()
         .name(format!("breeze-websocket-send-{}", key.1))
-        .spawn(move || {
-            writer_loop(
-                key,
-                write_socket,
-                receiver,
-                write_closing,
-                write_canceled,
-                write_signal,
-                write_sink,
-            )
-        });
-    if writer.is_err() {
-        emit_failure(&sink, key);
+        .spawn(move || writer_loop(write_link, receiver));
+    let Ok(writer) = writer else {
+        link.fail();
+        return;
+    };
+    if link.is_stopped() {
+        let _ = writer.join();
         return;
     }
-    if signal.is_aborted() || canceled.load(Ordering::Acquire) {
-        let _ = writer.unwrap().join();
-        return;
-    }
-    emit(
-        &sink,
-        key,
-        WebSocketEventKind::Open {
-            protocol: opened.protocol,
-        },
-    );
-    loop {
-        if signal.is_aborted() || canceled.load(Ordering::Acquire) {
-            break;
-        }
-        match socket.receive() {
-            Ok(WebSocketFrame::Text(text)) => emit(
-                &sink,
-                key,
-                WebSocketEventKind::Message {
-                    binary: false,
-                    data: text.into_bytes(),
-                },
-            ),
-            Ok(WebSocketFrame::Binary(data)) => emit(
-                &sink,
-                key,
-                WebSocketEventKind::Message { binary: true, data },
-            ),
-            Ok(WebSocketFrame::Close { code, reason }) => {
-                let already_closing = closing.swap(true, Ordering::AcqRel);
-                // The peer's close frame still requires a reply. WinHTTP's
-                // shutdown sends that frame unless we already sent our own.
-                let replied = already_closing || socket.shutdown(code, &reason).is_ok();
-                emit(
-                    &sink,
-                    key,
-                    WebSocketEventKind::Close {
-                        code,
-                        reason,
-                        clean: replied,
-                    },
-                );
-                break;
-            }
-            Err(_) => {
-                if !signal.is_aborted() && !canceled.load(Ordering::Acquire) {
-                    emit_failure(&sink, key);
-                }
-                break;
-            }
-        }
-    }
-    canceled.store(true, Ordering::Release);
-    let _ = writer.unwrap().join();
+    link.emit(WebSocketEventKind::Open {
+        protocol: opened.protocol,
+    });
+    receive_loop(&link);
+    link.canceled.store(true, Ordering::Release);
+    let _ = writer.join();
 }
 
-fn writer_loop(
+/// An open connection as its reading and writing threads share it.
+#[derive(Clone)]
+struct SocketLink {
     key: (DocumentId, u64),
     socket: Arc<WebSocketConnection>,
-    receiver: mpsc::Receiver<WebSocketOperation>,
     closing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     signal: FetchSignal,
     sink: WebSocketEventSink,
-) {
-    while !signal.is_aborted() {
-        if canceled.load(Ordering::Acquire) {
-            if !closing.load(Ordering::Acquire) {
-                let _ = socket.shutdown(1001, "");
-            }
-            break;
+}
+
+impl SocketLink {
+    fn is_stopped(&self) -> bool {
+        self.signal.is_aborted() || self.canceled.load(Ordering::Acquire)
+    }
+
+    fn emit(&self, kind: WebSocketEventKind) {
+        emit(&self.sink, self.key, kind);
+    }
+
+    fn fail(&self) {
+        emit_failure(&self.sink, self.key);
+    }
+
+    fn send(&self, binary: bool, data: &[u8]) -> Result<(), String> {
+        if binary {
+            self.socket.send_binary(data)
+        } else {
+            std::str::from_utf8(data)
+                .map_err(|_| "WebSocket text is not UTF-8".to_string())
+                .and_then(|text| self.socket.send_text(text))
         }
-        let operation = match receiver.recv_timeout(Duration::from_millis(250)) {
-            Ok(operation) => operation,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        let sent_bytes = match &operation {
-            WebSocketOperation::Send { data, .. } => Some(data.len() as u32),
-            _ => None,
-        };
-        let result = match operation {
-            WebSocketOperation::Send { binary, data } if !closing.load(Ordering::Acquire) => {
-                if binary {
-                    socket.send_binary(&data)
-                } else {
-                    std::str::from_utf8(&data)
-                        .map_err(|_| "WebSocket text is not UTF-8".to_string())
-                        .and_then(|text| socket.send_text(text))
-                }
+    }
+}
+
+fn receive_loop(link: &SocketLink) {
+    while !link.is_stopped() {
+        match link.socket.receive() {
+            Ok(WebSocketFrame::Text(text)) => link.emit(WebSocketEventKind::Message {
+                binary: false,
+                data: text.into_bytes(),
+            }),
+            Ok(WebSocketFrame::Binary(data)) => {
+                link.emit(WebSocketEventKind::Message { binary: true, data });
             }
-            WebSocketOperation::Close { code, reason } => {
-                closing.store(true, Ordering::Release);
-                let result = socket.shutdown(code, &reason);
-                if result.is_err() {
-                    emit_failure(&sink, key);
+            Ok(WebSocketFrame::Close { code, reason }) => {
+                let already_closing = link.closing.swap(true, Ordering::AcqRel);
+                // The peer's close frame still requires a reply. WinHTTP's
+                // shutdown sends that frame unless we already sent our own.
+                let replied = already_closing || link.socket.shutdown(code, &reason).is_ok();
+                link.emit(WebSocketEventKind::Close {
+                    code,
+                    reason,
+                    clean: replied,
+                });
+                break;
+            }
+            Err(_) => {
+                if !link.is_stopped() {
+                    link.fail();
                 }
                 break;
             }
-            WebSocketOperation::Send { .. }
-            | WebSocketOperation::Open { .. }
-            | WebSocketOperation::Cancel => continue,
-        };
-        if result.is_err() {
-            if !closing.swap(true, Ordering::AcqRel) {
-                emit_failure(&sink, key);
+        }
+    }
+}
+
+fn writer_loop(link: SocketLink, receiver: mpsc::Receiver<WebSocketOperation>) {
+    while !link.signal.is_aborted() {
+        if link.canceled.load(Ordering::Acquire) {
+            if !link.closing.load(Ordering::Acquire) {
+                let _ = link.socket.shutdown(1001, "");
             }
             break;
         }
-        if let Some(bytes) = sent_bytes {
-            // A successful native send retires these bytes from bufferedAmount.
-            emit(&sink, key, WebSocketEventKind::Sent { bytes });
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok(operation) => {
+                if write_operation(&link, operation).is_break() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+}
+
+fn write_operation(link: &SocketLink, operation: WebSocketOperation) -> ControlFlow<()> {
+    match operation {
+        WebSocketOperation::Send { binary, data } if !link.closing.load(Ordering::Acquire) => {
+            if link.send(binary, &data).is_err() {
+                if !link.closing.swap(true, Ordering::AcqRel) {
+                    link.fail();
+                }
+                return ControlFlow::Break(());
+            }
+            // A successful native send retires these bytes from bufferedAmount.
+            link.emit(WebSocketEventKind::Sent {
+                bytes: data.len() as u32,
+            });
+        }
+        WebSocketOperation::Close { code, reason } => {
+            link.closing.store(true, Ordering::Release);
+            if link.socket.shutdown(code, &reason).is_err() {
+                link.fail();
+            }
+            return ControlFlow::Break(());
+        }
+        WebSocketOperation::Send { .. }
+        | WebSocketOperation::Open { .. }
+        | WebSocketOperation::Cancel => {}
+    }
+    ControlFlow::Continue(())
 }

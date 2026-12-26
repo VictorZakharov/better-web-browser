@@ -21,7 +21,42 @@ impl DocumentRuntime {
         {
             return Ok(interaction);
         }
-        let target = (input.phase != PointerPhase::Leave)
+        let target = self.pointer_target(input);
+        let cursor = (input.phase == PointerPhase::Move).then_some(PointerCursorResult {
+            document: self.id,
+            sequence: input.sequence,
+            cursor: cursor_for_target(target.as_ref()),
+        });
+        let target_id = target.as_ref().map(|target| target.node.id());
+        let activate = self.track_buttons(input, target_id);
+        let result = self.dispatch_user_input(UserInputEvent::Pointer {
+            target: target.as_ref().map(|target| target.node.clone()),
+            phase: phase_name(input.phase),
+            button: dom_button(input.button),
+            buttons: input.buttons,
+            x: input.x,
+            y: input.y,
+            activate,
+            modifiers: input.modifiers.into(),
+        })?;
+        let mut outcome = result.outcome;
+        if self.script_runtime.is_none() {
+            self.update_scriptless_hover(target.as_ref(), &mut outcome);
+        }
+        let navigation = if activate && result.default_allowed {
+            self.pointer_default_action(target.as_ref(), input, &mut outcome)?
+        } else {
+            None
+        };
+        Ok(PointerInteraction {
+            outcome,
+            navigation,
+            cursor,
+        })
+    }
+
+    fn pointer_target(&self, input: PointerInput) -> Option<HitTarget> {
+        (input.phase != PointerPhase::Leave)
             .then(|| {
                 if input.phase == PointerPhase::LockedMove {
                     return input
@@ -38,26 +73,16 @@ impl DocumentRuntime {
                     .and_then(|target| self.explicit_target(target))
                     .or_else(|| self.hit_target(input.x, input.y))
             })
-            .flatten();
-        let cursor = (input.phase == PointerPhase::Move).then_some(PointerCursorResult {
-            document: self.id,
-            sequence: input.sequence,
-            cursor: cursor_for_target(target.as_ref()),
-        });
-        let target_id = target.as_ref().map(|target| target.node.id());
+            .flatten()
+    }
+
+    /// Tracks which node each button went down on. Returns whether the input activates.
+    fn track_buttons(&mut self, input: PointerInput, target_id: Option<NodeId>) -> bool {
         let button_index = dom_button(input.button) as usize;
         if input.phase != PointerPhase::Activate {
-            // State snapshots also observe a button released outside the content surface.
-            // Keep only a matching current release long enough to determine activation.
-            for (index, mask) in [1, 4, 2].into_iter().enumerate() {
-                if input.buttons & mask == 0
-                    && !(input.phase == PointerPhase::Up && button_index == index)
-                {
-                    self.pointer_down[index] = None;
-                }
-            }
+            self.release_missing_buttons(input);
         }
-        let activate = match input.phase {
+        match input.phase {
             PointerPhase::Down => {
                 if input.button != PointerButton::None {
                     self.pointer_down[button_index] = target_id;
@@ -74,66 +99,53 @@ impl DocumentRuntime {
                 matches!(input.button, PointerButton::Primary | PointerButton::Middle)
             }
             PointerPhase::Move | PointerPhase::LockedMove | PointerPhase::Leave => false,
-        };
-        let result = self.dispatch_user_input(UserInputEvent::Pointer {
-            target: target.as_ref().map(|target| target.node.clone()),
-            phase: match input.phase {
-                PointerPhase::Move => "move",
-                PointerPhase::LockedMove => "lockedmove",
-                PointerPhase::Leave => "leave",
-                PointerPhase::Down => "down",
-                PointerPhase::Up => "up",
-                PointerPhase::Activate => "activate",
-            },
-            button: dom_button(input.button),
-            buttons: input.buttons,
-            x: input.x,
-            y: input.y,
-            activate,
-            modifiers: input.modifiers.into(),
-        })?;
-        let mut outcome = result.outcome;
-        if self.script_runtime.is_none() {
-            let boundary = crate::engine::dom::Node::update_hover_path(
-                &mut self.scriptless_pointer_path,
-                target.as_ref().map(|target| target.node.clone()),
-            );
-            if !boundary.entering.is_empty() || !boundary.leaving.is_empty() {
-                // Like the scripted path, the cascade bounds each designation change by the
-                // rules that use `:hover`.
-                let mut attribute_changes = Vec::new();
-                for node in boundary.leaving.iter().chain(&boundary.entering) {
-                    crate::engine::invalidation::record_attribute_change(
-                        &mut attribute_changes,
-                        node,
-                        crate::engine::invalidation::HOVER_STATE,
-                    );
-                }
-                outcome.request_full_render();
-                outcome.invalidation = crate::engine::invalidation::RenderInvalidation {
-                    roots: Vec::new(),
-                    impact: crate::engine::invalidation::MutationKind::PointerDesignation.impact(),
-                    mutation_count: 0,
-                    rebuild_style_rules: false,
-                    removed_nodes: Vec::new(),
-                    removals_are_local: false,
-                    removals_are_text: false,
-                    attribute_changes,
-                    child_list_roots: Vec::new(),
-                    element_roots: Vec::new(),
-                };
+        }
+    }
+
+    // State snapshots also observe a button released outside the content surface.
+    // Keep only a matching current release long enough to determine activation.
+    fn release_missing_buttons(&mut self, input: PointerInput) {
+        let button_index = dom_button(input.button) as usize;
+        for (index, mask) in [1, 4, 2].into_iter().enumerate() {
+            if input.buttons & mask == 0
+                && !(input.phase == PointerPhase::Up && button_index == index)
+            {
+                self.pointer_down[index] = None;
             }
         }
-        let navigation = if activate && result.default_allowed {
-            self.pointer_default_action(target.as_ref(), input, &mut outcome)?
-        } else {
-            None
+    }
+
+    fn update_scriptless_hover(&mut self, target: Option<&HitTarget>, outcome: &mut ScriptOutcome) {
+        let boundary = crate::engine::dom::Node::update_hover_path(
+            &mut self.scriptless_pointer_path,
+            target.map(|target| target.node.clone()),
+        );
+        if boundary.entering.is_empty() && boundary.leaving.is_empty() {
+            return;
+        }
+        // Like the scripted path, the cascade bounds each designation change by the
+        // rules that use `:hover`.
+        let mut attribute_changes = Vec::new();
+        for node in boundary.leaving.iter().chain(&boundary.entering) {
+            crate::engine::invalidation::record_attribute_change(
+                &mut attribute_changes,
+                node,
+                crate::engine::invalidation::HOVER_STATE,
+            );
+        }
+        outcome.request_full_render();
+        outcome.invalidation = crate::engine::invalidation::RenderInvalidation {
+            roots: Vec::new(),
+            impact: crate::engine::invalidation::MutationKind::PointerDesignation.impact(),
+            mutation_count: 0,
+            rebuild_style_rules: false,
+            removed_nodes: Vec::new(),
+            removals_are_local: false,
+            removals_are_text: false,
+            attribute_changes,
+            child_list_roots: Vec::new(),
+            element_roots: Vec::new(),
         };
-        Ok(PointerInteraction {
-            outcome,
-            navigation,
-            cursor,
-        })
     }
 }
 
@@ -147,46 +159,12 @@ impl DocumentRuntime {
             )
             .map(|(frame, target, x, y)| (frame.document, target, x, y))?;
         let target_id = target.as_ref().map(|node| node.id());
-        let button_index = dom_button(input.button) as usize;
-        if input.phase != PointerPhase::Activate {
-            for (index, mask) in [1, 4, 2].into_iter().enumerate() {
-                if input.buttons & mask == 0
-                    && !(input.phase == PointerPhase::Up && button_index == index)
-                {
-                    self.pointer_down[index] = None;
-                }
-            }
-        }
-        let activate = match input.phase {
-            PointerPhase::Down => {
-                if input.button != PointerButton::None {
-                    self.pointer_down[button_index] = target_id;
-                }
-                false
-            }
-            PointerPhase::Up => {
-                self.pointer_down[button_index]
-                    .take()
-                    .is_some_and(|id| Some(id) == target_id)
-                    && matches!(input.button, PointerButton::Primary | PointerButton::Middle)
-            }
-            PointerPhase::Activate => {
-                matches!(input.button, PointerButton::Primary | PointerButton::Middle)
-            }
-            PointerPhase::Move | PointerPhase::LockedMove | PointerPhase::Leave => false,
-        };
+        let activate = self.track_buttons(input, target_id);
         let result = self.script_runtime.as_mut()?.dispatch_frame_input(
             document,
             UserInputEvent::Pointer {
                 target,
-                phase: match input.phase {
-                    PointerPhase::Move => "move",
-                    PointerPhase::LockedMove => "lockedmove",
-                    PointerPhase::Leave => "leave",
-                    PointerPhase::Down => "down",
-                    PointerPhase::Up => "up",
-                    PointerPhase::Activate => "activate",
-                },
+                phase: phase_name(input.phase),
                 button: dom_button(input.button),
                 buttons: input.buttons,
                 x,
@@ -212,5 +190,16 @@ fn dom_button(button: PointerButton) -> u8 {
         PointerButton::Primary | PointerButton::None => 0,
         PointerButton::Middle => 1,
         PointerButton::Secondary => 2,
+    }
+}
+
+fn phase_name(phase: PointerPhase) -> &'static str {
+    match phase {
+        PointerPhase::Move => "move",
+        PointerPhase::LockedMove => "lockedmove",
+        PointerPhase::Leave => "leave",
+        PointerPhase::Down => "down",
+        PointerPhase::Up => "up",
+        PointerPhase::Activate => "activate",
     }
 }

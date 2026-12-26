@@ -11,27 +11,27 @@ pub struct Device {
     _thread: PhantomData<Rc<()>>,
 }
 
+/// The hardware adapter with this LUID, among the first sixteen.
+fn find_adapter(factory: &IDXGIFactory1, (low, high): (u32, i32)) -> Option<IDXGIAdapter> {
+    (0..16).find_map(|index| {
+        let adapter = unsafe { factory.EnumAdapters1(index) }.ok()?;
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        (desc.AdapterLuid.LowPart == low
+            && desc.AdapterLuid.HighPart == high
+            && desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+            .then(|| adapter.cast::<IDXGIAdapter>().ok())
+            .flatten()
+    })
+}
+
 impl Device {
     pub fn hardware(adapter_id: Option<(u32, i32)>) -> Result<Self, String> {
         crate::test_resources::require_native_gpu();
         let factory: IDXGIFactory1 =
             unsafe { CreateDXGIFactory1() }.map_err(|error| error.to_string())?;
-        let adapter: Option<IDXGIAdapter> = if let Some((low, high)) = adapter_id {
-            (0..16)
-                .find_map(|index| {
-                    let adapter = unsafe { factory.EnumAdapters1(index) }.ok()?;
-                    let desc = unsafe { adapter.GetDesc1() }.ok()?;
-                    (desc.AdapterLuid.LowPart == low
-                        && desc.AdapterLuid.HighPart == high
-                        && desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-                        .then(|| adapter.cast::<IDXGIAdapter>().ok())
-                        .flatten()
-                })
-                .ok_or("GPU composition adapter unavailable")?
-                .into()
-        } else {
-            None
-        };
+        let adapter = adapter_id
+            .map(|id| find_adapter(&factory, id).ok_or("GPU composition adapter unavailable"))
+            .transpose()?;
         let mut d3d = None;
         let mut commands = None;
         unsafe {

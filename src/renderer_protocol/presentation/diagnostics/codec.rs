@@ -48,14 +48,11 @@ pub(in crate::renderer_protocol::presentation) fn decode_diagnostics(
     }
     let mut reader = WireReader::new(bytes);
     let error = decode_optional_string(&mut reader, MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    let selector_count = bounded_count(reader.u32()?, MAX_PAGE_DIAGNOSTIC_SELECTORS)?;
+    let selector_count = bounded_count(&mut reader, MAX_PAGE_DIAGNOSTIC_SELECTORS)?;
     if error.is_some() && selector_count != 0 {
         return invalid();
     }
-    let mut selectors = Vec::with_capacity(selector_count);
-    for _ in 0..selector_count {
-        selectors.push(decode_selector(&mut reader)?);
-    }
+    let selectors = reader.list(selector_count, decode_selector)?;
     reader.finish()?;
     Ok(PageDiagnostics { error, selectors })
 }
@@ -70,7 +67,7 @@ fn encode_selector(
     string(writer, &value.selector, MAX_PAGE_DIAGNOSTIC_SELECTOR_BYTES)?;
     optional_string(writer, value.error.as_deref(), MAX_DIAGNOSTIC_TEXT_BYTES)?;
     if value.error.is_some()
-        && (value.total_matches != 0 || value.truncated || !value.matches.is_empty())
+        && has_matches(value.total_matches, value.truncated, value.matches.len())
     {
         return invalid();
     }
@@ -84,6 +81,11 @@ fn encode_selector(
     Ok(())
 }
 
+/// A selector that failed reports no matches at all.
+fn has_matches(total: u64, truncated: bool, retained: usize) -> bool {
+    total != 0 || truncated || retained != 0
+}
+
 fn decode_selector(reader: &mut WireReader<'_>) -> Result<SelectorDiagnostics, ProtocolError> {
     let selector = reader.string(MAX_PAGE_DIAGNOSTIC_SELECTOR_BYTES)?;
     if selector.is_empty() {
@@ -92,14 +94,11 @@ fn decode_selector(reader: &mut WireReader<'_>) -> Result<SelectorDiagnostics, P
     let error = decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?;
     let total_matches = reader.u64()?;
     let truncated = reader.bool()?;
-    let match_count = bounded_count(reader.u32()?, MAX_MATCHES_PER_SELECTOR)?;
-    if error.is_some() && (total_matches != 0 || truncated || match_count != 0) {
+    let match_count = bounded_count(reader, MAX_MATCHES_PER_SELECTOR)?;
+    if error.is_some() && has_matches(total_matches, truncated, match_count) {
         return invalid();
     }
-    let mut matches = Vec::with_capacity(match_count);
-    for _ in 0..match_count {
-        matches.push(decode_node(reader)?);
-    }
+    let matches = reader.list(match_count, decode_node)?;
     Ok(SelectorDiagnostics {
         selector,
         error,
@@ -111,9 +110,30 @@ fn decode_selector(reader: &mut WireReader<'_>) -> Result<SelectorDiagnostics, P
 
 fn encode_node(writer: &mut WireWriter, value: &NodeDiagnostics) -> Result<(), ProtocolError> {
     writer.u128(value.node_id);
-    optional_string(writer, value.tag.as_deref(), MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    optional_string(writer, value.id.as_deref(), MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    optional_string(writer, value.class.as_deref(), MAX_DIAGNOSTIC_TEXT_BYTES)?;
+    for text in [&value.tag, &value.id, &value.class] {
+        optional_string(writer, text.as_deref(), MAX_DIAGNOSTIC_TEXT_BYTES)?;
+    }
+    encode_attributes(writer, value)?;
+    encode_optional_identity(writer, value.parent.as_ref())?;
+    encode_optional_identity(writer, value.composed_parent.as_ref())?;
+    writer.u64(value.child_count);
+    writer.u64(value.text_length);
+    writer.optional(value.shadow_root.as_ref(), |writer, shadow| {
+        writer.u64(shadow.child_count);
+        writer.u64(shadow.descendant_count);
+        writer.u64(shadow.text_length);
+    });
+    encode_optional_resource(writer, value.element_image.as_ref())?;
+    encode_style(writer, &value.style)?;
+    encode_optional_rect(writer, value.layout_rect)?;
+    encode_optional_rect(writer, value.control_rect)?;
+    encode_optional_radius(writer, value.painted_background_radius)
+}
+
+fn encode_attributes(
+    writer: &mut WireWriter,
+    value: &NodeDiagnostics,
+) -> Result<(), ProtocolError> {
     writer.u64(value.attribute_count);
     writer.bool(value.attributes_truncated);
     count(value.attributes.len(), MAX_ATTRIBUTES_PER_NODE)?;
@@ -122,96 +142,107 @@ fn encode_node(writer: &mut WireWriter, value: &NodeDiagnostics) -> Result<(), P
         string(writer, &attribute.name, MAX_DIAGNOSTIC_TEXT_BYTES)?;
         string(writer, &attribute.value, MAX_DIAGNOSTIC_TEXT_BYTES)?;
     }
-    if value.attribute_count < value.attributes.len() as u64
-        || value.attributes_truncated != (value.attribute_count > value.attributes.len() as u64)
-    {
+    validate_retained(
+        value.attribute_count,
+        value.attributes_truncated,
+        value.attributes.len(),
+    )
+}
+
+/// A truncated list reports more entries than it retains; a whole one reports exactly them.
+fn validate_retained(total: u64, truncated: bool, retained: usize) -> Result<(), ProtocolError> {
+    if total < retained as u64 || truncated != (total > retained as u64) {
         return invalid();
-    }
-    encode_optional_identity(writer, value.parent.as_ref())?;
-    encode_optional_identity(writer, value.composed_parent.as_ref())?;
-    writer.u64(value.child_count);
-    writer.u64(value.text_length);
-    writer.bool(value.shadow_root.is_some());
-    if let Some(shadow) = &value.shadow_root {
-        writer.u64(shadow.child_count);
-        writer.u64(shadow.descendant_count);
-        writer.u64(shadow.text_length);
-    }
-    encode_optional_resource(writer, value.element_image.as_ref())?;
-    encode_style(writer, &value.style)?;
-    encode_optional_rect(writer, value.layout_rect)?;
-    encode_optional_rect(writer, value.control_rect)?;
-    writer.bool(value.painted_background_radius.is_some());
-    if let Some(radius) = value.painted_background_radius {
-        if !radius.is_finite() || radius < 0.0 {
-            return invalid();
-        }
-        writer.f32(radius);
     }
     Ok(())
 }
 
-fn decode_node(reader: &mut WireReader<'_>) -> Result<NodeDiagnostics, ProtocolError> {
-    let node_id = reader.u128()?;
-    let tag = decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    let id = decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    let class = decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?;
-    let attribute_count = reader.u64()?;
-    let attributes_truncated = reader.bool()?;
-    let retained_attribute_count = bounded_count(reader.u32()?, MAX_ATTRIBUTES_PER_NODE)?;
-    let mut attributes = Vec::with_capacity(retained_attribute_count);
-    for _ in 0..retained_attribute_count {
-        attributes.push(AttributeDiagnostics {
-            name: reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?,
-            value: reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?,
-        });
+fn encode_optional_radius(
+    writer: &mut WireWriter,
+    value: Option<f32>,
+) -> Result<(), ProtocolError> {
+    writer.bool(value.is_some());
+    if let Some(radius) = value {
+        writer.f32(nonnegative(radius)?);
     }
-    if attribute_count < retained_attribute_count as u64
-        || attributes_truncated != (attribute_count > retained_attribute_count as u64)
-    {
+    Ok(())
+}
+
+fn nonnegative(value: f32) -> Result<f32, ProtocolError> {
+    if !value.is_finite() || value < 0.0 {
         return invalid();
     }
-    let parent = decode_optional_identity(reader)?;
-    let composed_parent = decode_optional_identity(reader)?;
-    let child_count = reader.u64()?;
-    let text_length = reader.u64()?;
-    let shadow_root = if reader.bool()? {
-        Some(ShadowRootDiagnostics {
-            child_count: reader.u64()?,
-            descendant_count: reader.u64()?,
-            text_length: reader.u64()?,
-        })
-    } else {
-        None
-    };
-    let node = NodeDiagnostics {
+    Ok(value)
+}
+
+fn decode_node(reader: &mut WireReader<'_>) -> Result<NodeDiagnostics, ProtocolError> {
+    let node_id = reader.u128()?;
+    let identity = decode_identity(reader)?;
+    let attributes = decode_retained(reader, MAX_ATTRIBUTES_PER_NODE, decode_attribute)?;
+    let [parent, composed_parent] = reader.array(|reader| reader.optional(decode_identity))?;
+    let [child_count, text_length] = reader.array(WireReader::u64)?;
+    let shadow_root = reader.optional(decode_shadow_root)?;
+    let element_image = decode_optional_resource(reader)?;
+    let style = decode_style(reader)?;
+    let [layout_rect, control_rect] = reader.array(decode_optional_rect)?;
+    Ok(NodeDiagnostics {
         node_id,
-        tag,
-        id,
-        class,
-        attribute_count,
-        attributes_truncated,
-        attributes,
+        tag: identity.tag,
+        id: identity.id,
+        class: identity.class,
+        attribute_count: attributes.total,
+        attributes_truncated: attributes.truncated,
+        attributes: attributes.entries,
         parent,
         composed_parent,
         child_count,
         text_length,
         shadow_root,
-        element_image: decode_optional_resource(reader)?,
-        style: decode_style(reader)?,
-        layout_rect: decode_optional_rect(reader)?,
-        control_rect: decode_optional_rect(reader)?,
-        painted_background_radius: if reader.bool()? {
-            let radius = reader.f32()?;
-            if !radius.is_finite() || radius < 0.0 {
-                return invalid();
-            }
-            Some(radius)
-        } else {
-            None
-        },
-    };
-    Ok(node)
+        element_image,
+        style,
+        layout_rect,
+        control_rect,
+        painted_background_radius: reader.optional(|reader| reader.f32().and_then(nonnegative))?,
+    })
+}
+
+/// Entries kept of a list that may have been longer.
+struct Retained<T> {
+    total: u64,
+    truncated: bool,
+    entries: Vec<T>,
+}
+
+fn decode_retained<T>(
+    reader: &mut WireReader<'_>,
+    maximum: usize,
+    read: impl Fn(&mut WireReader<'_>) -> Result<T, ProtocolError>,
+) -> Result<Retained<T>, ProtocolError> {
+    let total = reader.u64()?;
+    let truncated = reader.bool()?;
+    let count = bounded_count(reader, maximum)?;
+    let entries = reader.list(count, read)?;
+    validate_retained(total, truncated, count)?;
+    Ok(Retained {
+        total,
+        truncated,
+        entries,
+    })
+}
+
+fn decode_attribute(reader: &mut WireReader<'_>) -> Result<AttributeDiagnostics, ProtocolError> {
+    Ok(AttributeDiagnostics {
+        name: reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?,
+        value: reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?,
+    })
+}
+
+fn decode_shadow_root(reader: &mut WireReader<'_>) -> Result<ShadowRootDiagnostics, ProtocolError> {
+    Ok(ShadowRootDiagnostics {
+        child_count: reader.u64()?,
+        descendant_count: reader.u64()?,
+        text_length: reader.u64()?,
+    })
 }
 
 fn encode_optional_identity(
@@ -227,19 +258,12 @@ fn encode_optional_identity(
     Ok(())
 }
 
-fn decode_optional_identity(
-    reader: &mut WireReader<'_>,
-) -> Result<Option<NodeIdentityDiagnostics>, ProtocolError> {
-    reader
-        .bool()?
-        .then(|| {
-            Ok(NodeIdentityDiagnostics {
-                tag: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
-                id: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
-                class: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
-            })
-        })
-        .transpose()
+fn decode_identity(reader: &mut WireReader<'_>) -> Result<NodeIdentityDiagnostics, ProtocolError> {
+    Ok(NodeIdentityDiagnostics {
+        tag: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
+        id: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
+        class: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
+    })
 }
 
 fn encode_optional_resource(
@@ -258,9 +282,9 @@ fn encode_optional_resource(
         MAX_DIAGNOSTIC_TEXT_BYTES,
     )?;
     writer.bool(value.decoded);
-    optional_u32(writer, value.width);
-    optional_u32(writer, value.height);
-    optional_u64(writer, value.nontransparent_pixels);
+    writer.optional(value.width, WireWriter::u32);
+    writer.optional(value.height, WireWriter::u32);
+    writer.optional(value.nontransparent_pixels, WireWriter::u64);
     encode_rects(writer, &value.paint_rects)?;
     encode_rects(writer, &value.clipped_paint_rects)?;
     encode_rects(writer, &value.control_rects)
@@ -272,17 +296,24 @@ fn decode_optional_resource(
     if !reader.bool()? {
         return Ok(None);
     }
+    let kind = reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?;
+    let [url, data_prefix] =
+        reader.array(|reader| decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES))?;
+    let decoded = reader.bool()?;
+    let [width, height] = reader.array(|reader| reader.optional(WireReader::u32))?;
+    let nontransparent_pixels = reader.optional(WireReader::u64)?;
+    let [paint_rects, clipped_paint_rects, control_rects] = reader.array(decode_rects)?;
     Ok(Some(ResourceDiagnostics {
-        kind: reader.string(MAX_DIAGNOSTIC_TEXT_BYTES)?,
-        url: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
-        data_prefix: decode_optional_string(reader, MAX_DIAGNOSTIC_TEXT_BYTES)?,
-        decoded: reader.bool()?,
-        width: decode_optional_u32(reader)?,
-        height: decode_optional_u32(reader)?,
-        nontransparent_pixels: decode_optional_u64(reader)?,
-        paint_rects: decode_rects(reader)?,
-        clipped_paint_rects: decode_rects(reader)?,
-        control_rects: decode_rects(reader)?,
+        kind,
+        url,
+        data_prefix,
+        decoded,
+        width,
+        height,
+        nontransparent_pixels,
+        paint_rects,
+        clipped_paint_rects,
+        control_rects,
     }))
 }
 
@@ -309,39 +340,11 @@ fn decode_optional_string(
     reader: &mut WireReader<'_>,
     maximum: usize,
 ) -> Result<Option<String>, ProtocolError> {
-    if !reader.bool()? {
-        return Ok(None);
-    }
-    let value = reader.string(maximum)?;
-    Ok(Some(value))
+    reader.optional(|reader| reader.string(maximum))
 }
 
-fn optional_u32(writer: &mut WireWriter, value: Option<u32>) {
-    writer.bool(value.is_some());
-    if let Some(value) = value {
-        writer.u32(value);
-    }
-}
-
-fn decode_optional_u32(reader: &mut WireReader<'_>) -> Result<Option<u32>, ProtocolError> {
-    reader.bool()?.then(|| reader.u32()).transpose()
-}
-
-fn optional_u64(writer: &mut WireWriter, value: Option<u64>) {
-    writer.bool(value.is_some());
-    if let Some(value) = value {
-        writer.u64(value);
-    }
-}
-
-fn decode_optional_u64(reader: &mut WireReader<'_>) -> Result<Option<u64>, ProtocolError> {
-    reader.bool()?.then(|| reader.u64()).transpose()
-}
-
-fn bounded_count(value: u32, maximum: usize) -> Result<usize, ProtocolError> {
-    let value = value as usize;
-    count(value, maximum)?;
-    Ok(value)
+fn bounded_count(reader: &mut WireReader<'_>, maximum: usize) -> Result<usize, ProtocolError> {
+    reader.count(maximum, INVALID)
 }
 
 fn count(value: usize, maximum: usize) -> Result<(), ProtocolError> {
@@ -351,8 +354,10 @@ fn count(value: usize, maximum: usize) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+const INVALID: &str = "page diagnostics";
+
 fn invalid<T>() -> Result<T, ProtocolError> {
-    Err(ProtocolError::InvalidPayload("page diagnostics"))
+    Err(ProtocolError::InvalidPayload(INVALID))
 }
 
 #[cfg(test)]

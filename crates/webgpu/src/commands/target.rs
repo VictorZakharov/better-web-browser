@@ -44,67 +44,92 @@ pub(super) fn command(
     operation: u32,
 ) -> Result<(), String> {
     match operation {
-        op::END => on!(target, [Render, Compute], pass => pass.end()),
-        op::PUSH_DEBUG_GROUP => match &mut target.recorder {
-            Recorder::Render(pass) => pass.push_debug_group(replay.string()?, 0),
-            Recorder::Compute(pass) => pass.push_debug_group(replay.string()?, 0),
-            Recorder::Bundle(bundle) => bundle.push_debug_group(replay.string()?),
-        },
-        op::POP_DEBUG_GROUP => {
-            on!(target, [Render, Compute, Bundle], pass => pass.pop_debug_group())
-        }
-        op::INSERT_DEBUG_MARKER => match &mut target.recorder {
-            Recorder::Render(pass) => pass.insert_debug_marker(replay.string()?, 0),
-            Recorder::Compute(pass) => pass.insert_debug_marker(replay.string()?, 0),
-            Recorder::Bundle(bundle) => bundle.insert_debug_marker(replay.string()?),
-        },
-        op::SET_BIND_GROUP => {
-            let index = replay.reader.u32()?;
-            let group = match replay.reader.u64()? {
-                0 => None,
-                id => Some(replay.objects.bind_group(id)?),
-            };
-            let offsets = (0..replay.reader.count()?)
-                .map(|_| replay.reader.u32())
-                .collect::<Result<Vec<_>, _>>()?;
-            on!(target, [Render, Compute, Bundle],
-                pass => pass.set_bind_group(index, group, &offsets));
-        }
-        op::SET_IMMEDIATES => {
-            let offset = replay.reader.u32()?;
-            // Whole 32-bit words; the bindings reject other sizes.
-            let mut data = Vec::new();
-            for _ in 0..replay.reader.count()? {
-                data.extend_from_slice(&replay.reader.u32()?.to_le_bytes());
-            }
-            on!(target, [Render, Compute, Bundle], pass => pass.set_immediates(offset, &data));
-        }
-        op::SET_PIPELINE => {
-            let id = replay.reader.u64()?;
-            match &mut target.recorder {
-                Recorder::Compute(pass) => pass.set_pipeline(replay.objects.compute_pipeline(id)?),
-                Recorder::Render(pass) => pass.set_pipeline(replay.objects.render_pipeline(id)?),
-                Recorder::Bundle(bundle) => {
-                    let pipeline = replay.objects.render_pipeline(id)?;
-                    if target.info.stencil.is_none() && replay.objects.reads_stencil_reference(id) {
-                        target.info.stencil = Some(pipeline.clone());
-                    }
-                    bundle.set_pipeline(pipeline);
-                }
-            }
-        }
-        op::DISPATCH_WORKGROUPS => {
-            let reader = &mut replay.reader;
-            let (x, y, z) = (reader.u32()?, reader.u32()?, reader.u32()?);
-            on!(target, [Compute], pass => pass.dispatch_workgroups(x, y, z));
-        }
-        op::DISPATCH_WORKGROUPS_INDIRECT => {
-            let buffer = replay.objects.buffer(replay.reader.u64()?)?;
-            let offset = replay.reader.u64()?;
-            on!(target, [Compute], pass => pass.dispatch_workgroups_indirect(buffer, offset));
-        }
-        _ => return draw(replay, target, operation),
+        op::END => end(target),
+        op::PUSH_DEBUG_GROUP | op::INSERT_DEBUG_MARKER => debug_label(replay, target, operation),
+        op::POP_DEBUG_GROUP => pop_debug_group(target),
+        op::SET_BIND_GROUP => set_bind_group(replay, target),
+        op::SET_IMMEDIATES => set_immediates(replay, target),
+        op::SET_PIPELINE => set_pipeline(replay, target),
+        op::DISPATCH_WORKGROUPS => dispatch(replay, target),
+        op::DISPATCH_WORKGROUPS_INDIRECT => dispatch_indirect(replay, target),
+        _ => draw(replay, target, operation),
     }
+}
+
+fn end(target: &mut Target) -> Result<(), String> {
+    on!(target, [Render, Compute], pass => pass.end());
+    Ok(())
+}
+
+fn debug_label(replay: &mut Replay<'_>, target: &mut Target, operation: u32) -> Result<(), String> {
+    let label = replay.string()?;
+    let push = operation == op::PUSH_DEBUG_GROUP;
+    match &mut target.recorder {
+        Recorder::Render(pass) if push => pass.push_debug_group(label, 0),
+        Recorder::Render(pass) => pass.insert_debug_marker(label, 0),
+        Recorder::Compute(pass) if push => pass.push_debug_group(label, 0),
+        Recorder::Compute(pass) => pass.insert_debug_marker(label, 0),
+        Recorder::Bundle(bundle) if push => bundle.push_debug_group(label),
+        Recorder::Bundle(bundle) => bundle.insert_debug_marker(label),
+    }
+    Ok(())
+}
+
+fn pop_debug_group(target: &mut Target) -> Result<(), String> {
+    on!(target, [Render, Compute, Bundle], pass => pass.pop_debug_group());
+    Ok(())
+}
+
+fn set_bind_group(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let index = replay.reader.u32()?;
+    let group = match replay.reader.u64()? {
+        0 => None,
+        id => Some(replay.objects.bind_group(id)?),
+    };
+    let offsets = (0..replay.reader.count()?)
+        .map(|_| replay.reader.u32())
+        .collect::<Result<Vec<_>, _>>()?;
+    on!(target, [Render, Compute, Bundle],
+        pass => pass.set_bind_group(index, group, &offsets));
+    Ok(())
+}
+
+fn set_immediates(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let offset = replay.reader.u32()?;
+    // Whole 32-bit words; the bindings reject other sizes.
+    let mut data = Vec::new();
+    for _ in 0..replay.reader.count()? {
+        data.extend_from_slice(&replay.reader.u32()?.to_le_bytes());
+    }
+    on!(target, [Render, Compute, Bundle], pass => pass.set_immediates(offset, &data));
+    Ok(())
+}
+
+fn set_pipeline(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let id = replay.reader.u64()?;
+    match &mut target.recorder {
+        Recorder::Compute(pass) => pass.set_pipeline(replay.objects.compute_pipeline(id)?),
+        Recorder::Render(pass) => pass.set_pipeline(replay.objects.render_pipeline(id)?),
+        Recorder::Bundle(bundle) => {
+            let pipeline = replay.objects.render_pipeline(id)?;
+            if target.info.stencil.is_none() && replay.objects.reads_stencil_reference(id) {
+                target.info.stencil = Some(pipeline.clone());
+            }
+            bundle.set_pipeline(pipeline);
+        }
+    }
+    Ok(())
+}
+
+fn dispatch(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let [x, y, z] = replay.reader.u32s()?;
+    on!(target, [Compute], pass => pass.dispatch_workgroups(x, y, z));
+    Ok(())
+}
+
+fn dispatch_indirect(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let (buffer, offset) = (replay.buffer()?, replay.reader.u64()?);
+    on!(target, [Compute], pass => pass.dispatch_workgroups_indirect(buffer, offset));
     Ok(())
 }
 
@@ -115,56 +140,69 @@ fn draw(replay: &mut Replay<'_>, target: &mut Target, operation: u32) -> Result<
     ) {
         target.info.draws += 1;
     }
-    let objects = replay.objects;
-    let reader = &mut replay.reader;
     match operation {
-        op::SET_INDEX_BUFFER => {
-            let buffer = objects.buffer(reader.u64()?)?;
-            let format = match reader.u32()? {
-                16 => wgt::IndexFormat::Uint16,
-                32 => wgt::IndexFormat::Uint32,
-                _ => return Err("unknown index format".into()),
-            };
-            let (offset, size) = (reader.u64()?, reader.optional_u64()?);
-            on!(target, [Render, Bundle],
-                pass => pass.set_index_buffer(buffer, format, offset, size));
-        }
-        op::SET_VERTEX_BUFFER => {
-            let slot = reader.u32()?;
-            let buffer: Option<Arc<_>> = match reader.u64()? {
-                0 => None,
-                id => Some(objects.buffer(id)?),
-            };
-            let (offset, size) = (reader.u64()?, reader.optional_u64()?);
-            on!(target, [Render, Bundle],
-                pass => pass.set_vertex_buffer(slot, buffer, offset, size));
-        }
+        op::SET_INDEX_BUFFER => set_index_buffer(replay, target),
+        op::SET_VERTEX_BUFFER => set_vertex_buffer(replay, target),
         op::DRAW => {
-            let (vertices, instances) = (reader.u32()?, reader.u32()?);
-            let (first_vertex, first_instance) = (reader.u32()?, reader.u32()?);
+            let [vertices, instances, first_vertex, first_instance] = replay.reader.u32s()?;
             on!(target, [Render, Bundle],
                 pass => pass.draw(vertices, instances, first_vertex, first_instance));
+            Ok(())
         }
-        op::DRAW_INDEXED => {
-            let (indices, instances, first) = (reader.u32()?, reader.u32()?, reader.u32()?);
-            let (base, first_instance) = (reader.i32()?, reader.u32()?);
-            on!(target, [Render, Bundle],
-                pass => pass.draw_indexed(indices, instances, first, base, first_instance));
-        }
-        op::DRAW_INDIRECT => {
-            let (buffer, offset) = (objects.buffer(reader.u64()?)?, reader.u64()?);
-            on!(target, [Render, Bundle], pass => pass.draw_indirect(buffer, offset));
-        }
-        op::DRAW_INDEXED_INDIRECT => {
-            let (buffer, offset) = (objects.buffer(reader.u64()?)?, reader.u64()?);
-            on!(target, [Render, Bundle], pass => pass.draw_indexed_indirect(buffer, offset));
-        }
+        op::DRAW_INDEXED => draw_indexed(replay, target),
+        op::DRAW_INDIRECT | op::DRAW_INDEXED_INDIRECT => draw_indirect(replay, target, operation),
         _ => {
             let Recorder::Render(pass) = &mut target.recorder else {
                 return Err("command does not exist on this recorder".into());
             };
-            return super::render_pass::command(replay, pass, &mut target.info.draws, operation);
+            super::render_pass::command(replay, pass, &mut target.info.draws, operation)
         }
+    }
+}
+
+fn set_index_buffer(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let buffer = replay.buffer()?;
+    let format = match replay.reader.u32()? {
+        16 => wgt::IndexFormat::Uint16,
+        32 => wgt::IndexFormat::Uint32,
+        _ => return Err("unknown index format".into()),
+    };
+    let (offset, size) = (replay.reader.u64()?, replay.reader.optional_u64()?);
+    on!(target, [Render, Bundle],
+        pass => pass.set_index_buffer(buffer, format, offset, size));
+    Ok(())
+}
+
+fn set_vertex_buffer(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let slot = replay.reader.u32()?;
+    let buffer: Option<Arc<_>> = match replay.reader.u64()? {
+        0 => None,
+        id => Some(replay.objects.buffer(id)?),
+    };
+    let (offset, size) = (replay.reader.u64()?, replay.reader.optional_u64()?);
+    on!(target, [Render, Bundle],
+        pass => pass.set_vertex_buffer(slot, buffer, offset, size));
+    Ok(())
+}
+
+fn draw_indexed(replay: &mut Replay<'_>, target: &mut Target) -> Result<(), String> {
+    let [indices, instances, first] = replay.reader.u32s()?;
+    let (base, first_instance) = (replay.reader.i32()?, replay.reader.u32()?);
+    on!(target, [Render, Bundle],
+        pass => pass.draw_indexed(indices, instances, first, base, first_instance));
+    Ok(())
+}
+
+fn draw_indirect(
+    replay: &mut Replay<'_>,
+    target: &mut Target,
+    operation: u32,
+) -> Result<(), String> {
+    let (buffer, offset) = (replay.buffer()?, replay.reader.u64()?);
+    if operation == op::DRAW_INDIRECT {
+        on!(target, [Render, Bundle], pass => pass.draw_indirect(buffer, offset));
+    } else {
+        on!(target, [Render, Bundle], pass => pass.draw_indexed_indirect(buffer, offset));
     }
     Ok(())
 }

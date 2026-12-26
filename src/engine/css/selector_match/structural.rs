@@ -6,74 +6,71 @@ pub(super) fn compound_structural_matches(
     node: &NodeRef,
     scope: Option<NodeId>,
 ) -> bool {
-    if selector.requires_empty && !matches_empty(node) {
-        return false;
-    }
-    if !(selector.requires_first_child
-        || selector.requires_last_child
-        || selector.requires_first_of_type
-        || selector.requires_last_of_type
-        || selector.requires_only_child
-        || selector.requires_only_of_type
-        || !selector.nth.is_empty())
-    {
+    let positions = selector.pseudo_classes;
+    if !positions.intersects(PseudoClasses::POSITIONAL) && selector.nth.is_empty() {
         return true;
     }
     let Some(parent) = node.parent() else {
         return false;
     };
     let children = parent.children.borrow();
-    let elements = || children.iter().filter(|child| child.element().is_some());
-    let same_type = |child: &NodeRef| {
-        child.tag_name() == node.tag_name() && child.namespace_uri() == node.namespace_uri()
+    let siblings = Siblings {
+        node,
+        children: &children,
     };
-    // The 1-based position of `node` among the siblings that pass `include`, and their count.
-    // Counting in place keeps these checks free of per-element sibling lists.
-    let position = |include: &dyn Fn(&NodeRef) -> bool| {
-        let (mut position, mut count) = (None, 0);
-        for child in elements().filter(|child| include(child)) {
-            count += 1;
-            if child.id() == node.id() {
-                position = Some(count);
-            }
-        }
-        position.map(|position| (position, count))
-    };
-    // An element is first (last) when no element sibling precedes (follows) it.
-    let first = || {
-        elements()
-            .next()
-            .is_some_and(|child| child.id() == node.id())
-    };
-    let last = || {
-        elements()
-            .next_back()
-            .is_some_and(|child| child.id() == node.id())
-    };
-    if (selector.requires_first_child && !first())
-        || (selector.requires_last_child && !last())
-        || (selector.requires_only_child && !(first() && last()))
-    {
-        return false;
+    siblings.match_children(positions)
+        && siblings.match_types(positions)
+        && selector
+            .nth
+            .iter()
+            .all(|nth| siblings.match_nth(nth, scope))
+}
+
+/// An element among its siblings. Counting in place keeps the checks free of per-element
+/// sibling lists.
+struct Siblings<'a> {
+    node: &'a NodeRef,
+    children: &'a [NodeRef],
+}
+
+impl Siblings<'_> {
+    fn elements(&self) -> impl DoubleEndedIterator<Item = &NodeRef> {
+        self.children
+            .iter()
+            .filter(|child| child.element().is_some())
     }
-    if selector.requires_first_of_type
-        || selector.requires_last_of_type
-        || selector.requires_only_of_type
-    {
-        let Some((index, count)) = position(&same_type) else {
-            return false;
-        };
-        if (selector.requires_first_of_type && index != 1)
-            || (selector.requires_last_of_type && index != count)
-            || (selector.requires_only_of_type && count != 1)
-        {
-            return false;
-        }
+
+    fn is_node(&self, element: Option<&NodeRef>) -> bool {
+        element.is_some_and(|element| element.id() == self.node.id())
     }
-    selector.nth.iter().all(|nth| {
-        let include = |child: &NodeRef| {
+
+    /// An element is first (last) when no element sibling precedes (follows) it.
+    fn match_children(&self, positions: PseudoClasses) -> bool {
+        const FIRST: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::FirstChild, PseudoClass::OnlyChild]);
+        const LAST: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::LastChild, PseudoClass::OnlyChild]);
+        (!positions.intersects(FIRST) || self.is_node(self.elements().next()))
+            && (!positions.intersects(LAST) || self.is_node(self.elements().next_back()))
+    }
+
+    fn match_types(&self, positions: PseudoClasses) -> bool {
+        const FIRST: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::FirstOfType, PseudoClass::OnlyOfType]);
+        const LAST: PseudoClasses =
+            PseudoClasses::of(&[PseudoClass::LastOfType, PseudoClass::OnlyOfType]);
+        let (first, last) = (positions.intersects(FIRST), positions.intersects(LAST));
+        if !first && !last {
+            return true;
+        }
+        self.position(|child| self.same_type(child))
+            .is_some_and(|(index, count)| (!first || index == 1) && (!last || index == count))
+    }
+
+    fn match_nth(&self, nth: &NthSelector, scope: Option<NodeId>) -> bool {
+        let position = self.position(|child| {
             if nth.of_type {
-                same_type(child)
+                self.same_type(child)
             } else {
                 nth.filter.is_empty()
                     || nth
@@ -81,17 +78,34 @@ pub(super) fn compound_structural_matches(
                         .iter()
                         .any(|filter| selector_matches_with_scope(filter, child, scope))
             }
-        };
-        let Some((position, count)) = position(&include) else {
-            return false;
-        };
-        let one_based = if nth.from_end {
-            count + 1 - position
-        } else {
-            position
-        };
-        matches_an_plus_b(one_based, nth.a, nth.b)
-    })
+        });
+        position.is_some_and(|(position, count)| {
+            let one_based = if nth.from_end {
+                count + 1 - position
+            } else {
+                position
+            };
+            matches_an_plus_b(one_based, nth.a, nth.b)
+        })
+    }
+
+    fn same_type(&self, child: &NodeRef) -> bool {
+        child.tag_name() == self.node.tag_name()
+            && child.namespace_uri() == self.node.namespace_uri()
+    }
+
+    /// The 1-based position of the element among the siblings that pass `include`, and their
+    /// count.
+    fn position(&self, include: impl Fn(&NodeRef) -> bool) -> Option<(usize, usize)> {
+        let (mut position, mut count) = (None, 0);
+        for child in self.elements().filter(|child| include(child)) {
+            count += 1;
+            if self.is_node(Some(child)) {
+                position = Some(count);
+            }
+        }
+        position.map(|position| (position, count))
+    }
 }
 
 /// Any element or non-empty text child, even white space only, defeats `:empty`. The
@@ -99,7 +113,7 @@ pub(super) fn compound_structural_matches(
 /// follows the interoperable Selectors 3 definition.
 /// https://www.w3.org/TR/selectors-3/#empty-pseudo
 /// https://drafts.csswg.org/selectors-4/#the-empty-pseudo
-fn matches_empty(node: &NodeRef) -> bool {
+pub(super) fn matches_empty(node: &NodeRef) -> bool {
     node.children
         .borrow()
         .iter()

@@ -149,68 +149,39 @@ impl<'a> Parser<'a> {
 
     fn handle_tag(&mut self, raw_tag: &str, name: &str, closing: bool) {
         match (name, closing) {
-            ("title", false) => {
-                self.capturing_title = true;
-                return;
-            }
-            ("title", true) => {
-                self.capturing_title = false;
-                return;
-            }
+            ("title", closing) => self.capturing_title = !closing,
             ("a", false) => {
                 self.current_link = attribute(raw_tag, "href")
                     .and_then(|href| resolve_url(self.source_url, &decode_entities(&href)));
-                return;
             }
-            ("a", true) => {
-                self.current_link = None;
-                return;
-            }
-            ("img", false) => {
-                if let Some(alt) = attribute(raw_tag, "alt") {
-                    let alt = decode_entities(&alt);
-                    if !alt.trim().is_empty() {
-                        self.add_text(&format!("[{alt}]"));
-                    }
-                }
-                return;
-            }
-            ("br", _) | ("hr", _) => {
-                self.flush_block();
-                return;
-            }
+            ("a", true) => self.current_link = None,
+            ("img", false) => self.add_image_text(raw_tag),
+            ("br" | "hr", _) => self.flush_block(),
             ("pre", false) => {
                 self.start_block(BlockKind::Preformatted);
                 self.preformatted = true;
-                return;
             }
             ("pre", true) => {
-                self.flush_block();
+                self.end_block();
                 self.preformatted = false;
-                self.current_kind = BlockKind::Paragraph;
-                return;
             }
-            _ => {}
+            _ => {
+                if let Some(kind) = block_kind(name) {
+                    if closing {
+                        self.end_block();
+                    } else {
+                        self.start_block(kind);
+                    }
+                }
+            }
         }
+    }
 
-        let next_kind = match name {
-            "h1" => Some(BlockKind::Heading(1)),
-            "h2" => Some(BlockKind::Heading(2)),
-            "h3" => Some(BlockKind::Heading(3)),
-            "h4" | "h5" | "h6" => Some(BlockKind::Heading(4)),
-            "li" => Some(BlockKind::ListItem),
-            "blockquote" => Some(BlockKind::Quote),
-            "p" | "article" | "section" | "main" | "header" | "footer" | "aside" | "dt" | "dd"
-            | "figcaption" => Some(BlockKind::Paragraph),
-            _ => None,
-        };
-
-        if let Some(kind) = next_kind {
-            if closing {
-                self.flush_block();
-                self.current_kind = BlockKind::Paragraph;
-            } else {
-                self.start_block(kind);
+    fn add_image_text(&mut self, raw_tag: &str) {
+        if let Some(alt) = attribute(raw_tag, "alt") {
+            let alt = decode_entities(&alt);
+            if !alt.trim().is_empty() {
+                self.add_text(&format!("[{alt}]"));
             }
         }
     }
@@ -267,6 +238,11 @@ impl<'a> Parser<'a> {
         self.current_kind = kind;
     }
 
+    fn end_block(&mut self) {
+        self.flush_block();
+        self.current_kind = BlockKind::Paragraph;
+    }
+
     fn flush_block(&mut self) {
         trim_spans(&mut self.current_spans);
         if !self.current_spans.is_empty() {
@@ -275,6 +251,20 @@ impl<'a> Parser<'a> {
                 spans: std::mem::take(&mut self.current_spans),
             });
         }
+    }
+}
+
+fn block_kind(name: &str) -> Option<BlockKind> {
+    match name {
+        "h1" => Some(BlockKind::Heading(1)),
+        "h2" => Some(BlockKind::Heading(2)),
+        "h3" => Some(BlockKind::Heading(3)),
+        "h4" | "h5" | "h6" => Some(BlockKind::Heading(4)),
+        "li" => Some(BlockKind::ListItem),
+        "blockquote" => Some(BlockKind::Quote),
+        "p" | "article" | "section" | "main" | "header" | "footer" | "aside" | "dt" | "dd"
+        | "figcaption" => Some(BlockKind::Paragraph),
+        _ => None,
     }
 }
 
@@ -328,58 +318,53 @@ fn attribute(tag: &str, wanted: &str) -> Option<String> {
         .unwrap_or(bytes.len());
 
     while cursor < bytes.len() {
-        while cursor < bytes.len() && (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b'/')
-        {
-            cursor += 1;
-        }
-        let name_start = cursor;
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric()
-                || matches!(bytes[cursor], b'-' | b'_' | b':'))
-        {
-            cursor += 1;
-        }
+        let name_start = skip_while(bytes, cursor, |byte| {
+            byte.is_ascii_whitespace() || byte == b'/'
+        });
+        cursor = skip_while(bytes, name_start, |byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':')
+        });
         if name_start == cursor {
             cursor += 1;
             continue;
         }
         let name = &tag[name_start..cursor];
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() || bytes[cursor] != b'=' {
+        cursor = skip_while(bytes, cursor, |byte| byte.is_ascii_whitespace());
+        if bytes.get(cursor) != Some(&b'=') {
             continue;
         }
-        cursor += 1;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        let (value_start, value_end) =
-            if cursor < bytes.len() && matches!(bytes[cursor], b'\'' | b'"') {
-                let quote = bytes[cursor];
-                cursor += 1;
-                let start = cursor;
-                while cursor < bytes.len() && bytes[cursor] != quote {
-                    cursor += 1;
-                }
-                let end = cursor;
-                cursor = (cursor + 1).min(bytes.len());
-                (start, end)
-            } else {
-                let start = cursor;
-                while cursor < bytes.len()
-                    && !bytes[cursor].is_ascii_whitespace()
-                    && bytes[cursor] != b'>'
-                {
-                    cursor += 1;
-                }
-                (start, cursor)
-            };
+        cursor = skip_while(bytes, cursor + 1, |byte| byte.is_ascii_whitespace());
+        let value;
+        (value, cursor) = attribute_value(bytes, cursor);
         if name.eq_ignore_ascii_case(wanted) {
-            return Some(tag[value_start..value_end].to_string());
+            return Some(tag[value].to_string());
         }
     }
     None
+}
+
+/// The range of a quoted or unquoted attribute value, and where parsing goes on after it.
+fn attribute_value(bytes: &[u8], start: usize) -> (std::ops::Range<usize>, usize) {
+    match bytes.get(start) {
+        Some(&quote @ (b'\'' | b'"')) => {
+            let end = skip_while(bytes, start + 1, |byte| byte != quote);
+            (start + 1..end, (end + 1).min(bytes.len()))
+        }
+        _ => {
+            let end = skip_while(bytes, start, |byte| {
+                !byte.is_ascii_whitespace() && byte != b'>'
+            });
+            (start..end, end)
+        }
+    }
+}
+
+/// The first position from `start` on whose byte does not match, or the end.
+fn skip_while(bytes: &[u8], start: usize, matches: impl Fn(u8) -> bool) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|byte| !matches(*byte))
+        .map_or(bytes.len(), |offset| start + offset)
 }
 
 fn decode_entities(input: &str) -> String {
@@ -402,25 +387,7 @@ fn decode_entities(input: &str) -> String {
             continue;
         }
         let entity = &input[ampersand + 1..semicolon];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" | "#39" => Some('\''),
-            "nbsp" => Some(' '),
-            "ndash" => Some('–'),
-            "mdash" => Some('—'),
-            "hellip" => Some('…'),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                u32::from_str_radix(&entity[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-            }
-            _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        if let Some(character) = decoded {
+        if let Some(character) = decode_entity(entity) {
             output.push(character);
         } else {
             output.push_str(&input[ampersand..=semicolon]);
@@ -429,6 +396,28 @@ fn decode_entities(input: &str) -> String {
     }
     output.push_str(&input[cursor..]);
     output
+}
+
+fn decode_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" | "#39" => Some('\''),
+        "nbsp" => Some(' '),
+        "ndash" => Some('–'),
+        "mdash" => Some('—'),
+        "hellip" => Some('…'),
+        _ => {
+            let number = entity.strip_prefix('#')?;
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hexadecimal) => u32::from_str_radix(hexadecimal, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            char::from_u32(code)
+        }
+    }
 }
 
 fn collapse_whitespace(input: &str) -> String {

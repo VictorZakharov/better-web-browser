@@ -1,6 +1,7 @@
 //! Bounded timer-task execution for a retained JavaScript realm.
 
 use super::dynamic_scripts::drain_dynamic_scripts;
+use super::idle_callbacks::Callback;
 use super::*;
 use crate::limits::MAX_POST_LOAD_TIMER_CALLBACKS as MAX_TIMER_CALLBACKS_PER_SLICE;
 
@@ -58,98 +59,18 @@ pub(super) fn settle_timer_slice(
     let slice_started = Instant::now();
 
     for _ in 0..slice.max_callbacks {
-        let callback = {
-            let mut host = host.borrow_mut();
-            let due = host.next_callback_due();
-            due.filter(|due| *due <= horizon).and_then(|due| {
-                host.timers.advance_to(due);
-                host.take_ready_callback()
-            })
-        };
-        let Some(callback) = callback else {
+        let Some(callback) = take_due_callback(&mut host.borrow_mut(), horizon) else {
             break;
         };
+        let is_rendering = matches!(&callback, Callback::Rendering(_));
+        let in_idle_period = matches!(&callback, Callback::Idle(task) if !task.timed_out);
         let timer_id = callback.id();
-        let is_idle = callback.is_idle();
-        let is_rendering = matches!(&callback, super::idle_callbacks::Callback::Rendering(_));
-        let in_idle_period = matches!(
-            &callback,
-            super::idle_callbacks::Callback::Idle(task) if !task.timed_out
-        );
-
         if in_idle_period {
             host.borrow_mut().begin_idle_task();
         } else {
             host.borrow_mut().begin_task();
         }
-        let label = context
-            .call_global(
-                if is_idle {
-                    "__idleLabel"
-                } else {
-                    "__timerLabel"
-                },
-                &[timer_id.into()],
-            )
-            .and_then(|value| value.to_string(context))
-            .map(|value| value.to_std_string_escaped())
-            .unwrap_or_else(|_| "unknown callback".to_string());
-        if let Some(reporter) = stage_reporter.as_deref_mut() {
-            reporter(&format!("executing JavaScript timer {timer_id}: {label}"));
-        }
-        // Keep profiling from earlier script work separate from this callback. Diagnostic
-        // selectors opt into host timing; ordinary browsing leaves the profile disabled.
-        host.borrow_mut()
-            .append_host_call_diagnostics(&mut outcome.diagnostics);
-        let callback_started = Instant::now();
-        let callback_result = match callback {
-            super::idle_callbacks::Callback::Timer(id)
-            | super::idle_callbacks::Callback::Rendering(id) => {
-                context.call_global("__runTimer", &[id.into()])
-            }
-            super::idle_callbacks::Callback::Idle(task) => context.call_global(
-                "__runIdleCallback",
-                &[task.id.into(), task.period.into(), task.timed_out.into()],
-            ),
-        };
-        let callback_elapsed = callback_started.elapsed();
-        if let Err(error) = &callback_result {
-            let callback = if label.is_empty() {
-                String::new()
-            } else {
-                format!(" ({label})")
-            };
-            outcome
-                .errors
-                .push(format!("JavaScript timer {timer_id}{callback}: {error}"));
-        }
-        let mut callback_diagnostics = Vec::new();
-        host.borrow_mut()
-            .append_host_call_diagnostics(&mut callback_diagnostics);
-        // Opt-in host diagnostics must expose callbacks that already miss a 60 Hz
-        // frame, not just 100 ms stalls. The host keeps each report bounded.
-        if callback_result.is_err() || callback_elapsed >= Duration::from_millis(16) {
-            outcome.diagnostics.extend(
-                callback_diagnostics.into_iter().map(|diagnostic| {
-                    format!("JavaScript timer {timer_id} ({label}): {diagnostic}")
-                }),
-            );
-        }
-        outcome.record_timing("JavaScript timer callback", callback_elapsed);
-        // HTML performs a microtask checkpoint after every task. V8 owns the Promise job queue,
-        // so drain it here rather than once after a whole batch of timer callbacks.
-        if let Some(reporter) = stage_reporter.as_deref_mut() {
-            reporter(&format!(
-                "draining promise jobs after JavaScript timer {timer_id}: {label}"
-            ));
-        }
-        let jobs_started = Instant::now();
-        if let Err(error) = context.run_jobs() {
-            outcome
-                .errors
-                .push(format!("JavaScript timer {timer_id} promise job: {error}"));
-        }
-        outcome.record_timing("JavaScript timer promise jobs", jobs_started.elapsed());
+        run_callback(context, host, outcome, callback, &mut stage_reporter);
         super::module_lifecycle::drain(context, host, outcome);
         drain_dynamic_scripts(context, host, outcome, dynamic_script_loader, total_bytes);
         if let Err(error) = context.complete_task() {
@@ -173,4 +94,104 @@ pub(super) fn settle_timer_slice(
     }
 
     host.borrow_mut().timers.advance_to(horizon);
+}
+
+fn take_due_callback(host: &mut HostState, horizon: Duration) -> Option<Callback> {
+    let due = host.next_callback_due().filter(|due| *due <= horizon)?;
+    host.timers.advance_to(due);
+    host.take_ready_callback()
+}
+
+fn callback_label(context: &mut Context, callback: &Callback) -> String {
+    let hook = if callback.is_idle() {
+        "__idleLabel"
+    } else {
+        "__timerLabel"
+    };
+    context
+        .call_global(hook, &[callback.id().into()])
+        .and_then(|value| value.to_string(context))
+        .map(|value| value.to_std_string_escaped())
+        .unwrap_or_else(|_| "unknown callback".to_string())
+}
+
+/// Runs one callback and its microtask checkpoint, and records how long they took.
+fn run_callback(
+    context: &mut Context,
+    host: &RefCell<HostState>,
+    outcome: &mut ScriptOutcome,
+    callback: Callback,
+    stage_reporter: &mut Option<&mut dyn FnMut(&str)>,
+) {
+    let timer_id = callback.id();
+    let label = callback_label(context, &callback);
+    if let Some(reporter) = stage_reporter.as_deref_mut() {
+        reporter(&format!("executing JavaScript timer {timer_id}: {label}"));
+    }
+    // Keep profiling from earlier script work separate from this callback. Diagnostic
+    // selectors opt into host timing; ordinary browsing leaves the profile disabled.
+    host.borrow_mut()
+        .append_host_call_diagnostics(&mut outcome.diagnostics);
+    let callback_started = Instant::now();
+    let result = match callback {
+        Callback::Timer(id) | Callback::Rendering(id) => {
+            context.call_global("__runTimer", &[id.into()])
+        }
+        Callback::Idle(task) => context.call_global(
+            "__runIdleCallback",
+            &[task.id.into(), task.period.into(), task.timed_out.into()],
+        ),
+    };
+    let elapsed = callback_started.elapsed();
+    if let Err(error) = &result {
+        let callback = if label.is_empty() {
+            String::new()
+        } else {
+            format!(" ({label})")
+        };
+        outcome
+            .errors
+            .push(format!("JavaScript timer {timer_id}{callback}: {error}"));
+    }
+    report_slow_callback(
+        host,
+        outcome,
+        format_args!("JavaScript timer {timer_id} ({label})"),
+        result.is_err() || elapsed >= Duration::from_millis(16),
+    );
+    outcome.record_timing("JavaScript timer callback", elapsed);
+    // HTML performs a microtask checkpoint after every task. V8 owns the Promise job queue,
+    // so drain it here rather than once after a whole batch of timer callbacks.
+    if let Some(reporter) = stage_reporter.as_deref_mut() {
+        reporter(&format!(
+            "draining promise jobs after JavaScript timer {timer_id}: {label}"
+        ));
+    }
+    let jobs_started = Instant::now();
+    if let Err(error) = context.run_jobs() {
+        outcome
+            .errors
+            .push(format!("JavaScript timer {timer_id} promise job: {error}"));
+    }
+    outcome.record_timing("JavaScript timer promise jobs", jobs_started.elapsed());
+}
+
+/// Opt-in host diagnostics must expose callbacks that already miss a 60 Hz
+/// frame, not just 100 ms stalls. The host keeps each report bounded.
+fn report_slow_callback(
+    host: &RefCell<HostState>,
+    outcome: &mut ScriptOutcome,
+    callback: std::fmt::Arguments<'_>,
+    is_slow: bool,
+) {
+    let mut diagnostics = Vec::new();
+    host.borrow_mut()
+        .append_host_call_diagnostics(&mut diagnostics);
+    if is_slow {
+        outcome.diagnostics.extend(
+            diagnostics
+                .into_iter()
+                .map(|diagnostic| format!("{callback}: {diagnostic}")),
+        );
+    }
 }

@@ -4,9 +4,11 @@
 
 use super::super::split_css_top_level;
 use super::calculated_easing::{self, EasingValue};
-use super::calculated_times::{self, CalculatedTimes, TimeValue};
+use super::calculated_times::{self, CalculatedTimes};
+use super::item_timing::ItemTiming;
 mod computed_times;
 mod easing;
+pub(super) use easing::{linear_stop, linear_stops};
 #[cfg(test)]
 mod linear;
 #[cfg(test)]
@@ -168,36 +170,27 @@ fn shorthand(value: &str) -> Option<TransitionSettings> {
         if tokens.is_empty() || tokens.len() > 4 || settings.properties.len() >= 64 {
             return None;
         }
-        let (mut property, mut duration, mut delay, mut timing) = (None, None, None, None);
+        let mut property = None;
+        let mut timing = ItemTiming::default();
         for token in tokens {
-            if let Some(seconds) = TimeValue::parse(token, true) {
-                if duration.is_none() {
-                    duration = Some(TimeValue::parse(token, false)?);
-                } else if delay.is_none() {
-                    delay = Some(seconds);
-                } else {
-                    return None;
-                }
-            } else if EasingValue::parse(token).is_some() && timing.is_none() {
-                timing = EasingValue::parse(token);
-            } else if property_name(token) && property.is_none() {
-                property = Some(token);
-            } else {
+            if timing.add(token)? {
+                continue;
+            }
+            if property.is_some() || !property_name(token) {
                 return None;
             }
+            property = Some(token);
         }
         settings
             .properties
             .push(property.unwrap_or("all").to_string());
-        duration.unwrap_or(TimeValue::Fixed(0.0)).append(
+        timing.append_times(
             &mut settings.durations,
-            &mut settings.calculated_times.durations,
+            &mut settings.delays,
+            &mut settings.calculated_times,
         );
-        delay
-            .unwrap_or(TimeValue::Fixed(0.0))
-            .append(&mut settings.delays, &mut settings.calculated_times.delays);
         timing
-            .unwrap_or_else(|| EasingValue::Fixed("ease".into()))
+            .easing()
             .append(&mut settings.easings, &mut settings.calculated_easings);
     }
     settings.calculated_times.compact();

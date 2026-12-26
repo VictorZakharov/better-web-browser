@@ -43,48 +43,46 @@ fn glyph(value: &JsValue) -> Option<Glyph<'_>> {
     let JsValue::Array(parts) = value else {
         return None;
     };
-    if parts.len() != 7 {
-        return None;
-    }
-    let x = parts[0].as_number()?;
-    let y = parts[1].as_number()?;
-    let width = integer(&parts[2])?;
-    let height = integer(&parts[3])?;
-    let JsValue::Array(bounds) = &parts[4] else {
+    let [x, y, width, height, bounds, color, data] = parts.as_slice() else {
         return None;
     };
-    if bounds.len() != 4 {
+    let glyph = Glyph {
+        x: x.as_number()?,
+        y: y.as_number()?,
+        width: integer(width)?,
+        height: integer(height)?,
+        bounds: glyph_bounds(bounds)?,
+        color: color.as_boolean()?,
+        data: data.as_bytes()?,
+    };
+    glyph.is_admitted().then_some(glyph)
+}
+
+fn glyph_bounds(value: &JsValue) -> Option<[u32; 4]> {
+    let JsValue::Array(bounds) = value else {
         return None;
-    }
-    let bounds = [
-        integer(&bounds[0])?,
-        integer(&bounds[1])?,
-        integer(&bounds[2])?,
-        integer(&bounds[3])?,
-    ];
-    let color = parts[5].as_boolean()?;
-    let data = parts[6].as_bytes()?;
-    let pixels = u64::from(width) * u64::from(height);
-    if !x.is_finite()
-        || !y.is_finite()
-        || width == 0
-        || height == 0
-        || width > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-        || height > crate::limits::MAX_GLYPH_RASTER_DIMENSION
-        || pixels > crate::limits::MAX_GLYPH_RASTER_PIXELS
-        || data.len() as u64 != pixels * if color { 4 } else { 1 }
-    {
+    };
+    let [left, top, right, bottom] = bounds.as_slice() else {
         return None;
+    };
+    Some([
+        integer(left)?,
+        integer(top)?,
+        integer(right)?,
+        integer(bottom)?,
+    ])
+}
+
+impl Glyph<'_> {
+    fn is_admitted(&self) -> bool {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        self.x.is_finite()
+            && self.y.is_finite()
+            && (1..=crate::limits::MAX_GLYPH_RASTER_DIMENSION).contains(&self.width)
+            && (1..=crate::limits::MAX_GLYPH_RASTER_DIMENSION).contains(&self.height)
+            && pixels <= crate::limits::MAX_GLYPH_RASTER_PIXELS
+            && self.data.len() as u64 == pixels * if self.color { 4 } else { 1 }
     }
-    Some(Glyph {
-        x,
-        y,
-        width,
-        height,
-        bounds,
-        color,
-        data,
-    })
 }
 
 pub(super) fn paint(args: &[JsValue]) -> JsValue {
@@ -155,6 +153,39 @@ fn clip(args: &[JsValue]) -> Option<Option<&[u8]>> {
     }
 }
 
+impl Request {
+    fn has_valid_region(&self) -> bool {
+        let [left, top, right, bottom] = self.region;
+        left < right && top < bottom && right <= self.width && bottom <= self.height
+    }
+
+    fn has_valid_paint(&self) -> bool {
+        self.scale.is_finite()
+            && self.scale > 0.0
+            && (0.0..=1.0).contains(&self.opacity)
+            && self.inverse.iter().all(|value| value.is_finite())
+            && self.paint.iter().all(|value| (0.0..=255.0).contains(value))
+    }
+
+    /// Whether the glyphs stay inside the canvas and within the limits of one packet.
+    fn check_glyphs(&self, glyphs: &[Glyph<'_>]) -> Option<()> {
+        let mut byte_count = 0usize;
+        let mut work = 0u64;
+        for glyph in glyphs {
+            let [left, top, right, bottom] = glyph.bounds;
+            if left > right || top > bottom || right > self.width || bottom > self.height {
+                return None;
+            }
+            byte_count = byte_count.checked_add(glyph.data.len())?;
+            work = work.checked_add(u64::from(right - left) * u64::from(bottom - top))?;
+            if byte_count > 16 * 1024 * 1024 || work > 64 * 1024 * 1024 {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
 /// Checks everything but the pixels.
 fn admitted<'a>(
     request: &Request,
@@ -162,47 +193,117 @@ fn admitted<'a>(
     clip: Option<&[u8]>,
 ) -> Option<Vec<Glyph<'a>>> {
     let pixels = (request.width as usize).checked_mul(request.height as usize)?;
-    let [region_left, region_top, region_right, region_bottom] = request.region;
-    if region_left >= region_right
-        || region_top >= region_bottom
-        || region_right > request.width
-        || region_bottom > request.height
-    {
+    let is_admitted = request.has_valid_region()
+        && (1..=MAX_CANVAS_PIXELS).contains(&pixels)
+        && glyphs.len() <= 4096
+        && clip.is_none_or(|clip| clip.len() == pixels.div_ceil(8))
+        && request.has_valid_paint();
+    if !is_admitted {
         return None;
     }
     Operator::parse(&request.operator)?;
-    if pixels == 0
-        || pixels > MAX_CANVAS_PIXELS
-        || glyphs.len() > 4096
-        || clip.is_some_and(|clip| clip.len() != pixels.div_ceil(8))
-        || !request.scale.is_finite()
-        || request.scale <= 0.0
-        || !request.opacity.is_finite()
-        || !(0.0..=1.0).contains(&request.opacity)
-        || request.inverse.iter().any(|value| !value.is_finite())
-        || request
-            .paint
-            .iter()
-            .any(|value| !value.is_finite() || !(0.0..=255.0).contains(value))
-    {
-        return None;
-    }
     // Validate the entire packet before allocating or painting any destination.
     let glyphs = glyphs.iter().map(glyph).collect::<Option<Vec<_>>>()?;
-    let mut byte_count = 0usize;
-    let mut work = 0u64;
-    for glyph in &glyphs {
+    request.check_glyphs(&glyphs)?;
+    Some(glyphs)
+}
+
+/// Paints glyphs into the pixels of the request's region.
+struct Painter<'a> {
+    request: &'a Request,
+    operator: Operator,
+    clip: Option<&'a [u8]>,
+    region_width: usize,
+    /// Upright text takes a texel's column from x alone and its row from y alone. Find each
+    /// once, by the same arithmetic, instead of rounding both again for every pixel.
+    upright: bool,
+}
+
+impl Painter<'_> {
+    #[inline]
+    fn texel_x(&self, px: u32, py: u32, glyph: &Glyph<'_>) -> f64 {
+        let [a, _, c, _, e, _] = self.request.inverse;
+        let ux = a * (f64::from(px) + 0.5) + c * (f64::from(py) + 0.5) + e;
+        ((ux - glyph.x) / self.request.scale).floor()
+    }
+
+    #[inline]
+    fn texel_y(&self, px: u32, py: u32, glyph: &Glyph<'_>) -> f64 {
+        let [_, b, _, d, _, f] = self.request.inverse;
+        let uy = b * (f64::from(px) + 0.5) + d * (f64::from(py) + 0.5) + f;
+        (uy - glyph.y).floor()
+    }
+
+    fn paint(&self, glyph: &Glyph<'_>, columns: &mut Vec<f64>, output: &mut [u8]) {
+        let request = self.request;
+        let [region_left, region_top, region_right, region_bottom] = request.region;
         let [left, top, right, bottom] = glyph.bounds;
-        if left > right || top > bottom || right > request.width || bottom > request.height {
-            return None;
+        columns.clear();
+        if self.upright {
+            columns.extend((left..right).map(|px| self.texel_x(px, top, glyph)));
         }
-        byte_count = byte_count.checked_add(glyph.data.len())?;
-        work = work.checked_add(u64::from(right - left) * u64::from(bottom - top))?;
-        if byte_count > 16 * 1024 * 1024 || work > 64 * 1024 * 1024 {
-            return None;
+        for py in top.max(region_top)..bottom.min(region_bottom) {
+            let row = self.texel_y(left, py, glyph);
+            for px in left.max(region_left)..right.min(region_right) {
+                let index = py as usize * request.width as usize + px as usize;
+                if self
+                    .clip
+                    .is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0)
+                {
+                    continue;
+                }
+                // Keep the scalar evaluation order at transformed texel boundaries.
+                let (sx, sy) = if self.upright {
+                    (columns[(px - left) as usize], row)
+                } else {
+                    (self.texel_x(px, py, glyph), self.texel_y(px, py, glyph))
+                };
+                let Some(color) = glyph
+                    .texel(sx, sy)
+                    .and_then(|source| glyph.color_at(source, request))
+                else {
+                    continue;
+                };
+                let region_index =
+                    (py - region_top) as usize * self.region_width + (px - region_left) as usize;
+                self.operator.pixel_with_alpha(
+                    &mut output[region_index * 4..region_index * 4 + 4],
+                    color,
+                    request.opacity,
+                    request.opaque,
+                );
+            }
         }
     }
-    Some(glyphs)
+}
+
+impl Glyph<'_> {
+    #[inline]
+    fn texel(&self, sx: f64, sy: f64) -> Option<usize> {
+        let is_inside =
+            sx >= 0.0 && sy >= 0.0 && sx < f64::from(self.width) && sy < f64::from(self.height);
+        is_inside.then_some(sy as usize * self.width as usize + sx as usize)
+    }
+
+    /// The paint for one texel, or `None` where the glyph leaves the canvas as it is.
+    #[inline]
+    fn color_at(&self, source: usize, request: &Request) -> Option<[f64; 4]> {
+        let coverage = if self.color {
+            self.data[source * 4 + 3]
+        } else {
+            self.data[source]
+        };
+        if coverage == 0 {
+            return None;
+        }
+        let mut color = request.paint;
+        if self.color && !request.stroke {
+            color = std::array::from_fn(|channel| f64::from(self.data[source * 4 + channel]));
+        } else if !self.color {
+            color[3] *= f64::from(coverage) / 255.0;
+        }
+        Some(color)
+    }
 }
 
 fn render_destination(
@@ -222,73 +323,17 @@ fn render_destination(
         return None;
     }
     let mut output = destination.into_owned();
-    let [a, b, c, d, e, f] = request.inverse;
-    // Upright text takes a texel's column from x alone and its row from y alone. Find each
-    // once, by the same arithmetic, instead of rounding both again for every pixel.
-    let upright = b == 0.0 && c == 0.0;
-    let texel_x = |px: u32, py: u32, glyph: &Glyph<'_>| {
-        let ux = a * (f64::from(px) + 0.5) + c * (f64::from(py) + 0.5) + e;
-        ((ux - glyph.x) / request.scale).floor()
-    };
-    let texel_y = |px: u32, py: u32, glyph: &Glyph<'_>| {
-        let uy = b * (f64::from(px) + 0.5) + d * (f64::from(py) + 0.5) + f;
-        (uy - glyph.y).floor()
+    let [_, b, c, ..] = request.inverse;
+    let painter = Painter {
+        request,
+        operator,
+        clip,
+        region_width,
+        upright: b == 0.0 && c == 0.0,
     };
     let mut columns = Vec::new();
-    for glyph in glyphs {
-        let [left, top, right, bottom] = glyph.bounds;
-        columns.clear();
-        if upright {
-            columns.extend((left..right).map(|px| texel_x(px, top, &glyph)));
-        }
-        for py in top.max(region_top)..bottom.min(region_bottom) {
-            let row = texel_y(left, py, &glyph);
-            for px in left.max(region_left)..right.min(region_right) {
-                let index = py as usize * request.width as usize + px as usize;
-                if clip.is_some_and(|bits| bits[index / 8] & (1 << (index % 8)) == 0) {
-                    continue;
-                }
-                // Keep the scalar evaluation order at transformed texel boundaries.
-                let (sx, sy) = if upright {
-                    (columns[(px - left) as usize], row)
-                } else {
-                    (texel_x(px, py, &glyph), texel_y(px, py, &glyph))
-                };
-                if sx < 0.0
-                    || sy < 0.0
-                    || sx >= f64::from(glyph.width)
-                    || sy >= f64::from(glyph.height)
-                    || !sx.is_finite()
-                    || !sy.is_finite()
-                {
-                    continue;
-                }
-                let source = sy as usize * glyph.width as usize + sx as usize;
-                let coverage = if glyph.color {
-                    glyph.data[source * 4 + 3]
-                } else {
-                    glyph.data[source]
-                };
-                if coverage == 0 {
-                    continue;
-                }
-                let mut color = request.paint;
-                if glyph.color && !request.stroke {
-                    color =
-                        std::array::from_fn(|channel| f64::from(glyph.data[source * 4 + channel]));
-                } else if !glyph.color {
-                    color[3] *= f64::from(coverage) / 255.0;
-                }
-                let region_index =
-                    (py - region_top) as usize * region_width + (px - region_left) as usize;
-                operator.pixel_with_alpha(
-                    &mut output[region_index * 4..region_index * 4 + 4],
-                    color,
-                    request.opacity,
-                    request.opaque,
-                );
-            }
-        }
+    for glyph in &glyphs {
+        painter.paint(glyph, &mut columns, &mut output);
     }
     Some(output)
 }

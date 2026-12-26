@@ -1,6 +1,7 @@
 //! Individual 2D rotate/scale are ordered translate → rotate → scale → transform.
 //! None and identity differ: an authored identity still establishes a containing block.
 use super::*;
+use crate::engine::css::{syntax::ident, value_parser::numbers::number};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct IndividualScale(pub(super) Option<[f32; 2]>);
@@ -12,14 +13,13 @@ impl IndividualScale {
         }
         let parts = borrowed_components(value)?;
         let values = match parts.as_slice() {
-            [v] => {
-                let v = parser::scale(v)?;
-                [v, v]
+            [v] => parser::scale(v).map(|v| [v, v]),
+            [x, y] => parser::both(parser::scale(x), parser::scale(y)),
+            [x, y, z] if parser::scale(z)? == 1.0 => {
+                parser::both(parser::scale(x), parser::scale(y))
             }
-            [x, y] => [parser::scale(x)?, parser::scale(y)?],
-            [x, y, z] if parser::scale(z)? == 1.0 => [parser::scale(x)?, parser::scale(y)?],
-            _ => return None,
-        };
+            _ => None,
+        }?;
         Some(Self(Some(values)))
     }
     pub(crate) fn css_text(&self) -> String {
@@ -46,26 +46,28 @@ impl IndividualRotate {
         }
         let parts = borrowed_components(value)?;
         let angle = match parts.as_slice() {
-            [v] => parser::angle(v)?,
-            [axis, v] if super::super::syntax::ident(axis)?.eq_ignore_ascii_case("z") => {
-                parser::angle(v)?
-            }
-            [x, y, z, v]
-                if super::super::value_parser::numbers::number(x)? == 0.0
-                    && super::super::value_parser::numbers::number(y)? == 0.0 =>
-            {
-                let z = super::super::value_parser::numbers::number(z)?;
-                let angle = parser::angle(v)?;
-                if z == 0.0 { 0.0 } else { angle * z.signum() }
-            }
-            _ => return None,
-        };
+            [v] => parser::angle(v),
+            [axis, v] if ident(axis)?.eq_ignore_ascii_case("z") => parser::angle(v),
+            [x, y, z, v] => rotation_about([x, y, z], v),
+            _ => None,
+        }?;
         Some(Self(Some(angle)))
     }
     pub(crate) fn css_text(&self) -> String {
         self.0
             .map_or_else(|| "none".into(), |v| format!("{}deg", v.to_degrees()))
     }
+}
+
+/// The angle of a rotation about an axis, which must be perpendicular to the page.
+fn rotation_about(axis: [&str; 3], angle: &str) -> Option<f32> {
+    let [x, y, z] = axis;
+    if number(x)? != 0.0 || number(y)? != 0.0 {
+        return None;
+    }
+    let z = number(z)?;
+    let angle = parser::angle(angle)?;
+    Some(if z == 0.0 { 0.0 } else { angle * z.signum() })
 }
 
 pub(crate) fn interpolate_scale(from: &str, to: &str, progress: f64) -> Option<String> {

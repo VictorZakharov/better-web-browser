@@ -24,20 +24,13 @@ impl Grid {
         let mut group_end = 0;
         for (row, row_node) in rows.iter().enumerate() {
             if row == group_end {
-                let parent = styles.parent(row_node).map(|node| node.id());
-                group_end = row + 1;
-                while group_end < rows.len()
-                    && styles.parent(&rows[group_end]).map(|node| node.id()) == parent
-                {
-                    group_end += 1;
-                }
+                group_end = row_group_end(&rows, row, styles);
             }
             let mut column = 0;
             for node in styles.children(row_node) {
                 let html_cell = matches!(node.tag_name(), Some("td" | "th"));
-                if !(html_cell || styles.get(&node).display == Display::TableCell)
-                    || styles.get(&node).display == Display::None
-                {
+                let display = styles.get(&node).display;
+                if !(html_cell || display == Display::TableCell) || display == Display::None {
                     continue;
                 }
                 while occupied_until.get(column).is_some_and(|end| *end > row) {
@@ -48,24 +41,7 @@ impl Grid {
                 if remaining == 0 {
                     break;
                 }
-                // Spanning attributes belong to HTML cells, not arbitrary CSS boxes.
-                let columns = if html_cell {
-                    span(&node, "colspan", 1000)
-                } else {
-                    1
-                }
-                .max(1)
-                .min(remaining);
-                let row_span = if html_cell {
-                    span(&node, "rowspan", 65534)
-                } else {
-                    1
-                };
-                let cell_rows = if row_span == 0 {
-                    group_end - row
-                } else {
-                    row_span.min(group_end - row)
-                };
+                let (columns, cell_rows) = cell_spans(&node, html_cell, remaining, group_end - row);
                 occupied_until.resize(occupied_until.len().max(column + columns), 0);
                 for end in &mut occupied_until[column..column + columns] {
                     *end = (*end).max(row + cell_rows);
@@ -86,6 +62,36 @@ impl Grid {
             columns: occupied_until.len(),
         }
     }
+}
+
+/// The row after the last one that shares the parent of the row at `start`.
+fn row_group_end(rows: &[NodeRef], start: usize, styles: &engine::box_tree::BoxTree<'_>) -> usize {
+    let parent = |row: &NodeRef| styles.parent(row).map(|node| node.id());
+    let group = parent(&rows[start]);
+    let mut end = start + 1;
+    while end < rows.len() && parent(&rows[end]) == group {
+        end += 1;
+    }
+    end
+}
+
+/// The columns and rows a cell covers, within the columns and the row group that are left.
+/// Spanning attributes belong to HTML cells, not arbitrary CSS boxes.
+fn cell_spans(
+    node: &NodeRef,
+    html_cell: bool,
+    columns_left: usize,
+    rows_left: usize,
+) -> (usize, usize) {
+    if !html_cell {
+        return (1.min(columns_left), 1.min(rows_left));
+    }
+    let columns = span(node, "colspan", 1000).max(1).min(columns_left);
+    let rows = match span(node, "rowspan", 65534) {
+        0 => rows_left,
+        rows => rows.min(rows_left),
+    };
+    (columns, rows)
 }
 
 fn span(node: &NodeRef, name: &str, maximum: usize) -> usize {

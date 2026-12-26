@@ -17,6 +17,35 @@ pub(super) enum TextureCapability {
     Norm16,
 }
 
+/// Native and public names, in the order of [`TextureCapability::ALL`].
+const NAMES: [(&CStr, &str); 11] = [
+    (c"GL_OES_texture_float", "OES_texture_float"),
+    (c"GL_OES_texture_half_float", "OES_texture_half_float"),
+    (c"GL_OES_texture_float_linear", "OES_texture_float_linear"),
+    (
+        c"GL_OES_texture_half_float_linear",
+        "OES_texture_half_float_linear",
+    ),
+    // ANGLE's GLES2 RGBA32F extension implements the narrower WebGL1
+    // contract without exposing RGB32F storage.
+    (
+        c"GL_CHROMIUM_color_buffer_float_rgba",
+        "WEBGL_color_buffer_float",
+    ),
+    (
+        c"GL_EXT_color_buffer_half_float",
+        "EXT_color_buffer_half_float",
+    ),
+    (c"GL_ANGLE_depth_texture", "WEBGL_depth_texture"),
+    (c"GL_EXT_sRGB", "EXT_sRGB"),
+    (
+        c"GL_EXT_texture_filter_anisotropic",
+        "EXT_texture_filter_anisotropic",
+    ),
+    (c"GL_EXT_float_blend", "EXT_float_blend"),
+    (c"GL_EXT_texture_norm16", "EXT_texture_norm16"),
+];
+
 impl TextureCapability {
     pub(super) const ALL: [Self; 11] = [
         Self::Float,
@@ -32,38 +61,17 @@ impl TextureCapability {
         Self::Norm16,
     ];
 
+    /// The driver's extension name and the one the page asks for.
+    fn names(self) -> (&'static CStr, &'static str) {
+        NAMES[self.index()]
+    }
+
     pub(super) fn native_name(self) -> &'static CStr {
-        match self {
-            Self::Float => c"GL_OES_texture_float",
-            Self::HalfFloat => c"GL_OES_texture_half_float",
-            Self::FloatLinear => c"GL_OES_texture_float_linear",
-            Self::HalfFloatLinear => c"GL_OES_texture_half_float_linear",
-            // ANGLE's GLES2 RGBA32F extension implements the narrower WebGL1
-            // contract without exposing RGB32F storage.
-            Self::ColorFloat => c"GL_CHROMIUM_color_buffer_float_rgba",
-            Self::ColorHalfFloat => c"GL_EXT_color_buffer_half_float",
-            Self::Depth => c"GL_ANGLE_depth_texture",
-            Self::Srgb => c"GL_EXT_sRGB",
-            Self::Anisotropy => c"GL_EXT_texture_filter_anisotropic",
-            Self::FloatBlend => c"GL_EXT_float_blend",
-            Self::Norm16 => c"GL_EXT_texture_norm16",
-        }
+        self.names().0
     }
 
     pub(super) fn public_name(self) -> &'static str {
-        match self {
-            Self::Float => "OES_texture_float",
-            Self::HalfFloat => "OES_texture_half_float",
-            Self::FloatLinear => "OES_texture_float_linear",
-            Self::HalfFloatLinear => "OES_texture_half_float_linear",
-            Self::ColorFloat => "WEBGL_color_buffer_float",
-            Self::ColorHalfFloat => "EXT_color_buffer_half_float",
-            Self::Depth => "WEBGL_depth_texture",
-            Self::Srgb => "EXT_sRGB",
-            Self::Anisotropy => "EXT_texture_filter_anisotropic",
-            Self::FloatBlend => "EXT_float_blend",
-            Self::Norm16 => "EXT_texture_norm16",
-        }
+        self.names().1
     }
 
     pub(super) fn exposed_in(self, api: super::ApiVersion) -> bool {
@@ -96,32 +104,19 @@ pub(super) struct TextureCapabilities {
 impl super::extensions::Extensions {
     pub(super) fn enable_texture(&mut self, capability: TextureCapability) -> bool {
         use TextureCapability::{ColorFloat, ColorHalfFloat, Float, HalfFloat};
-        let base = match capability {
-            ColorFloat => Float,
-            ColorHalfFloat => HalfFloat,
-            _ => capability,
-        };
-        if !self.request_texture(base) {
-            return false;
-        }
         // OES float/half-float must implicitly enable color renderability when
         // available. Color requests in turn require the base texture type.
         // A direct request avoids a recursive dependency cycle.
-        let color = match base {
-            Float => Some(ColorFloat),
-            HalfFloat => Some(ColorHalfFloat),
-            _ => None,
+        let (base, color) = match capability {
+            Float | ColorFloat => (Float, Some(ColorFloat)),
+            HalfFloat | ColorHalfFloat => (HalfFloat, Some(ColorHalfFloat)),
+            _ => (capability, None),
         };
-        if let Some(color) = color
-            && self.textures.available(color)
-            && !self.request_texture(color)
-        {
-            return false;
-        }
-        if base == Float && !self.enable_implicit_float_blend() {
-            return false;
-        }
-        self.textures.enabled(capability)
+        self.request_texture(base)
+            && color
+                .is_none_or(|color| !self.textures.available(color) || self.request_texture(color))
+            && (base != Float || self.enable_implicit_float_blend())
+            && self.textures.enabled(capability)
     }
 
     pub(super) fn enable_implicit_float_blend(&mut self) -> bool {
@@ -164,6 +159,12 @@ impl TextureCapabilities {
 
     pub(super) fn enabled(&self, capability: TextureCapability) -> bool {
         self.enabled[capability.index()]
+    }
+
+    /// Whether the page may render to and read back floating-point colors.
+    pub(super) fn color_float(&self) -> bool {
+        self.enabled(TextureCapability::ColorFloat)
+            || self.enabled(TextureCapability::ColorHalfFloat)
     }
 
     pub(super) fn confirm(&mut self, capability: TextureCapability, enabled: bool) {

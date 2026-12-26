@@ -18,6 +18,23 @@ impl Default for TransformOrigin {
     }
 }
 
+fn position_token(value: &str) -> Option<String> {
+    if let Some(keyword) = ident(value) {
+        let keyword = keyword.to_ascii_lowercase();
+        return matches!(
+            keyword.as_str(),
+            "left" | "right" | "top" | "bottom" | "center"
+        )
+        .then_some(keyword);
+    }
+    let length = parse_length(value)?;
+    (length != Length::Auto).then(|| serialize_length(length))
+}
+
+fn depth(value: &str) -> Option<Length> {
+    parse_length(value).filter(|length| *length != Length::Auto && !length.has_percentage())
+}
+
 impl TransformOrigin {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         if value.len() > 16_384 {
@@ -27,25 +44,11 @@ impl TransformOrigin {
         if !(1..=3).contains(&parts.len()) {
             return None;
         }
-        let mut tokens = Vec::new();
-        for value in parts.iter().take(2) {
-            if let Some(keyword) = ident(value) {
-                let keyword = keyword.to_ascii_lowercase();
-                if !matches!(
-                    keyword.as_str(),
-                    "left" | "right" | "top" | "bottom" | "center"
-                ) {
-                    return None;
-                }
-                tokens.push(keyword);
-            } else {
-                let length = parse_length(value)?;
-                if length == Length::Auto {
-                    return None;
-                }
-                tokens.push(serialize_length(length));
-            }
-        }
+        let tokens = parts
+            .iter()
+            .take(2)
+            .map(|part| position_token(part))
+            .collect::<Option<Vec<_>>>()?;
         // Transform-origin's two-value syntax does not allow `top 10px`:
         // vertical-first ordering is reserved for two keywords.
         if tokens.len() == 2
@@ -54,15 +57,7 @@ impl TransformOrigin {
         {
             return None;
         }
-        let z = if let Some(value) = parts.get(2) {
-            let length = parse_length(value)?;
-            if length == Length::Auto || length.has_percentage() {
-                return None;
-            }
-            length
-        } else {
-            Length::Px(0.0)
-        };
+        let z = parts.get(2).map_or(Some(Length::Px(0.0)), |v| depth(v))?;
         Some(Self {
             position: ObjectPosition::parse(&tokens.join(" "))?,
             z,

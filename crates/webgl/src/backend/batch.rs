@@ -29,18 +29,7 @@ impl BackendContexts {
                     result
                 }
                 Entry::Packet(packet) => {
-                    packet.run(&mut converted, |id, command| {
-                        if lost.contains(&id) {
-                            return;
-                        }
-                        let value =
-                            self.execute_command_bound(id, command, None, current == Some(id));
-                        current = Some(id);
-                        if value.is_object() {
-                            lost.insert(id);
-                            current = None;
-                        }
-                    });
+                    self.run_packet(&packet, &mut converted, &mut lost, &mut current);
                     continue;
                 }
                 Entry::Json(source) => {
@@ -52,15 +41,7 @@ impl BackendContexts {
                 }
                 Entry::Named(name, source) => {
                     current = None;
-                    let value =
-                        crate::objects::with_browser_name(name, || self.execute(id, &source, None));
-                    if value.is_null()
-                        && source.starts_with("{\"op\":\"fenceSync\"")
-                        && let Some(context) = self.contexts.get_mut(&id)
-                    {
-                        context.sync_objects.refuse(name);
-                    }
-                    value
+                    self.execute_named(id, name, &source)
                 }
                 Entry::Upload(source, bytes) => {
                     current = None;
@@ -76,6 +57,38 @@ impl BackendContexts {
         let mut lost: Vec<_> = lost.into_iter().collect();
         lost.sort_unstable();
         lost
+    }
+
+    fn run_packet(
+        &mut self,
+        packet: &crate::numeric_packet::Packet,
+        converted: &mut Command,
+        lost: &mut HashSet<u32>,
+        current: &mut Option<u32>,
+    ) {
+        packet.run(converted, |id, command| {
+            if lost.contains(&id) {
+                return;
+            }
+            let value = self.execute_command_bound(id, command, None, *current == Some(id));
+            *current = Some(id);
+            if value.is_object() {
+                lost.insert(id);
+                *current = None;
+            }
+        });
+    }
+
+    /// Create the object that the page already has a name for.
+    fn execute_named(&mut self, id: u32, name: u32, source: &str) -> Value {
+        let value = crate::objects::with_browser_name(name, || self.execute(id, source, None));
+        if value.is_null()
+            && source.starts_with("{\"op\":\"fenceSync\"")
+            && let Some(context) = self.contexts.get_mut(&id)
+        {
+            context.sync_objects.refuse(name);
+        }
+        value
     }
 }
 

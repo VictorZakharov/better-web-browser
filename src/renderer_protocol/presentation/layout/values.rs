@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::css::{FontFeatures, FontVariants};
 
 pub(super) fn encode_rect(writer: &mut WireWriter, rect: RectF) {
     writer.f32(rect.x);
@@ -9,30 +10,10 @@ pub(super) fn encode_rect(writer: &mut WireWriter, rect: RectF) {
 
 pub(super) fn decode_rect(reader: &mut WireReader<'_>) -> Result<RectF, ProtocolError> {
     Ok(RectF {
-        x: finite(
-            reader.f32()?,
-            -MAX_PRESENTATION_COORDINATE,
-            MAX_PRESENTATION_COORDINATE,
-            "rect x",
-        )?,
-        y: finite(
-            reader.f32()?,
-            -MAX_PRESENTATION_COORDINATE,
-            MAX_PRESENTATION_COORDINATE,
-            "rect y",
-        )?,
-        width: finite(
-            reader.f32()?,
-            0.0,
-            MAX_PRESENTATION_COORDINATE,
-            "rect width",
-        )?,
-        height: finite(
-            reader.f32()?,
-            0.0,
-            MAX_PRESENTATION_COORDINATE,
-            "rect height",
-        )?,
+        x: coordinate(reader, "rect x")?,
+        y: coordinate(reader, "rect y")?,
+        width: extent(reader, "rect width")?,
+        height: extent(reader, "rect height")?,
     })
 }
 
@@ -61,28 +42,13 @@ pub(super) fn decode_font(reader: &mut WireReader<'_>) -> Result<FontSpec, Proto
     // rasterization applies its own implementation floor, but the checked wire contract must not
     // reject valid computed values before the presentation reaches that boundary.
     let size = finite(reader.f32()?, 0.0, 768.0, "font size")?;
-    let weight = reader.u16()?;
-    if !(1..=1000).contains(&weight) {
-        return Err(ProtocolError::InvalidPayload("font weight"));
-    }
-    let italic = reader.bool()?;
-    let underline = reader.bool()?;
-    let letter_spacing = finite(reader.f32()?, -768.0, 768.0, "letter spacing")?;
-    let word_spacing = finite(reader.f32()?, -768.0, 768.0, "word spacing")?;
-    let rtl = reader.bool()?;
-    let kerning = reader.bool()?;
-    let variants = crate::engine::css::FontVariants::from_bits(reader.u16()?)
-        .ok_or(ProtocolError::InvalidPayload("font variant flags"))?;
-    let count = reader.u16()? as usize;
-    if count > 64 {
-        return Err(ProtocolError::InvalidPayload("font feature count"));
-    }
-    let mut settings = Vec::with_capacity(count);
-    for _ in 0..count {
-        settings.push((reader.u32()?.to_be_bytes(), reader.u32()?));
-    }
-    let features = crate::engine::css::FontFeatures::from_settings(&settings)
-        .ok_or(ProtocolError::InvalidPayload("font feature tag"))?;
+    let weight = decode_weight(reader)?;
+    let [italic, underline] = reader.array(WireReader::bool)?;
+    let letter_spacing = decode_spacing(reader, "letter spacing")?;
+    let word_spacing = decode_spacing(reader, "word spacing")?;
+    let [rtl, kerning] = reader.array(WireReader::bool)?;
+    let variants = decode_variants(reader)?;
+    let features = decode_features(reader)?;
     Ok(FontSpec {
         family: family.into(),
         size,
@@ -98,6 +64,34 @@ pub(super) fn decode_font(reader: &mut WireReader<'_>) -> Result<FontSpec, Proto
     })
 }
 
+fn decode_weight(reader: &mut WireReader<'_>) -> Result<u16, ProtocolError> {
+    let weight = reader.u16()?;
+    (1..=1000)
+        .contains(&weight)
+        .then_some(weight)
+        .ok_or(ProtocolError::InvalidPayload("font weight"))
+}
+
+fn decode_spacing(reader: &mut WireReader<'_>, field: &'static str) -> Result<f32, ProtocolError> {
+    finite(reader.f32()?, -768.0, 768.0, field)
+}
+
+fn decode_variants(reader: &mut WireReader<'_>) -> Result<FontVariants, ProtocolError> {
+    FontVariants::from_bits(reader.u16()?)
+        .ok_or(ProtocolError::InvalidPayload("font variant flags"))
+}
+
+fn decode_features(reader: &mut WireReader<'_>) -> Result<FontFeatures, ProtocolError> {
+    let count = reader.u16()? as usize;
+    if count > 64 {
+        return Err(ProtocolError::InvalidPayload("font feature count"));
+    }
+    let settings = reader.list(count, |reader| {
+        Ok((reader.u32()?.to_be_bytes(), reader.u32()?))
+    })?;
+    FontFeatures::from_settings(&settings).ok_or(ProtocolError::InvalidPayload("font feature tag"))
+}
+
 #[cfg(test)]
 mod text_tests;
 
@@ -108,12 +102,7 @@ pub(super) fn encode_edges(writer: &mut WireWriter, values: [f32; 4]) {
 }
 
 pub(super) fn decode_edges(reader: &mut WireReader<'_>) -> Result<[f32; 4], ProtocolError> {
-    Ok([
-        finite(reader.f32()?, 0.0, MAX_PRESENTATION_COORDINATE, "edge")?,
-        finite(reader.f32()?, 0.0, MAX_PRESENTATION_COORDINATE, "edge")?,
-        finite(reader.f32()?, 0.0, MAX_PRESENTATION_COORDINATE, "edge")?,
-        finite(reader.f32()?, 0.0, MAX_PRESENTATION_COORDINATE, "edge")?,
-    ])
+    reader.array(|reader| extent(reader, "edge"))
 }
 
 pub(super) fn encode_color(writer: &mut WireWriter, color: Color) {
@@ -147,7 +136,7 @@ pub(super) fn decode_optional_string(
     reader: &mut WireReader<'_>,
     maximum: usize,
 ) -> Result<Option<String>, ProtocolError> {
-    reader.bool()?.then(|| reader.string(maximum)).transpose()
+    reader.optional(|reader| reader.string(maximum))
 }
 
 pub(super) fn decode_node_id(reader: &mut WireReader<'_>) -> Result<NodeId, ProtocolError> {
@@ -167,13 +156,23 @@ pub(super) fn finite(
     }
 }
 
-pub(super) fn bounded_count(
-    value: u32,
-    maximum: usize,
+/// A signed position inside the presented coordinate range.
+pub(super) fn coordinate(
+    reader: &mut WireReader<'_>,
     field: &'static str,
-) -> Result<usize, ProtocolError> {
-    let value = value as usize;
-    (value <= maximum)
-        .then_some(value)
-        .ok_or(ProtocolError::InvalidPayload(field))
+) -> Result<f32, ProtocolError> {
+    finite(
+        reader.f32()?,
+        -MAX_PRESENTATION_COORDINATE,
+        MAX_PRESENTATION_COORDINATE,
+        field,
+    )
+}
+
+/// A non-negative length inside the presented coordinate range.
+pub(super) fn extent(
+    reader: &mut WireReader<'_>,
+    field: &'static str,
+) -> Result<f32, ProtocolError> {
+    finite(reader.f32()?, 0.0, MAX_PRESENTATION_COORDINATE, field)
 }

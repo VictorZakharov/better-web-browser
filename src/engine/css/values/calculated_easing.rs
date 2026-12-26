@@ -1,7 +1,7 @@
 //! Linear easing outputs can be number calculations with font/viewport leaves.
 //! Retain those outputs until computed style; input percentages stay percentage
 //! typed. This does not extend context-dependent cubic-bezier or steps grammar.
-use super::super::{syntax, value_parser::numbers};
+use super::super::syntax;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,34 +31,14 @@ impl EasingValue {
             return None;
         }
         let tokens = syntax::borrowed_components(body)?;
-        let stops = tokens.split(|token| *token == ",").collect::<Vec<_>>();
-        if !(2..=64).contains(&stops.len()) {
-            return None;
-        }
-        let mut result = Vec::with_capacity(stops.len());
-        for stop in stops {
-            if !(1..=3).contains(&stop.len()) {
-                return None;
-            }
-            let mut output = None;
-            let mut positions = Vec::new();
-            for (index, token) in stop.iter().enumerate() {
-                if let Some(number) = scalars::NumberValue::number(token) {
-                    if output.replace(number).is_some() || index != 0 && index != stop.len() - 1 {
-                        return None;
-                    }
-                } else {
-                    positions.push(numbers::percentage(token)?);
-                }
-            }
-            if positions.len() > 2 {
-                return None;
-            }
-            result.push(LinearStop {
-                output: output?,
-                positions,
-            });
-        }
+        let result = transitions::linear_stops(&tokens)?
+            .into_iter()
+            .map(|stop| {
+                let (output, positions) =
+                    transitions::linear_stop(stop, scalars::NumberValue::number)?;
+                Some(LinearStop { output, positions })
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(Self::Linear(result))
     }
 

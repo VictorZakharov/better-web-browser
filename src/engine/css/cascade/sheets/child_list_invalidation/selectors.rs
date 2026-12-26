@@ -1,6 +1,8 @@
 //! What a selector observes about sibling positions, for bounding child-list restyles.
 use super::super::subject_keys::SubjectKey;
-use crate::engine::css::selector_model::{Combinator, CompoundSelector, Selector};
+use crate::engine::css::selector_model::{
+    Combinator, CompoundSelector, PseudoClass, PseudoClasses, Selector,
+};
 
 /// Where a selector observes sibling positions.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,17 +44,16 @@ pub(super) fn empty_reaches_siblings(selector: &Selector) -> bool {
         .iter()
         .enumerate()
         .any(|(index, compound)| {
-            ((compound.requires_empty || nested(compound).any(contains_empty))
+            ((compound.requires(PseudoClass::Empty) || nested(compound).any(contains_empty))
                 && selector.combinators[index..].iter().any(sibling))
                 || nested(compound).any(empty_reaches_siblings)
         })
 }
 
 fn contains_empty(selector: &Selector) -> bool {
-    selector
-        .compounds
-        .iter()
-        .any(|compound| compound.requires_empty || nested(compound).any(contains_empty))
+    selector.compounds.iter().any(|compound| {
+        compound.requires(PseudoClass::Empty) || nested(compound).any(contains_empty)
+    })
 }
 
 /// The selector arguments of `compound`'s functional pseudo-classes and `of S` filters.
@@ -126,13 +127,8 @@ pub(super) fn position(selector: &Selector) -> Position {
 }
 
 fn compound_position(compound: &CompoundSelector) -> Position {
-    let own = compound.requires_first_child
-        || compound.requires_first_of_type
-        || compound.requires_last_child
-        || compound.requires_last_of_type
-        || compound.requires_only_child
-        || compound.requires_only_of_type
-        || compound.requires_empty
+    let own = compound.requires_any(PseudoClasses::POSITIONAL)
+        || compound.requires(PseudoClass::Empty)
         || !compound.nth.is_empty();
     let nested = nested(compound)
         .map(position)

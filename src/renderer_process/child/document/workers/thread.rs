@@ -22,53 +22,50 @@ pub(super) fn run_worker(config: WorkerConfig) {
 }
 
 fn run_worker_loop(config: WorkerConfig) {
-    let mut source_request = WorkerSourceRequest {
-        network: config.network.clone(),
-        cancelled: config.cancelled.clone(),
-        base_url: config.document_url.clone(),
-        credentials: config.credentials,
-        creator_client: config.client,
-        worker_client: config.worker_client,
-        service: config.service.clone(),
-    };
-    let response = worker_source_request(&source_request, &config.url, config.kind, true);
-    let response = match response {
-        Ok(response) if response.is_success() => response,
-        Ok(response) => {
-            emit_error(
-                &config,
-                format!("entry script returned HTTP {}", response.status),
-            );
-            return;
-        }
-        Err(error) => {
-            emit_error(&config, error.to_string());
-            return;
-        }
-    };
-    if let Err(error) = validate_script_response(&response, config.kind) {
-        emit_error(&config, error.to_string());
+    let Some(mut runtime) = start_runtime(&config) else {
         return;
+    };
+    serve_commands(&config, &mut runtime);
+    runtime.cancel();
+}
+
+struct EntryScript {
+    url: String,
+    policy: Arc<crate::fetch::csp::PolicyContainer>,
+    source: String,
+}
+
+fn load_entry_script(
+    config: &WorkerConfig,
+    source_request: &WorkerSourceRequest,
+) -> Result<EntryScript, String> {
+    let response = worker_source_request(source_request, &config.url, config.kind, true)
+        .map_err(|error| error.to_string())?;
+    if !response.is_success() {
+        return Err(format!("entry script returned HTTP {}", response.status));
     }
+    validate_script_response(&response, config.kind).map_err(|error| error.to_string())?;
     // External Worker globals use the entry response's policy, not the
     // creator document's policy. The creator still gates this entry request
     // through worker-src in the browser network process.
-    let response_url = response
+    let url = response
         .url_list
         .last()
         .map_or(config.url.as_str(), |url| url.as_str());
-    let policy =
-        match crate::fetch::csp::PolicyContainer::from_headers(response_url, &response.headers) {
-            Ok(policy) => Arc::new(policy),
-            Err(error) => {
-                emit_error(&config, error.to_string());
-                return;
-            }
-        };
-    let source = crate::winhttp::decode_text(response.body.as_bytes(), response.content_type());
-    source_request.base_url = response_url.to_string();
-    let import_policy = policy.clone();
-    let loader: Arc<WorkerSourceLoader> = Arc::new(move |url, kind| {
+    let policy = crate::fetch::csp::PolicyContainer::from_headers(url, &response.headers)
+        .map_err(|error| error.to_string())?;
+    Ok(EntryScript {
+        url: url.to_string(),
+        policy: Arc::new(policy),
+        source: crate::winhttp::decode_text(response.body.as_bytes(), response.content_type()),
+    })
+}
+
+fn import_loader(
+    source_request: WorkerSourceRequest,
+    import_policy: Arc<crate::fetch::csp::PolicyContainer>,
+) -> Arc<WorkerSourceLoader> {
+    Arc::new(move |url, kind| {
         import_policy
             .check_request_with_script(
                 crate::fetch::RequestDestination::Script,
@@ -90,15 +87,36 @@ fn run_worker_loop(config: WorkerConfig) {
             response.body.as_bytes(),
             response.content_type(),
         ))
-    });
+    })
+}
+
+/// Loads the entry script and runs it. Reports why when the worker cannot go on after it.
+fn start_runtime(config: &WorkerConfig) -> Option<WorkerRuntime> {
+    let mut source_request = WorkerSourceRequest {
+        network: config.network.clone(),
+        cancelled: config.cancelled.clone(),
+        base_url: config.document_url.clone(),
+        credentials: config.credentials,
+        creator_client: config.client,
+        worker_client: config.worker_client,
+        service: config.service.clone(),
+    };
+    let entry = match load_entry_script(config, &source_request) {
+        Ok(entry) => entry,
+        Err(error) => {
+            emit_error(config, error);
+            return None;
+        }
+    };
+    source_request.base_url.clone_from(&entry.url);
     let (runtime, initial) = WorkerRuntime::start_with_execution_control(
-        response_url,
-        &source,
+        &entry.url,
+        &entry.source,
         &config.name,
         config.kind,
-        loader,
+        import_loader(source_request, entry.policy.clone()),
         WorkerExecutionPolicy {
-            policy,
+            policy: entry.policy,
             creator_secure_context: config.creator_secure_context,
             cancellation: config.execution.clone(),
             service_info: config
@@ -109,13 +127,17 @@ fn run_worker_loop(config: WorkerConfig) {
         },
     );
     let Some(mut runtime) = runtime else {
-        emit(&config, initial);
-        return;
+        emit(config, initial);
+        return None;
     };
     runtime.set_execution_diagnostics(config.execution_diagnostics);
-    if drive_worker_outcome(&config, initial) {
-        return;
+    if drive_worker_outcome(config, initial) {
+        return None;
     }
+    Some(runtime)
+}
+
+fn serve_commands(config: &WorkerConfig, runtime: &mut WorkerRuntime) {
     let mut starting = config.service.is_some();
     let mut last_tick = Instant::now();
     let mut idle_since = Some(Instant::now());
@@ -137,71 +159,53 @@ fn run_worker_loop(config: WorkerConfig) {
         }
         if command.is_ok() {
             idle_since = Some(Instant::now());
-        } else if idle_since.is_some_and(|since| since.elapsed() >= IDLE_RELEASE_DELAY)
-            && runtime
-                .next_timer_delay()
-                .is_none_or(|delay| delay >= IDLE_RELEASE_DELAY)
-        {
-            idle_since = None;
-            runtime.release_idle_memory();
+        } else {
+            release_when_idle(&mut idle_since, runtime);
         }
         let elapsed = last_tick.elapsed();
         last_tick = Instant::now();
         let timed = runtime.advance_time(elapsed, 64);
-        if drive_worker_outcome(&config, timed) {
+        if drive_worker_outcome(config, timed) {
             break;
         }
-        match command {
-            Ok(WorkerCommand::Fetch { id, event }) => {
-                let fetched = runtime.deliver_fetch_event(id, event);
-                if drive_worker_outcome(&config, fetched) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::Database { id, payload }) => {
-                let result = runtime.deliver_database_event(id, payload);
-                if drive_worker_outcome(&config, result) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::Service(payload)) => {
-                let result = runtime.dispatch_service_message(payload);
-                if drive_worker_outcome(&config, result) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::WebSocket(event)) => {
-                let result = runtime.deliver_websocket_event(event);
-                if drive_worker_outcome(&config, result) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::Message(serialized)) => {
-                let message = runtime.dispatch_packet(serialized);
-                if drive_worker_outcome(&config, message) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::PortMessage {
-                endpoint,
-                serialized,
-            }) => {
-                let event = runtime.dispatch_port_message(endpoint, &serialized);
-                if drive_worker_outcome(&config, event) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::PortClose(endpoint)) => {
-                let event = runtime.dispatch_port_close(endpoint);
-                if drive_worker_outcome(&config, event) {
-                    break;
-                }
-            }
-            Ok(WorkerCommand::Terminate) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        if !handle_command(config, runtime, command) {
+            break;
         }
     }
-    runtime.cancel();
+}
+
+fn release_when_idle(idle_since: &mut Option<Instant>, runtime: &mut WorkerRuntime) {
+    if idle_since.is_some_and(|since| since.elapsed() >= IDLE_RELEASE_DELAY)
+        && runtime
+            .next_timer_delay()
+            .is_none_or(|delay| delay >= IDLE_RELEASE_DELAY)
+    {
+        *idle_since = None;
+        runtime.release_idle_memory();
+    }
+}
+
+/// Returns whether the worker goes on.
+fn handle_command(
+    config: &WorkerConfig,
+    runtime: &mut WorkerRuntime,
+    command: Result<WorkerCommand, mpsc::RecvTimeoutError>,
+) -> bool {
+    let outcome = match command {
+        Ok(WorkerCommand::Fetch { id, event }) => runtime.deliver_fetch_event(id, event),
+        Ok(WorkerCommand::Database { id, payload }) => runtime.deliver_database_event(id, payload),
+        Ok(WorkerCommand::Service(payload)) => runtime.dispatch_service_message(payload),
+        Ok(WorkerCommand::WebSocket(event)) => runtime.deliver_websocket_event(event),
+        Ok(WorkerCommand::Message(serialized)) => runtime.dispatch_packet(serialized),
+        Ok(WorkerCommand::PortMessage {
+            endpoint,
+            serialized,
+        }) => runtime.dispatch_port_message(endpoint, &serialized),
+        Ok(WorkerCommand::PortClose(endpoint)) => runtime.dispatch_port_close(endpoint),
+        Ok(WorkerCommand::Terminate) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        Err(mpsc::RecvTimeoutError::Timeout) => return true,
+    };
+    !drive_worker_outcome(config, outcome)
 }
 
 fn drive_worker_outcome(config: &WorkerConfig, outcome: WorkerRuntimeOutcome) -> bool {

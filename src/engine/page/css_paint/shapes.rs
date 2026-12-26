@@ -44,7 +44,7 @@ pub(super) fn raster(item: &DisplayItem, width: u32, height: u32) -> Option<Deco
                 Transform::from_scale(width as f32 / rect.width, height as f32 / rect.height);
             pixels.fill_path(
                 &rounded_rect(rect.width, rect.height, *radius)?,
-                &paint(*color),
+                &solid_paint(*color),
                 skia::FillRule::Winding,
                 transform,
                 None,
@@ -62,79 +62,81 @@ pub(super) fn raster(item: &DisplayItem, width: u32, height: u32) -> Option<Deco
             {
                 return None;
             }
-            let transform =
-                Transform::from_scale(width as f32 / rect.width, height as f32 / rect.height);
-            let r = radius.max(0.0).min(rect.width.min(rect.height) / 2.0);
-            let [top, right, bottom, left] = *widths;
-            let outer = rounded_rect(rect.width, rect.height, r)?;
-            let mut ring = PathBuilder::new();
-            ring.push_path(&outer);
-            let inner_width = rect.width - left - right;
-            let inner_height = rect.height - top - bottom;
-            if inner_width > 0.0 && inner_height > 0.0 {
-                let corners = [
-                    [(r - left).max(0.0), (r - top).max(0.0)],
-                    [(r - right).max(0.0), (r - top).max(0.0)],
-                    [(r - right).max(0.0), (r - bottom).max(0.0)],
-                    [(r - left).max(0.0), (r - bottom).max(0.0)],
-                ];
-                ring.push_path(&inner_path(left, top, inner_width, inner_height, corners)?);
-            }
-            let ring = ring.finish()?;
+            let ring = border_ring(*rect, *widths, *radius)?;
             if colors.iter().all(|color| *color == colors[0]) {
+                let transform =
+                    Transform::from_scale(width as f32 / rect.width, height as f32 / rect.height);
                 pixels.fill_path(
                     &ring,
-                    &paint(colors[0]),
+                    &solid_paint(colors[0]),
                     skia::FillRule::EvenOdd,
                     transform,
                     None,
                 );
             } else {
-                let mut mask = skia::Mask::new(width, height)?;
-                mask.fill_path(&ring, skia::FillRule::EvenOdd, true, transform);
-                for (side, points) in sectors(rect.width, rect.height, *widths)
-                    .into_iter()
-                    .enumerate()
-                {
-                    if widths[side] == 0.0 || colors[side].alpha == 0 {
-                        continue;
-                    }
-                    let mut path = PathBuilder::new();
-                    path.move_to(points[0][0], points[0][1]);
-                    for point in &points[1..] {
-                        path.line_to(point[0], point[1]);
-                    }
-                    path.close();
-                    pixels.fill_path(
-                        &path.finish()?,
-                        &paint(colors[side]),
-                        skia::FillRule::Winding,
-                        transform,
-                        Some(&mask),
-                    );
-                }
+                fill_sides(&mut pixels, &ring, *rect, widths, colors)?;
             }
         }
         _ => return None,
     }
-    let mut bgra = pixels.take();
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Some(DecodedImage {
-        width,
-        height,
-        bgra: bgra.into(),
-    })
+    Some(decoded_image(pixels))
 }
 
-fn paint(color: Color) -> Paint<'static> {
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Default::default()
-    };
-    paint.set_color_rgba8(color.red, color.green, color.blue, color.alpha);
-    paint
+/// The area between a border's outer and inner edges, for the even-odd rule.
+fn border_ring(rect: RectF, widths: [f32; 4], radius: f32) -> Option<skia::Path> {
+    let r = radius.max(0.0).min(rect.width.min(rect.height) / 2.0);
+    let [top, right, bottom, left] = widths;
+    let outer = rounded_rect(rect.width, rect.height, r)?;
+    let mut ring = PathBuilder::new();
+    ring.push_path(&outer);
+    let inner_width = rect.width - left - right;
+    let inner_height = rect.height - top - bottom;
+    if inner_width > 0.0 && inner_height > 0.0 {
+        let corners = [
+            [(r - left).max(0.0), (r - top).max(0.0)],
+            [(r - right).max(0.0), (r - top).max(0.0)],
+            [(r - right).max(0.0), (r - bottom).max(0.0)],
+            [(r - left).max(0.0), (r - bottom).max(0.0)],
+        ];
+        ring.push_path(&inner_path(left, top, inner_width, inner_height, corners)?);
+    }
+    ring.finish()
+}
+
+/// Fills each side of a border in its own color.
+fn fill_sides(
+    pixels: &mut Pixmap,
+    ring: &skia::Path,
+    rect: RectF,
+    widths: &[f32; 4],
+    colors: &[Color; 4],
+) -> Option<()> {
+    let (width, height) = (pixels.width(), pixels.height());
+    let transform = Transform::from_scale(width as f32 / rect.width, height as f32 / rect.height);
+    let mut mask = skia::Mask::new(width, height)?;
+    mask.fill_path(ring, skia::FillRule::EvenOdd, true, transform);
+    for (side, points) in sectors(rect.width, rect.height, *widths)
+        .into_iter()
+        .enumerate()
+    {
+        if widths[side] == 0.0 || colors[side].alpha == 0 {
+            continue;
+        }
+        let mut path = PathBuilder::new();
+        path.move_to(points[0][0], points[0][1]);
+        for point in &points[1..] {
+            path.line_to(point[0], point[1]);
+        }
+        path.close();
+        pixels.fill_path(
+            &path.finish()?,
+            &solid_paint(colors[side]),
+            skia::FillRule::Winding,
+            transform,
+            Some(&mask),
+        );
+    }
+    Some(())
 }
 
 fn inner_path(

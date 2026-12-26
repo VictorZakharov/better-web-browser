@@ -48,25 +48,7 @@ fn check_container_extents(mut bytes: &[u8]) -> DecodeResult<()> {
         if count > 1024 {
             return Err("JPEG XL has too many container boxes".into());
         }
-        let header = bytes.get(..8).ok_or("truncated JPEG XL box header")?;
-        let size = u32::from_be_bytes(header[..4].try_into().unwrap());
-        let (length, offset) = match size {
-            0 => (bytes.len(), 8),
-            1 => {
-                let value = bytes
-                    .get(8..16)
-                    .ok_or("truncated JPEG XL extended box header")?;
-                (
-                    usize::try_from(u64::from_be_bytes(value.try_into().unwrap()))
-                        .map_err(|_| "JPEG XL box size overflow")?,
-                    16,
-                )
-            }
-            value => (value as usize, 8),
-        };
-        if length < offset || length > bytes.len() {
-            return Err("JPEG XL box exceeds source extent".into());
-        }
+        let (header, length, offset) = box_extent(bytes)?;
         if &header[4..8] == b"jxlp" {
             if partial_last {
                 return Err("JPEG XL partial codestream follows its final part".into());
@@ -84,6 +66,30 @@ fn check_container_extents(mut bytes: &[u8]) -> DecodeResult<()> {
         return Err("JPEG XL partial codestream lacks a final part".into());
     }
     Ok(())
+}
+
+/// The header of the first box, its length and where its contents start.
+fn box_extent(bytes: &[u8]) -> DecodeResult<(&[u8], usize, usize)> {
+    let header = bytes.get(..8).ok_or("truncated JPEG XL box header")?;
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap());
+    let (length, offset) = match size {
+        0 => (bytes.len(), 8),
+        1 => {
+            let value = bytes
+                .get(8..16)
+                .ok_or("truncated JPEG XL extended box header")?;
+            (
+                usize::try_from(u64::from_be_bytes(value.try_into().unwrap()))
+                    .map_err(|_| "JPEG XL box size overflow")?,
+                16,
+            )
+        }
+        value => (value as usize, 8),
+    };
+    if length < offset || length > bytes.len() {
+        return Err("JPEG XL box exceeds source extent".into());
+    }
+    Ok((header, length, offset))
 }
 
 pub(super) fn header(bytes: &[u8], limits: DecodeLimits) -> DecodeResult<()> {

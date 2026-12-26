@@ -13,63 +13,51 @@ pub(super) fn is_tab_completion(message: u32) -> bool {
     )
 }
 
-pub(super) unsafe fn dispatch(
-    state: &mut BrowserState,
-    message: u32,
-    wparam: Wparam,
-    lparam: Lparam,
-) -> Lresult {
-    match message {
+pub(super) unsafe fn dispatch(state: &mut BrowserState, event: WindowMessage) -> Option<Lresult> {
+    match event.message {
         WM_APP_PAGE_LOADED => {
-            if let Some(id) = TabId::from_message(wparam) {
-                if reroute_tab_message(state, id, message, wparam, lparam) {
-                    return 0;
-                }
-                let message = Box::from_raw(lparam as *mut LoadMessage);
-                if state.tabs.contains(id) {
-                    state.route_navigation_message(id, *message);
-                }
-            } else {
-                drop(Box::from_raw(lparam as *mut LoadMessage));
+            if let Some((id, message)) = take_payload::<LoadMessage>(state, event) {
+                state.route_navigation_message(id, *message);
             }
-            0
         }
         WM_APP_RENDERER_FETCH_COMPLETE => {
-            if let Some(id) = TabId::from_message(wparam) {
-                if reroute_tab_message(state, id, message, wparam, lparam) {
-                    return 0;
-                }
-                let completion =
-                    Box::from_raw(lparam as *mut renderer_fetch::RendererFetchCompletion);
-                if state.tabs.contains(id) {
-                    state.route_renderer_fetch_completion(id, *completion);
-                }
-            } else {
-                drop(Box::from_raw(
-                    lparam as *mut renderer_fetch::RendererFetchCompletion,
-                ));
+            if let Some((id, completion)) =
+                take_payload::<renderer_fetch::RendererFetchCompletion>(state, event)
+            {
+                state.route_renderer_fetch_completion(id, *completion);
             }
-            0
         }
         WM_APP_RENDERER_LAUNCHED => {
-            if let Some(id) = TabId::from_message(wparam) {
-                if reroute_tab_message(state, id, message, wparam, lparam) {
-                    return 0;
-                }
-                if state.tabs.contains(id) {
-                    state.finish_renderer_launch(id);
-                }
+            if let Some(id) = arrived_tab(state, event)
+                && state.tabs.contains(id)
+            {
+                state.finish_renderer_launch(id);
             }
-            0
         }
         WM_APP_RENDERER_EVENTS => {
-            if let Some(id) = TabId::from_message(wparam)
-                && !reroute_tab_message(state, id, message, wparam, lparam)
-            {
-                state.renderer_events_ready(id, lparam as u64);
+            if let Some(id) = arrived_tab(state, event) {
+                state.renderer_events_ready(id, event.lparam as u64);
             }
-            0
         }
-        _ => unreachable!("only tab completions are dispatched here"),
+        _ => return None,
     }
+    Some(0)
+}
+
+/// Names the completed tab, unless the message moved on to the tab's new window.
+unsafe fn arrived_tab(state: &BrowserState, event: WindowMessage) -> Option<TabId> {
+    TabId::from_message(event.wparam)
+        .filter(|id| !reroute_tab_message(state, *id, event.message, event.wparam, event.lparam))
+}
+
+/// Takes ownership of the boxed payload unless the message moved on to the tab's new window.
+/// A payload whose tab is gone is dropped here.
+unsafe fn take_payload<T>(state: &BrowserState, event: WindowMessage) -> Option<(TabId, Box<T>)> {
+    let id = TabId::from_message(event.wparam);
+    if id.is_some() && arrived_tab(state, event).is_none() {
+        return None;
+    }
+    let payload = Box::from_raw(event.lparam as *mut T);
+    id.filter(|id| state.tabs.contains(*id))
+        .map(|id| (id, payload))
 }

@@ -2,22 +2,22 @@
 
 use super::binding_helpers::{argument_id, argument_string, js_string, node_label};
 use super::*;
-mod checkable;
-mod control;
+pub(super) mod checkable;
+pub(super) mod control;
 
 pub(super) fn attribute_host_call(
     operation: &str,
     args: &[JsValue],
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
-    if let Some(value) = checkable::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
-    if let Some(value) = control::dispatch(operation, args, state)? {
-        return Ok(Some(value));
-    }
+    let nullable = |value: Option<String>| value.map_or_else(JsValue::null, js_string);
     let value = match operation {
-        "scriptForceAsync" => JsValue::from(
+        "attrGet" => attribute(args, state).map(nullable),
+        "attrGetNs" => attribute_ns(args, state).map(nullable),
+        "attrHas" => attribute(args, state).map(|value| JsValue::from(value.is_some())),
+        "attrHasNs" => attribute_ns(args, state).map(|value| JsValue::from(value.is_some())),
+        "attrRecords" => Ok(attribute_records(state, argument_id(args, 1))),
+        "scriptForceAsync" => Ok(JsValue::from(
             state
                 .node(argument_id(args, 1))
                 .and_then(|node| {
@@ -25,51 +25,37 @@ pub(super) fn attribute_host_call(
                         .map(|element| element.script_force_async.get())
                 })
                 .unwrap_or(false),
-        ),
+        )),
         "scriptClearForceAsync" => {
-            if let Some(node) = state.node(argument_id(args, 1))
-                && let Some(element) = node.element()
-            {
-                element.script_force_async.set(false);
-            }
-            JsValue::undefined()
+            clear_force_async(args, state);
+            Ok(JsValue::undefined())
         }
-        "attrGet" => {
-            let name = argument_string(args, 2)?;
-            state
-                .node(argument_id(args, 1))
-                .and_then(|node| node.attr_qualified(&name))
-                .map_or_else(JsValue::null, js_string)
-        }
-        "attrGetNs" => {
-            let namespace = argument_string(args, 2)?;
-            let local_name = argument_string(args, 3)?;
-            state
-                .node(argument_id(args, 1))
-                .and_then(|node| node.attr_ns(optional(&namespace), &local_name))
-                .map_or_else(JsValue::null, js_string)
-        }
-        "attrHas" => {
-            let name = argument_string(args, 2)?;
-            JsValue::from(
-                state
-                    .node(argument_id(args, 1))
-                    .is_some_and(|node| node.attr_qualified(&name).is_some()),
-            )
-        }
-        "attrHasNs" => {
-            let namespace = argument_string(args, 2)?;
-            let local_name = argument_string(args, 3)?;
-            JsValue::from(
-                state
-                    .node(argument_id(args, 1))
-                    .is_some_and(|node| node.attr_ns(optional(&namespace), &local_name).is_some()),
-            )
-        }
-        "attrRecords" => attribute_records(state, argument_id(args, 1)),
         _ => return Ok(None),
     };
-    Ok(Some(value))
+    value.map(Some)
+}
+
+fn attribute(args: &[JsValue], state: &HostState) -> JsResult<Option<String>> {
+    let name = argument_string(args, 2)?;
+    Ok(state
+        .node(argument_id(args, 1))
+        .and_then(|node| node.attr_qualified(&name)))
+}
+
+fn attribute_ns(args: &[JsValue], state: &HostState) -> JsResult<Option<String>> {
+    let namespace = argument_string(args, 2)?;
+    let local_name = argument_string(args, 3)?;
+    Ok(state
+        .node(argument_id(args, 1))
+        .and_then(|node| node.attr_ns(optional(&namespace), &local_name)))
+}
+
+fn clear_force_async(args: &[JsValue], state: &HostState) {
+    if let Some(node) = state.node(argument_id(args, 1))
+        && let Some(element) = node.element()
+    {
+        element.script_force_async.set(false);
+    }
 }
 
 pub(super) fn set_attribute(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
@@ -299,14 +285,20 @@ fn record_attribute_mutation(
     }
     if let Some(node) = node {
         state.diagnose(format!("mutate {name} on {}", node_label(node)));
-        if queue_dynamic_script
-            && name == "async"
-            && let Some(element) = node.element()
-        {
-            element.script_force_async.set(false);
+        if queue_dynamic_script {
+            update_script_loading(state, node, name);
         }
-        if queue_dynamic_script && name.eq_ignore_ascii_case("src") {
-            state.queue_dynamic_script(node);
-        }
+    }
+}
+
+/// Setting `async` ends a script's forced asynchrony, and setting `src` may start it.
+fn update_script_loading(state: &mut HostState, node: &NodeRef, name: &str) {
+    if name == "async"
+        && let Some(element) = node.element()
+    {
+        element.script_force_async.set(false);
+    }
+    if name.eq_ignore_ascii_case("src") {
+        state.queue_dynamic_script(node);
     }
 }

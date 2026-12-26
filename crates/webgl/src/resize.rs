@@ -49,52 +49,45 @@ impl WebGl {
             self.surface.presentation_dirty = true;
             return Ok(Value::Null);
         }
-        let previous_bytes = self.surface.bytes();
         let next_bytes =
             Surface::allocation_bytes(width, height, self.options).ok_or(gl::OUT_OF_MEMORY)?;
         // Private attachments cannot be referenced by author objects. They are really
         // destroyed on replacement, so unlike author-resource high-water accounting their
         // storage may be reclaimed. Admit the temporary overlap before allocation.
         self.admit_storage_growth(next_bytes)?;
-        let mut viewport = [0; 4];
-        let mut clear = [0.0; 4];
-        let mut texture = 0;
-        let mut renderbuffer = 0;
-        let mut read_framebuffer = 0;
         let previous_surface = self.surface.framebuffer;
-        unsafe {
-            gl::GetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
-            gl::GetFloatv(gl::COLOR_CLEAR_VALUE, clear.as_mut_ptr());
-            gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut texture);
-            gl::GetIntegerv(gl::RENDERBUFFER_BINDING, &mut renderbuffer);
-            if self.options.api == super::ApiVersion::Two {
-                gl::GetIntegerv(
-                    super::framebuffer_guard::READ_BINDING,
-                    &mut read_framebuffer,
-                );
-            }
-        }
+        let author = AuthorState::capture(self.options.api);
         // Newly allocated surfaces are zero-initialized by ANGLE even with author masks or
         // scissor enabled. Surface::new's explicit clear is redundant in that case.
         let new = Surface::new(width, height, self.options, self.core.as_ref());
-        unsafe {
-            gl::Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-            gl::ClearColor(clear[0], clear[1], clear[2], clear[3]);
-            gl::BindTexture(gl::TEXTURE_2D, texture as u32);
-            gl::BindRenderbuffer(gl::RENDERBUFFER, renderbuffer as u32);
-        }
+        author.restore();
         let allocated = new.is_ok();
         if let Ok(surface) = new {
-            self.surface.destroy();
-            self.surface = surface;
-            self.resource_bytes = self.resource_bytes - previous_bytes + next_bytes;
-            self.clear_default_surface();
-            if self.options.api == super::ApiVersion::Two && self.default_read_buffer == gl::NONE {
-                unsafe {
-                    (self.core.as_ref().ok_or(gl::INVALID_OPERATION)?.read_buffer)(gl::NONE);
-                }
+            self.replace_surface(surface, next_bytes)?;
+        }
+        self.rebind_framebuffers(author.read_framebuffer as u32, previous_surface)?;
+        if !allocated {
+            return Err(gl::OUT_OF_MEMORY);
+        }
+        self.driver_reply()
+    }
+
+    fn replace_surface(&mut self, surface: Surface, next_bytes: usize) -> Result<()> {
+        let previous_bytes = self.surface.bytes();
+        self.surface.destroy();
+        self.surface = surface;
+        self.resource_bytes = self.resource_bytes - previous_bytes + next_bytes;
+        self.clear_default_surface();
+        if self.options.api == super::ApiVersion::Two && self.default_read_buffer == gl::NONE {
+            unsafe {
+                (self.core.as_ref().ok_or(gl::INVALID_OPERATION)?.read_buffer)(gl::NONE);
             }
         }
+        Ok(())
+    }
+
+    /// Bind what the author had bound; the default surface may be another one now.
+    fn rebind_framebuffers(&self, read: u32, previous_surface: u32) -> Result<()> {
         let binding = if self.framebuffer == 0 {
             self.surface.framebuffer
         } else {
@@ -107,20 +100,57 @@ impl WebGl {
                 gl::BindFramebuffer(super::framebuffer_guard::DRAW, binding);
                 gl::BindFramebuffer(
                     super::framebuffer_guard::READ,
-                    if read_framebuffer as u32 == previous_surface {
+                    if read == previous_surface {
                         self.surface.framebuffer
                     } else {
-                        read_framebuffer as u32
+                        read
                     },
                 );
             } else {
                 gl::BindFramebuffer(gl::FRAMEBUFFER, binding);
             }
         }
-        if !allocated {
-            return Err(gl::OUT_OF_MEMORY);
+        Ok(())
+    }
+}
+
+/// Driver state that allocating a surface changes.
+#[derive(Default)]
+struct AuthorState {
+    viewport: [i32; 4],
+    clear: [f32; 4],
+    texture: i32,
+    renderbuffer: i32,
+    /// Restored apart from the others, since it may be the replaced surface.
+    read_framebuffer: i32,
+}
+
+impl AuthorState {
+    fn capture(api: super::ApiVersion) -> Self {
+        let mut state = Self::default();
+        unsafe {
+            gl::GetIntegerv(gl::VIEWPORT, state.viewport.as_mut_ptr());
+            gl::GetFloatv(gl::COLOR_CLEAR_VALUE, state.clear.as_mut_ptr());
+            gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut state.texture);
+            gl::GetIntegerv(gl::RENDERBUFFER_BINDING, &mut state.renderbuffer);
+            if api == super::ApiVersion::Two {
+                gl::GetIntegerv(
+                    super::framebuffer_guard::READ_BINDING,
+                    &mut state.read_framebuffer,
+                );
+            }
         }
-        self.driver_result()?;
-        Ok(Value::Null)
+        state
+    }
+
+    fn restore(&self) {
+        let [x, y, width, height] = self.viewport;
+        let [red, green, blue, alpha] = self.clear;
+        unsafe {
+            gl::Viewport(x, y, width, height);
+            gl::ClearColor(red, green, blue, alpha);
+            gl::BindTexture(gl::TEXTURE_2D, self.texture as u32);
+            gl::BindRenderbuffer(gl::RENDERBUFFER, self.renderbuffer as u32);
+        }
     }
 }

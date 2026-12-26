@@ -21,12 +21,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             _ => return None,
         };
         let node = self.styles.node(id)?;
-        if !(matches!(node.tag_name(), Some("img" | "image" | "video" | "canvas"))
-            || (node.tag_name() == Some("input")
-                && node
-                    .attr("type")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))))
-        {
+        if !is_image_like(&node) {
             return None;
         }
         let mut style = self.styles.get(&node).clone();
@@ -43,7 +38,6 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         self.collect_image(
             &node,
             &style,
-            None,
             &mut atoms,
             InlineContainingBlock {
                 width: 0.0,
@@ -55,6 +49,16 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             _ => None,
         })?;
         Some((minimum, preferred.max(minimum)))
+    }
+}
+
+fn is_image_like(node: &NodeRef) -> bool {
+    match node.tag_name() {
+        Some("img" | "image" | "video" | "canvas") => true,
+        Some("input") => node
+            .attr("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("image")),
+        _ => false,
     }
 }
 

@@ -1,17 +1,11 @@
 //! Broker-side ordering, quotas, and stale-document filtering for Fetch streams.
 
 use super::*;
-use crate::limits::{
-    MAX_FETCH_STREAM_CHUNK_BYTES, MAX_RENDERER_FETCH_STREAM_BYTES, MAX_RESPONSE_BODY_BYTES,
-};
-use crate::renderer_protocol::FetchResponseResult;
 use crate::renderer_protocol::RendererFetchRequest;
 
-pub(super) struct OutgoingFetch {
-    offset: usize,
-    allows_body: bool,
-    streaming: bool,
-}
+mod fetch_responses;
+
+pub(super) use self::fetch_responses::OutgoingFetch;
 
 impl Broker {
     pub(super) fn process_permission_updates(&mut self) {
@@ -368,120 +362,5 @@ impl Broker {
                 break;
             }
         }
-    }
-
-    fn process_fetch_stream_event(&mut self, event: FetchStreamEvent) -> Result<(), String> {
-        match event {
-            FetchStreamEvent::Speech(update) => {
-                if self.active_document == Some(update.document) {
-                    update.validate().map_err(|error| error.to_string())?;
-                    self.writer()
-                        .send_browser(&BrowserMessage::SpeechUpdate(update))
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            FetchStreamEvent::Notification(update) => {
-                if self.active_document == Some(update.document) {
-                    update.validate().map_err(|error| error.to_string())?;
-                    self.writer()
-                        .send_browser(&BrowserMessage::NotificationUpdate(update))
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            FetchStreamEvent::WebSocket(event) => {
-                if self.active_document == Some(event.document) {
-                    event.validate().map_err(|error| error.to_string())?;
-                    self.writer()
-                        .send_browser(&BrowserMessage::WebSocketEvent(event))
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            FetchStreamEvent::Start { document, head } => {
-                if self.active_document != Some(document) {
-                    return Ok(());
-                }
-                let request_id = head.request_id;
-                if request_id == 0 || self.outgoing_fetch.contains_key(&request_id) {
-                    return Err("duplicate Fetch response stream".into());
-                }
-                let streaming = self
-                    .fetch_response_streaming
-                    .remove(&request_id)
-                    .ok_or_else(|| "browser returned an unrequested Fetch response".to_string())?;
-                let allows_body = matches!(head.result, FetchResponseResult::Success { .. });
-                self.writer()
-                    .send_browser(&BrowserMessage::FetchResponseStart(head))
-                    .map_err(|error| error.to_string())?;
-                self.outgoing_fetch.insert(
-                    request_id,
-                    OutgoingFetch {
-                        offset: 0,
-                        allows_body,
-                        streaming,
-                    },
-                );
-            }
-            FetchStreamEvent::Chunk { document, chunk } => {
-                if self.active_document != Some(document) {
-                    return Ok(());
-                }
-                let outgoing = self
-                    .outgoing_fetch
-                    .get_mut(&chunk.transfer_id)
-                    .ok_or_else(|| "unsolicited Fetch response stream chunk".to_string())?;
-                let next = outgoing
-                    .offset
-                    .checked_add(chunk.bytes.len())
-                    .ok_or_else(|| "Fetch response stream length overflow".to_string())?;
-                if !outgoing.allows_body
-                    || chunk.offset as usize != outgoing.offset
-                    || chunk.bytes.is_empty()
-                    || chunk.bytes.len() > MAX_FETCH_STREAM_CHUNK_BYTES
-                    || next
-                        > if outgoing.streaming {
-                            MAX_RENDERER_FETCH_STREAM_BYTES
-                        } else {
-                            MAX_RESPONSE_BODY_BYTES
-                        }
-                {
-                    return Err("Fetch response stream chunk violated its contract".into());
-                }
-                outgoing.offset = next;
-                self.writer()
-                    .send_browser(&BrowserMessage::FetchResponseChunk(chunk))
-                    .map_err(|error| error.to_string())?;
-            }
-            FetchStreamEvent::End { document, end } => {
-                self.resources().fetch_flow.retire(document, end.request_id);
-                if self.active_document != Some(document) {
-                    return Ok(());
-                }
-                let outgoing = self
-                    .outgoing_fetch
-                    .remove(&end.request_id)
-                    .ok_or_else(|| "unsolicited Fetch response stream end".to_string())?;
-                if outgoing.offset != end.total_length as usize {
-                    return Err("Fetch response stream total length mismatch".into());
-                }
-                self.writer()
-                    .send_browser(&BrowserMessage::FetchResponseEnd(end))
-                    .map_err(|error| error.to_string())?;
-            }
-            FetchStreamEvent::Abort { document, abort } => {
-                self.resources()
-                    .fetch_flow
-                    .retire(document, abort.request_id);
-                if self.active_document != Some(document) {
-                    return Ok(());
-                }
-                if self.outgoing_fetch.remove(&abort.request_id).is_none() {
-                    return Err("unsolicited Fetch response stream abort".into());
-                }
-                self.writer()
-                    .send_browser(&BrowserMessage::FetchResponseAbort(abort))
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        Ok(())
     }
 }

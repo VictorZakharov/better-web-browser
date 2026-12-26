@@ -1,7 +1,10 @@
 //! Bounded ICC/CICP conversion using the project's existing pure-Rust CMS.
 
 use super::{DecodeResult, RasterImage};
-use moxcms::{ColorProfile, DataColorSpace, Layout, ParsingOptions, TransformOptions};
+use moxcms::{
+    CmsError, ColorProfile, DataColorSpace, Layout, ParsingOptions, TransformExecutor,
+    TransformOptions,
+};
 
 const MAX_PROFILE_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(test)]
@@ -39,20 +42,8 @@ pub(super) fn apply_profile(image: &mut RasterImage, profile: &ColorProfile) -> 
                 TransformOptions::default(),
             )
             .map_err(|error| format!("create precise image color transform: {error}"))?;
-        let width = image.width as usize;
-        let mut source = vec![0; width * components];
-        let mut output = vec![0; width * 3];
-        for row in words.chunks_exact_mut(width * 4) {
-            for (pixel, color) in row.chunks_exact(4).zip(source.chunks_exact_mut(components)) {
-                color.copy_from_slice(&pixel[..components]);
-            }
-            transform
-                .transform(&source, &mut output)
-                .map_err(|error| format!("convert precise image colors: {error}"))?;
-            for (pixel, color) in row.chunks_exact_mut(4).zip(output.chunks_exact(3)) {
-                pixel[..3].copy_from_slice(color);
-            }
-        }
+        transform_rows(words, image.width as usize, components, &*transform)
+            .map_err(|error| format!("convert precise image colors: {error}"))?;
         super::precision::refresh_bytes(image);
         return Ok(());
     }
@@ -66,16 +57,29 @@ pub(super) fn apply_profile(image: &mut RasterImage, profile: &ColorProfile) -> 
             TransformOptions::default(),
         )
         .map_err(|error| format!("create image color transform: {error}"))?;
-    let width = image.width as usize;
-    let mut source = vec![0; width * components];
-    let mut output = vec![0; width * 3];
-    for row in image.rgba.chunks_exact_mut(width * 4) {
+    transform_rows(
+        &mut image.rgba,
+        image.width as usize,
+        components,
+        &*transform,
+    )
+    .map_err(|error| format!("convert image colors: {error}"))
+}
+
+/// Replaces the colors of RGBA rows, reading the first `components` samples of each pixel.
+fn transform_rows<T: Copy + Default>(
+    pixels: &mut [T],
+    width: usize,
+    components: usize,
+    transform: &dyn TransformExecutor<T>,
+) -> Result<(), CmsError> {
+    let mut source = vec![T::default(); width * components];
+    let mut output = vec![T::default(); width * 3];
+    for row in pixels.chunks_exact_mut(width * 4) {
         for (pixel, color) in row.chunks_exact(4).zip(source.chunks_exact_mut(components)) {
             color.copy_from_slice(&pixel[..components]);
         }
-        transform
-            .transform(&source, &mut output)
-            .map_err(|error| format!("convert image colors: {error}"))?;
+        transform.transform(&source, &mut output)?;
         for (pixel, color) in row.chunks_exact_mut(4).zip(output.chunks_exact(3)) {
             pixel[..3].copy_from_slice(color);
         }

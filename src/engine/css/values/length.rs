@@ -44,6 +44,48 @@ impl Length {
         }
     }
 
+    /// The number and unit of a length that is a single dimension or percentage.
+    pub(in crate::engine::css) fn single_term(&self) -> Option<(f32, &'static str)> {
+        Some(match self {
+            Self::Px(value) => (*value, "px"),
+            Self::Percent(value) => (*value, "%"),
+            Self::Em(value) => (*value, "em"),
+            Self::Rem(value) => (*value, "rem"),
+            Self::Vw(value) => (*value, "vw"),
+            Self::Vh(value) => (*value, "vh"),
+            Self::Vmin(value) => (*value, "vmin"),
+            Self::Vmax(value) => (*value, "vmax"),
+            _ => return None,
+        })
+    }
+
+    /// The terms of an affine calculation, in serialization order.
+    pub(in crate::engine::css) fn calculation_terms(&self) -> Option<[(f32, &'static str); 8]> {
+        let Self::Calc {
+            px,
+            percent,
+            em,
+            rem,
+            vw,
+            vh,
+            vmin,
+            vmax,
+        } = self
+        else {
+            return None;
+        };
+        Some([
+            (*px, "px"),
+            (*percent, "%"),
+            (*em, "em"),
+            (*rem, "rem"),
+            (*vw, "vw"),
+            (*vh, "vh"),
+            (*vmin, "vmin"),
+            (*vmax, "vmax"),
+        ])
+    }
+
     pub(crate) fn resolve_root_font_units(self, root_font_size: f32) -> Self {
         match self {
             Self::Math(value) => value

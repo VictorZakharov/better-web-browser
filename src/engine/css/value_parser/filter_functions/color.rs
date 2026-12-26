@@ -83,16 +83,19 @@ impl Operation {
         })
     }
 
+    /// The CSS admission layer emits finite f32 values. Keep the private
+    /// transport in that domain too, so matrix arithmetic cannot overflow.
+    fn is_admitted(&self) -> bool {
+        self.value.is_finite()
+            && self.value.abs() <= f64::from(f32::MAX)
+            && (matches!(self.name, Name::HueRotate) || self.value >= 0.0)
+    }
+
     pub(crate) fn prepare(&self) -> Option<Step> {
-        let value = self.value;
-        // The CSS admission layer emits finite f32 values. Keep the private
-        // transport in that domain too, so matrix arithmetic cannot overflow.
-        if !value.is_finite()
-            || value.abs() > f64::from(f32::MAX)
-            || (!matches!(self.name, Name::HueRotate) && value < 0.0)
-        {
+        if !self.is_admitted() {
             return None;
         }
+        let value = self.value;
         let bounded = value.min(1.0);
         Some(match self.name {
             Name::Brightness => Step::Transfer {
@@ -117,44 +120,48 @@ impl Operation {
             },
             Name::Grayscale => Step::Matrix(saturation(1.0 - bounded, [0.2126, 0.7152, 0.0722])),
             Name::Saturate => Step::Matrix(saturation(value, [0.213, 0.715, 0.072])),
-            Name::Sepia => {
-                let mut matrix = [
-                    [0.393, 0.769, 0.189],
-                    [0.349, 0.686, 0.168],
-                    [0.272, 0.534, 0.131],
-                ];
-                for (row, coefficients) in matrix.iter_mut().enumerate() {
-                    for (column, coefficient) in coefficients.iter_mut().enumerate() {
-                        *coefficient *= bounded;
-                        if row == column {
-                            *coefficient += 1.0 - bounded;
-                        }
-                    }
-                }
-                Step::Matrix(matrix)
-            }
-            Name::HueRotate => {
-                let (sine, cosine) = value.sin_cos();
-                Step::Matrix([
-                    [
-                        0.213 + 0.787 * cosine - 0.213 * sine,
-                        0.715 - 0.715 * cosine - 0.715 * sine,
-                        0.072 - 0.072 * cosine + 0.928 * sine,
-                    ],
-                    [
-                        0.213 - 0.213 * cosine + 0.143 * sine,
-                        0.715 + 0.285 * cosine + 0.140 * sine,
-                        0.072 - 0.072 * cosine - 0.283 * sine,
-                    ],
-                    [
-                        0.213 - 0.213 * cosine - 0.787 * sine,
-                        0.715 - 0.715 * cosine + 0.715 * sine,
-                        0.072 + 0.928 * cosine + 0.072 * sine,
-                    ],
-                ])
-            }
+            Name::Sepia => Step::Matrix(sepia(bounded)),
+            Name::HueRotate => Step::Matrix(hue_rotation(value)),
         })
     }
+}
+
+fn sepia(amount: f64) -> [[f64; 3]; 3] {
+    let mut matrix = [
+        [0.393, 0.769, 0.189],
+        [0.349, 0.686, 0.168],
+        [0.272, 0.534, 0.131],
+    ];
+    for (row, coefficients) in matrix.iter_mut().enumerate() {
+        for (column, coefficient) in coefficients.iter_mut().enumerate() {
+            *coefficient *= amount;
+            if row == column {
+                *coefficient += 1.0 - amount;
+            }
+        }
+    }
+    matrix
+}
+
+fn hue_rotation(radians: f64) -> [[f64; 3]; 3] {
+    let (sine, cosine) = radians.sin_cos();
+    [
+        [
+            0.213 + 0.787 * cosine - 0.213 * sine,
+            0.715 - 0.715 * cosine - 0.715 * sine,
+            0.072 - 0.072 * cosine + 0.928 * sine,
+        ],
+        [
+            0.213 - 0.213 * cosine + 0.143 * sine,
+            0.715 + 0.285 * cosine + 0.140 * sine,
+            0.072 - 0.072 * cosine - 0.283 * sine,
+        ],
+        [
+            0.213 - 0.213 * cosine - 0.787 * sine,
+            0.715 - 0.715 * cosine + 0.715 * sine,
+            0.072 + 0.928 * cosine + 0.072 * sine,
+        ],
+    ]
 }
 
 fn saturation(scale: f64, weights: [f64; 3]) -> [[f64; 3]; 3] {

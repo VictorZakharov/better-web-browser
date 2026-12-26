@@ -32,34 +32,18 @@ impl GeneratedContent {
             if cursor == input.len() {
                 break;
             }
-            let bytes = input.as_bytes();
-            if matches!(bytes[cursor], b'\'' | b'"') {
+            let (item, end) = if matches!(input.as_bytes()[cursor], b'\'' | b'"') {
                 let (text, end) = parse_css_string(input, cursor)?;
-                items.push(GeneratedContentItem::Text(text));
-                cursor = end;
-                continue;
-            }
-            let tail = &input[cursor..];
-            if tail
-                .get(..5)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("attr("))
-            {
-                let end = tail.find(')')?;
-                let name = tail[5..end].trim();
-                if name.is_empty()
-                    || !name.chars().all(|character| {
-                        character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-                    })
-                {
-                    return None;
-                }
-                items.push(GeneratedContentItem::Attribute(name.to_ascii_lowercase()));
-                cursor += end + 1;
-                continue;
-            }
-            // Unsupported counters, images, quotes, and alternate-text syntax invalidate the
-            // declaration. That preserves CSS fallback ordering instead of partially rendering it.
-            return None;
+                (GeneratedContentItem::Text(text), end)
+            } else {
+                // Unsupported counters, images, quotes, and alternate-text syntax invalidate the
+                // declaration. That preserves CSS fallback ordering instead of partially
+                // rendering it.
+                let (name, end) = parse_attribute(input, cursor)?;
+                (GeneratedContentItem::Attribute(name), end)
+            };
+            items.push(item);
+            cursor = end;
         }
         (!items.is_empty()).then_some(Self::Items(items))
     }
@@ -131,35 +115,48 @@ fn parse_css_string(input: &str, start: usize) -> Option<(String, usize)> {
             continue;
         }
 
-        cursor += 1;
-        let escaped = input[cursor..].chars().next()?;
-        if escaped == '\r' {
-            cursor += 1;
-            if input[cursor..].starts_with('\n') {
-                cursor += 1;
-            }
-        } else if escaped == '\n' || escaped == '\u{000c}' {
-            cursor += escaped.len_utf8();
-        } else if escaped.is_ascii_hexdigit() {
-            let hex_start = cursor;
-            let mut digits = 0;
-            while cursor < input.len() && digits < 6 {
-                let digit = input[cursor..].chars().next()?;
-                if !digit.is_ascii_hexdigit() {
-                    break;
-                }
-                cursor += digit.len_utf8();
-                digits += 1;
-            }
-            let value = u32::from_str_radix(&input[hex_start..cursor], 16).ok()?;
-            output.push(char::from_u32(value).unwrap_or('\u{fffd}'));
-            cursor = skip_whitespace_once(input, cursor);
-        } else {
-            output.push(escaped);
-            cursor += escaped.len_utf8();
-        }
+        let (character, end) = parse_escape(input, cursor + 1)?;
+        output.extend(character);
+        cursor = end;
     }
     None
+}
+
+/// The character of an escape, or `None` for an escaped line break, and the end of it.
+fn parse_escape(input: &str, start: usize) -> Option<(Option<char>, usize)> {
+    let escaped = input[start..].chars().next()?;
+    let end = start + escaped.len_utf8();
+    match escaped {
+        '\r' if input[end..].starts_with('\n') => Some((None, end + 1)),
+        '\r' | '\n' | '\u{000c}' => Some((None, end)),
+        _ if escaped.is_ascii_hexdigit() => {
+            let digits = input[start..]
+                .bytes()
+                .take(6)
+                .take_while(u8::is_ascii_hexdigit)
+                .count();
+            let end = start + digits;
+            let value = u32::from_str_radix(&input[start..end], 16).ok()?;
+            let character = char::from_u32(value).unwrap_or('\u{fffd}');
+            Some((Some(character), skip_whitespace_once(input, end)))
+        }
+        _ => Some((Some(escaped), end)),
+    }
+}
+
+/// The name in `attr(name)`, in lower case, and the end of the function.
+fn parse_attribute(input: &str, start: usize) -> Option<(String, usize)> {
+    let tail = &input[start..];
+    if !tail.get(..5)?.eq_ignore_ascii_case("attr(") {
+        return None;
+    }
+    let end = tail.find(')')?;
+    let name = tail[5..end].trim();
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    valid.then(|| (name.to_ascii_lowercase(), start + end + 1))
 }
 
 fn skip_whitespace_once(input: &str, cursor: usize) -> usize {

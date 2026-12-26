@@ -72,8 +72,15 @@ macro_rules! entry {
     }};
 }
 
-impl Extensions {
-    pub(super) fn new() -> Self {
+/// What the driver has enabled, and what it would enable on request.
+struct Advertised {
+    enabled: Vec<String>,
+    requestable: Vec<String>,
+    request: Option<RequestExtension>,
+}
+
+impl Advertised {
+    fn read() -> Self {
         let enabled = extension_string(gl::EXTENSIONS);
         let request = if enabled.contains(&"GL_ANGLE_request_extension".into()) {
             entry!(c"glRequestExtensionANGLE", RequestExtension)
@@ -85,42 +92,35 @@ impl Extensions {
         } else {
             Vec::new()
         };
-        let advertised = enabled
+        Self {
+            enabled,
+            requestable,
+            request,
+        }
+    }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.enabled
             .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_ANGLE_instanced_arrays");
-        let arrays = entry!(c"glDrawArraysInstancedANGLE", DrawArrays);
-        let elements = entry!(c"glDrawElementsInstancedANGLE", DrawElements);
-        let divisor = entry!(c"glVertexAttribDivisorANGLE", Divisor);
-        let gen_arrays = entry!(c"glGenVertexArraysOES", GenArrays);
-        let delete_arrays = entry!(c"glDeleteVertexArraysOES", DeleteArrays);
-        let bind_array = entry!(c"glBindVertexArrayOES", BindArray);
-        let is_array = entry!(c"glIsVertexArrayOES", IsArray);
-        let vertex_arrays = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_OES_vertex_array_object");
-        let available_uint_indices = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_OES_element_index_uint");
-        let available_derivatives = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_OES_standard_derivatives");
-        let available_frag_depth = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_EXT_frag_depth");
-        let available_texture_lod = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_EXT_shader_texture_lod");
-        let draw_buffers_entry = entry!(c"glDrawBuffersEXT", DrawBuffers);
-        let advertised_draw_buffers = enabled
-            .iter()
-            .chain(&requestable)
-            .any(|name| name == "GL_EXT_draw_buffers");
+            .chain(&self.requestable)
+            .map(String::as_str)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.names().any(|value| value == name)
+    }
+}
+
+struct DrawBufferSupport {
+    available: bool,
+    entry: Option<DrawBuffers>,
+    max_draw_buffers: i32,
+    max_color_attachments: i32,
+}
+
+impl DrawBufferSupport {
+    fn load(advertised: &Advertised) -> Self {
+        let entry = entry!(c"glDrawBuffersEXT", DrawBuffers);
         let mut max_draw_buffers = 0;
         let mut max_color_attachments = 0;
         // Private draw-buffers admission supplies scalar capability queries;
@@ -129,78 +129,82 @@ impl Extensions {
             gl::GetIntegerv(0x8824, &mut max_draw_buffers);
             gl::GetIntegerv(0x8cdf, &mut max_color_attachments);
         }
-        let available_draw_buffers = advertised_draw_buffers
-            && draw_buffers_entry.is_some()
-            && max_draw_buffers >= 4
-            && max_color_attachments >= max_draw_buffers;
+        Self {
+            available: advertised.has("GL_EXT_draw_buffers")
+                && entry.is_some()
+                && max_draw_buffers >= 4
+                && max_color_attachments >= max_draw_buffers,
+            entry,
+            max_draw_buffers,
+            max_color_attachments,
+        }
+    }
+}
+
+/// The entry points of vertex arrays, which are of use together only.
+fn vertex_array_entries() -> Option<(GenArrays, BindArray, IsArray)> {
+    let generate = entry!(c"glGenVertexArraysOES", GenArrays)?;
+    entry!(c"glDeleteVertexArraysOES", DeleteArrays)?;
+    let bind = entry!(c"glBindVertexArrayOES", BindArray)?;
+    let is_array = entry!(c"glIsVertexArrayOES", IsArray)?;
+    Some((generate, bind, is_array))
+}
+
+impl Extensions {
+    pub(super) fn new() -> Self {
+        let advertised = Advertised::read();
+        let arrays = entry!(c"glDrawArraysInstancedANGLE", DrawArrays);
+        let elements = entry!(c"glDrawElementsInstancedANGLE", DrawElements);
+        let divisor = entry!(c"glVertexAttribDivisorANGLE", Divisor);
+        let available_instancing = advertised.has("GL_ANGLE_instanced_arrays")
+            && arrays.is_some()
+            && elements.is_some()
+            && divisor.is_some();
+        let vertex_arrays = vertex_array_entries();
+        let draw_buffers = DrawBufferSupport::load(&advertised);
         let multi_draw_entries = super::multi_draw_entries::Entries::load();
         let indexed_blend_entries = super::indexed_blend_entries::Entries::load();
         Self {
             indexed_blend_entries,
             available_indexed_blend: indexed_blend_entries.is_some()
-                && enabled
-                    .iter()
-                    .chain(&requestable)
-                    .any(|name| name == "GL_OES_draw_buffers_indexed"),
+                && advertised.has("GL_OES_draw_buffers_indexed"),
             indexed_blend: false,
             multi_draw_entries,
-            available_multi_draw: enabled
-                .iter()
-                .chain(&requestable)
-                .any(|name| name == "GL_ANGLE_multi_draw")
+            available_multi_draw: available_instancing
                 && multi_draw_entries.is_some()
-                && advertised
-                && arrays.is_some()
-                && elements.is_some()
-                && divisor.is_some(),
+                && advertised.has("GL_ANGLE_multi_draw"),
             multi_draw: false,
-            available_parallel_compile: enabled
-                .iter()
-                .chain(&requestable)
-                .any(|name| name == "GL_KHR_parallel_shader_compile"),
+            available_parallel_compile: advertised.has("GL_KHR_parallel_shader_compile"),
             parallel_compile: false,
-            available_core_color_float: enabled
-                .iter()
-                .chain(&requestable)
-                .any(|name| name == "GL_EXT_color_buffer_float"),
+            available_core_color_float: advertised.has("GL_EXT_color_buffer_float"),
             core_color_float: false,
-            textures: TextureCapabilities::discover(
-                enabled.iter().chain(&requestable).map(String::as_str),
-            ),
-            compressed: super::compressed_capabilities::Capabilities::discover(
-                enabled.iter().chain(&requestable).map(String::as_str),
-            ),
-            available_instancing: advertised
-                && arrays.is_some()
-                && elements.is_some()
-                && divisor.is_some(),
+            textures: TextureCapabilities::discover(advertised.names()),
+            compressed: super::compressed_capabilities::Capabilities::discover(advertised.names()),
+            available_instancing,
             arrays,
             elements,
             divisor,
-            request,
+            request: advertised.request,
             instancing: false,
-            available_vertex_arrays: vertex_arrays
-                && gen_arrays.is_some()
-                && delete_arrays.is_some()
-                && bind_array.is_some()
-                && is_array.is_some(),
-            gen_arrays,
-            bind_array,
-            is_array,
+            available_vertex_arrays: vertex_arrays.is_some()
+                && advertised.has("GL_OES_vertex_array_object"),
+            gen_arrays: vertex_arrays.map(|entries| entries.0),
+            bind_array: vertex_arrays.map(|entries| entries.1),
+            is_array: vertex_arrays.map(|entries| entries.2),
             vertex_arrays: false,
-            available_uint_indices,
-            available_derivatives,
+            available_uint_indices: advertised.has("GL_OES_element_index_uint"),
+            available_derivatives: advertised.has("GL_OES_standard_derivatives"),
             uint_indices: false,
             derivatives: false,
-            available_frag_depth,
-            available_texture_lod,
+            available_frag_depth: advertised.has("GL_EXT_frag_depth"),
+            available_texture_lod: advertised.has("GL_EXT_shader_texture_lod"),
             frag_depth: false,
             texture_lod: false,
-            available_draw_buffers,
+            available_draw_buffers: draw_buffers.available,
             draw_buffers: false,
-            draw_buffers_entry,
-            max_draw_buffers: max_draw_buffers.clamp(0, 16) as u32,
-            max_color_attachments: max_color_attachments.clamp(0, 16) as u32,
+            draw_buffers_entry: draw_buffers.entry,
+            max_draw_buffers: draw_buffers.max_draw_buffers.clamp(0, 16) as u32,
+            max_color_attachments: draw_buffers.max_color_attachments.clamp(0, 16) as u32,
         }
     }
     pub(super) fn enable_vertex_arrays(&mut self) -> bool {
@@ -210,16 +214,7 @@ impl Extensions {
         if !self.available_vertex_arrays {
             return false;
         }
-        if !self.vertex_arrays {
-            if let Some(request) = self.request {
-                unsafe {
-                    request(c"GL_OES_vertex_array_object".as_ptr());
-                }
-            }
-            self.vertex_arrays = extension_string(gl::EXTENSIONS)
-                .iter()
-                .any(|name| name == "GL_OES_vertex_array_object");
-        }
+        self.vertex_arrays = self.request_named(c"GL_OES_vertex_array_object");
         self.vertex_arrays
     }
     pub(super) fn enable_instancing(&mut self) -> bool {
@@ -229,16 +224,7 @@ impl Extensions {
         if !self.available_instancing {
             return false;
         }
-        if !self.instancing {
-            if let Some(request) = self.request {
-                unsafe {
-                    request(c"GL_ANGLE_instanced_arrays".as_ptr());
-                }
-            }
-            self.instancing = extension_string(gl::EXTENSIONS)
-                .iter()
-                .any(|name| name == "GL_ANGLE_instanced_arrays");
-        }
+        self.instancing = self.request_named(c"GL_ANGLE_instanced_arrays");
         self.instancing
     }
     pub(super) fn enable_simple(&mut self, name: &CStr, available: bool) -> bool {
@@ -247,21 +233,27 @@ impl Extensions {
         }
         // Some baseline extensions (notably ANGLE_depth_texture) are already
         // enabled and not requestable. Re-requesting them generates an error.
-        if extension_string(gl::EXTENSIONS)
-            .iter()
-            .any(|value| value.as_bytes() == name.to_bytes())
-        {
-            return true;
-        }
+        is_enabled(name) || self.request_named(name)
+    }
+
+    fn request_named(&self, name: &CStr) -> bool {
         if let Some(request) = self.request {
             unsafe {
                 request(name.as_ptr());
             }
         }
-        extension_string(gl::EXTENSIONS)
-            .iter()
-            .any(|value| value.as_bytes() == name.to_bytes())
+        is_enabled(name)
     }
+}
+
+fn contains(names: &[String], name: &CStr) -> bool {
+    names
+        .iter()
+        .any(|value| value.as_bytes() == name.to_bytes())
+}
+
+fn is_enabled(name: &CStr) -> bool {
+    contains(&extension_string(gl::EXTENSIONS), name)
 }
 
 fn extension_string(pname: u32) -> Vec<String> {
@@ -295,16 +287,10 @@ pub(super) fn initialize_storage() -> std::result::Result<(), String> {
         c"GL_OES_depth24",
         c"GL_EXT_draw_buffers",
     ] {
-        if enabled
-            .iter()
-            .any(|value| value.as_bytes() == name.to_bytes())
-        {
+        if contains(&enabled, name) {
             continue;
         }
-        if !available
-            .iter()
-            .any(|value| value.as_bytes() == name.to_bytes())
-        {
+        if !contains(&available, name) {
             return Err(format!(
                 "ANGLE native storage capability unavailable: {}",
                 name.to_string_lossy()
@@ -313,11 +299,7 @@ pub(super) fn initialize_storage() -> std::result::Result<(), String> {
         unsafe {
             request(name.as_ptr());
         }
-        if unsafe { gl::GetError() } != gl::NO_ERROR
-            || !extension_string(gl::EXTENSIONS)
-                .iter()
-                .any(|value| value.as_bytes() == name.to_bytes())
-        {
+        if unsafe { gl::GetError() } != gl::NO_ERROR || !is_enabled(name) {
             return Err(format!(
                 "ANGLE native storage capability request failed: {}",
                 name.to_string_lossy()

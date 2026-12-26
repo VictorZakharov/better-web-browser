@@ -4,6 +4,7 @@ use crate::limits::{
     MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES, MAX_MEDIA_DECODED_SAMPLES, MAX_MEDIA_DECODED_SOURCE_BYTES,
 };
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoder as SymphoniaAudioDecoder;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -12,6 +13,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 
 const MAX_COMPRESSED_PACKET_BYTES: usize = 256 * 1024;
 // MP3 encoder delay and AAC priming/padding may produce extra PCM around a
@@ -50,17 +52,7 @@ impl Stream {
         };
         let mut hint = Hint::new();
         hint.with_extension(kind.extension());
-        let media =
-            MediaSourceStream::new(Box::new(Cursor::new(source.clone())), Default::default());
-        let metadata = MetadataOptions::default()
-            .limit_tag_bytes(Limit::Maximum(64 * 1024))
-            .limit_visual_bytes(Limit::Maximum(0));
-        let format = symphonia::default::get_probe()
-            .probe(&hint, media, FormatOptions::default(), metadata)
-            .map_err(|error| format!("open {} audio: {error}", kind.extension()))?;
-        if format.format_info().format != kind.expected_format() || format.tracks().len() != 1 {
-            return Err("compressed audio container is not a single-track audio source".into());
-        }
+        let format = probe(hint, &source, kind)?;
         let track = &format.tracks()[0];
         let params = track
             .codec_params
@@ -70,15 +62,14 @@ impl Stream {
         if params.codec != kind.expected_codec() {
             return Err("compressed audio track codec is unsupported".into());
         }
-        let edit_rate = if edit.is_some() {
-            Some(
+        let edit_rate = edit
+            .as_ref()
+            .map(|_| {
                 params
                     .sample_rate
-                    .ok_or("ISO BMFF edit has no audio sample rate")?,
-            )
-        } else {
-            None
-        };
+                    .ok_or("ISO BMFF edit has no audio sample rate")
+            })
+            .transpose()?;
         let edit = edit
             .map(|value| value.frame_window(edit_rate.unwrap()))
             .transpose()?;
@@ -93,14 +84,7 @@ impl Stream {
                     .verify(true),
             )
             .map_err(|error| format!("initialize {} decoder: {error}", kind.extension()))?;
-        let declared_frames = match kind {
-            Kind::Mp3 if !mp3_has_declared_frames(&source) => None,
-            // ADTS/WebM timestamps may estimate duration without declaring a
-            // decoded-frame count. Complete framing is checked before probing.
-            Kind::AacAdts | Kind::VorbisWebm => None,
-            Kind::FlacOgg => track.num_frames.filter(|frames| *frames != 0),
-            _ => track.num_frames,
-        };
+        let declared_frames = declared_frames(track.num_frames, kind, &source);
         let track_id = track.id;
         Ok(Self {
             format,
@@ -127,12 +111,48 @@ impl Stream {
             return Ok(None);
         }
         loop {
+            let Some(packet) = self.next_packet()? else {
+                self.finish()?;
+                return Ok(None);
+            };
+            let decoded = self
+                .decoder
+                .decode(&packet)
+                .map_err(|error| format!("decode {} packet: {error}", self.kind.extension()))?;
+            let format = PcmFormat::admit(
+                decoded.spec().rate(),
+                decoded.num_planes(),
+                (self.sample_rate, self.channels),
+            )?;
+            self.sample_rate = Some(format.rate);
+            self.channels = Some(format.channels);
+            let frames = decoded.frames();
+            let raw = self.raw_frames..format.raw_end(self.raw_frames, frames)?;
+
+            self.raw_frames = raw.end;
+            let presented = (self.frames, self.decoded_bytes);
+            let Some(kept) = KeptFrames::select(self.edit, raw, presented, format)? else {
+                continue;
+            };
+            decoded.copy_to_vecs_planar::<i16>(&mut self.planar);
+            let pcm = interleave(&self.planar, frames, format.channels, &kept)?;
+            self.last_timestamp_100ns = i64::try_from(frames_to_100ns(self.frames, format.rate)?)
+                .map_err(|_| "compressed audio timestamp overflow")?;
+            self.frames = kept.total_frames;
+            self.decoded_bytes = kept.total_bytes;
+            self.samples += 1;
+            return Ok(Some(pcm));
+        }
+    }
+
+    /// Returns the next packet of the admitted track within the packet limits.
+    fn next_packet(&mut self) -> Result<Option<Packet>, String> {
+        loop {
             let Some(packet) = self
                 .format
                 .next_packet()
                 .map_err(|error| format!("read {} packet: {error}", self.kind.extension()))?
             else {
-                self.finish()?;
                 return Ok(None);
             };
             if packet.track_id != self.track_id {
@@ -147,90 +167,7 @@ impl Stream {
             {
                 return Err("compressed audio packet exceeds worker limits".into());
             }
-            let decoded = self
-                .decoder
-                .decode(&packet)
-                .map_err(|error| format!("decode {} packet: {error}", self.kind.extension()))?;
-            let rate = decoded.spec().rate();
-            let channels = u16::try_from(decoded.num_planes())
-                .map_err(|_| "compressed audio channel count overflow".to_string())?;
-            if !(8_000..=192_000).contains(&rate)
-                || !(1..=2).contains(&channels)
-                || self.sample_rate.is_some_and(|previous| previous != rate)
-                || self.channels.is_some_and(|previous| previous != channels)
-            {
-                return Err("compressed audio sample rate or channels changed".into());
-            }
-            self.sample_rate = Some(rate);
-            self.channels = Some(channels);
-            let frames = decoded.frames();
-            let packet_bytes = frames
-                .checked_mul(usize::from(channels) * 2)
-                .ok_or_else(|| "compressed audio PCM packet length overflow".to_string())?;
-            if packet_bytes > MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES {
-                return Err("compressed audio PCM packet exceeds worker limit".into());
-            }
-            if frames == 0 {
-                continue;
-            }
-            let next_raw_frames = self
-                .raw_frames
-                .checked_add(frames as u64)
-                .ok_or_else(|| "compressed audio frame count overflow".to_string())?;
-            frames_to_100ns(next_raw_frames, rate)?;
-            let raw_bytes = next_raw_frames
-                .checked_mul(u64::from(channels) * 2)
-                .ok_or("compressed audio raw PCM length overflow")?;
-            if raw_bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
-                return Err("compressed audio raw PCM exceeds worker limit".into());
-            }
-            let raw_start = self.raw_frames;
-            self.raw_frames = next_raw_frames;
-            let (keep_start, keep_end) = match self.edit {
-                Some(window) => (raw_start.max(window.start), next_raw_frames.min(window.end)),
-                None => (raw_start, next_raw_frames),
-            };
-            if keep_start >= keep_end {
-                continue;
-            }
-            let first = usize::try_from(keep_start - raw_start)
-                .map_err(|_| "compressed audio edit offset overflow")?;
-            let last = usize::try_from(keep_end - raw_start)
-                .map_err(|_| "compressed audio edit offset overflow")?;
-            let kept_frames = keep_end - keep_start;
-            let next_frames = self
-                .frames
-                .checked_add(kept_frames)
-                .ok_or("compressed audio presented frame count overflow")?;
-            frames_to_100ns(next_frames, rate)?;
-            let kept_bytes = kept_frames
-                .checked_mul(u64::from(channels) * 2)
-                .ok_or("compressed audio presented PCM length overflow")?;
-            let next_bytes = self
-                .decoded_bytes
-                .checked_add(kept_bytes)
-                .ok_or_else(|| "compressed audio decoded length overflow".to_string())?;
-            if next_bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
-                return Err("compressed audio decoded bytes exceed worker limit".into());
-            }
-            decoded.copy_to_vecs_planar::<i16>(&mut self.planar);
-            if self.planar.len() != usize::from(channels)
-                || self.planar.iter().any(|plane| plane.len() != frames)
-            {
-                return Err("compressed audio PCM plane alignment is invalid".into());
-            }
-            let mut pcm = Vec::with_capacity(kept_bytes as usize);
-            for frame in first..last {
-                for plane in &self.planar {
-                    pcm.extend_from_slice(&plane[frame].to_le_bytes());
-                }
-            }
-            self.last_timestamp_100ns = i64::try_from(frames_to_100ns(self.frames, rate)?)
-                .map_err(|_| "compressed audio timestamp overflow")?;
-            self.frames = next_frames;
-            self.decoded_bytes = next_bytes;
-            self.samples += 1;
-            return Ok(Some(pcm));
+            return Ok(Some(packet));
         }
     }
 
@@ -259,6 +196,150 @@ impl Stream {
         self.ended = true;
         Ok(())
     }
+}
+
+fn probe(hint: Hint, source: &Arc<[u8]>, kind: Kind) -> Result<Box<dyn FormatReader>, String> {
+    let media = MediaSourceStream::new(Box::new(Cursor::new(source.clone())), Default::default());
+    let metadata = MetadataOptions::default()
+        .limit_tag_bytes(Limit::Maximum(64 * 1024))
+        .limit_visual_bytes(Limit::Maximum(0));
+    let format = symphonia::default::get_probe()
+        .probe(&hint, media, FormatOptions::default(), metadata)
+        .map_err(|error| format!("open {} audio: {error}", kind.extension()))?;
+    if format.format_info().format != kind.expected_format() || format.tracks().len() != 1 {
+        return Err("compressed audio container is not a single-track audio source".into());
+    }
+    Ok(format)
+}
+
+fn declared_frames(track_frames: Option<u64>, kind: Kind, source: &[u8]) -> Option<u64> {
+    match kind {
+        Kind::Mp3 if !mp3_has_declared_frames(source) => None,
+        // ADTS/WebM timestamps may estimate duration without declaring a
+        // decoded-frame count. Complete framing is checked before probing.
+        Kind::AacAdts | Kind::VorbisWebm => None,
+        Kind::FlacOgg => track_frames.filter(|frames| *frames != 0),
+        _ => track_frames,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PcmFormat {
+    rate: u32,
+    channels: u16,
+}
+
+impl PcmFormat {
+    /// Accepts a packet's format when it is supported and matches the earlier packets.
+    fn admit(
+        rate: u32,
+        planes: usize,
+        (previous_rate, previous_channels): (Option<u32>, Option<u16>),
+    ) -> Result<Self, String> {
+        let channels = u16::try_from(planes)
+            .map_err(|_| "compressed audio channel count overflow".to_string())?;
+        if !(8_000..=192_000).contains(&rate)
+            || !(1..=2).contains(&channels)
+            || previous_rate.is_some_and(|previous| previous != rate)
+            || previous_channels.is_some_and(|previous| previous != channels)
+        {
+            return Err("compressed audio sample rate or channels changed".into());
+        }
+        Ok(Self { rate, channels })
+    }
+
+    fn bytes_per_frame(self) -> u64 {
+        u64::from(self.channels) * 2
+    }
+
+    /// Returns the decoded frame count after this packet, before any edit.
+    fn raw_end(self, raw_frames: u64, frames: usize) -> Result<u64, String> {
+        let packet_bytes = frames
+            .checked_mul(usize::from(self.channels) * 2)
+            .ok_or_else(|| "compressed audio PCM packet length overflow".to_string())?;
+        if packet_bytes > MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES {
+            return Err("compressed audio PCM packet exceeds worker limit".into());
+        }
+        let next_raw_frames = raw_frames
+            .checked_add(frames as u64)
+            .ok_or_else(|| "compressed audio frame count overflow".to_string())?;
+        frames_to_100ns(next_raw_frames, self.rate)?;
+        let raw_bytes = next_raw_frames
+            .checked_mul(self.bytes_per_frame())
+            .ok_or("compressed audio raw PCM length overflow")?;
+        if raw_bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
+            return Err("compressed audio raw PCM exceeds worker limit".into());
+        }
+        Ok(next_raw_frames)
+    }
+}
+
+/// The part of a packet inside the edit window, and the totals after it.
+struct KeptFrames {
+    range: Range<usize>,
+    bytes: u64,
+    total_frames: u64,
+    total_bytes: u64,
+}
+
+impl KeptFrames {
+    fn select(
+        edit: Option<FrameWindow>,
+        raw: Range<u64>,
+        (frames, decoded_bytes): (u64, u64),
+        format: PcmFormat,
+    ) -> Result<Option<Self>, String> {
+        let (keep_start, keep_end) = match edit {
+            Some(window) => (raw.start.max(window.start), raw.end.min(window.end)),
+            None => (raw.start, raw.end),
+        };
+        if keep_start >= keep_end {
+            return Ok(None);
+        }
+        let offset = |position: u64| {
+            usize::try_from(position - raw.start)
+                .map_err(|_| "compressed audio edit offset overflow")
+        };
+        let range = offset(keep_start)?..offset(keep_end)?;
+        let kept_frames = keep_end - keep_start;
+        let total_frames = frames
+            .checked_add(kept_frames)
+            .ok_or("compressed audio presented frame count overflow")?;
+        frames_to_100ns(total_frames, format.rate)?;
+        let bytes = kept_frames
+            .checked_mul(format.bytes_per_frame())
+            .ok_or("compressed audio presented PCM length overflow")?;
+        let total_bytes = decoded_bytes
+            .checked_add(bytes)
+            .ok_or_else(|| "compressed audio decoded length overflow".to_string())?;
+        if total_bytes > MAX_MEDIA_DECODED_SOURCE_BYTES {
+            return Err("compressed audio decoded bytes exceed worker limit".into());
+        }
+        Ok(Some(Self {
+            range,
+            bytes,
+            total_frames,
+            total_bytes,
+        }))
+    }
+}
+
+fn interleave(
+    planar: &[Vec<i16>],
+    frames: usize,
+    channels: u16,
+    kept: &KeptFrames,
+) -> Result<Vec<u8>, String> {
+    if planar.len() != usize::from(channels) || planar.iter().any(|plane| plane.len() != frames) {
+        return Err("compressed audio PCM plane alignment is invalid".into());
+    }
+    let mut pcm = Vec::with_capacity(kept.bytes as usize);
+    for frame in kept.range.clone() {
+        for plane in planar {
+            pcm.extend_from_slice(&plane[frame].to_le_bytes());
+        }
+    }
+    Ok(pcm)
 }
 
 #[cfg(test)]

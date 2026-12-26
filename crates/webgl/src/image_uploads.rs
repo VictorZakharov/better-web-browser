@@ -3,41 +3,48 @@
 use super::{ApiVersion, Command, Result, WebGl, gl};
 use serde_json::Value;
 
+/// The client-memory command that a DOM source upload becomes.
+struct Overload {
+    op: &'static str,
+    volume: bool,
+    updates: bool,
+    /// Where the format argument is, with the type after it.
+    format_index: usize,
+}
+
+impl Overload {
+    fn of(op: &str) -> Option<Self> {
+        let (op, volume, updates, format_index) = match op {
+            "texImage2DFromImage" => ("texImage2D", false, false, 6),
+            "texSubImage2DFromImage" => ("texSubImage2D", false, true, 6),
+            "texImage3DFromImage" => ("texImage3D", true, false, 7),
+            "texSubImage3DFromImage" => ("texSubImage3D", true, true, 8),
+            _ => return None,
+        };
+        Some(Self {
+            op,
+            volume,
+            updates,
+            format_index,
+        })
+    }
+}
+
 impl WebGl {
     pub(super) fn image_upload(&mut self, c: &Command, bytes: Option<&[u8]>) -> Result<Value> {
         if self.options.api != ApiVersion::Two || bytes.is_none() {
             return Err(gl::INVALID_OPERATION);
         }
-        let op = match c.op.as_str() {
-            "texImage2DFromImage" => "texImage2D",
-            "texSubImage2DFromImage" => "texSubImage2D",
-            "texImage3DFromImage" => "texImage3D",
-            "texSubImage3DFromImage" => "texSubImage3D",
-            _ => return Err(gl::INVALID_OPERATION),
-        };
-        let volume = op.ends_with("3D");
-        let sub = op.starts_with("texSub");
-        let internal = if sub {
-            let target = c.u(0)?;
-            let slot = if !volume && (0x8515..=0x851a).contains(&target) {
-                1
-            } else {
-                self.texture_slot(target)?
-            };
-            let id = self.textures[self.texture_unit][slot];
-            self.objects
-                .get(id, super::Kind::Texture)?
-                .core_images
-                .get(&(target, c.n(1)?))
-                .ok_or(gl::INVALID_OPERATION)?
-                .internal
+        let overload = Overload::of(&c.op).ok_or(gl::INVALID_OPERATION)?;
+        let internal = if overload.updates {
+            self.updated_format(c, overload.volume)?
         } else {
             c.u(2)?
         };
-        let format_index = if volume { if sub { 8 } else { 7 } } else { 6 };
-        dom_upload(internal, c.u(format_index)?, c.u(format_index + 1)?)?;
+        let [format, kind] = c.unsigned(overload.format_index)?;
+        dom_upload(internal, format, kind)?;
         let command = Command {
-            op: op.into(),
+            op: overload.op.into(),
             i: c.i.clone(),
             f: vec![],
             text: String::new(),
@@ -48,11 +55,23 @@ impl WebGl {
         );
         // Both existing upload paths still reject a bound unpack buffer. Never
         // unbind it here: a CPU image upload must not silently change overloads.
-        if op.ends_with("3D") {
+        if overload.volume {
             self.volume_texture_command(&command, bytes)
         } else {
             self.core_texture_upload(&command, bytes)
         }
+    }
+
+    /// The format of the image that an update changes.
+    fn updated_format(&self, c: &Command, volume: bool) -> Result<u32> {
+        let target = c.u(0)?;
+        let slot = if !volume && (0x8515..=0x851a).contains(&target) {
+            1
+        } else {
+            self.texture_slot(target)?
+        };
+        let id = self.textures[self.texture_unit][slot];
+        Ok(self.defined_image(id, (target, c.n(1)?))?.internal)
     }
 }
 

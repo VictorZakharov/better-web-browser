@@ -168,41 +168,8 @@ fn validity_for_input(
     patterns: &PatternSource,
 ) {
     let state = node.input_state_name();
-    let required = node.attr("required").is_some();
     let value = node.input_value();
-    match state.as_str() {
-        "checkbox" => {
-            flags.value_missing = required && !node.checked();
-        }
-        "radio" => {
-            let group = node.radio_group();
-            // Unnamed radios suffer nothing. Lone (or detached) named
-            // radios decide alone; groups suffer when any member is
-            // required and none is checked, reported by every member.
-            flags.value_missing = !node.attr("name").unwrap_or_default().is_empty()
-                && if group.len() <= 1 {
-                    required && !node.checked()
-                } else {
-                    group.iter().any(|peer| peer.attr("required").is_some())
-                        && group.iter().all(|peer| !peer.checked())
-                };
-        }
-        "file" => {
-            flags.value_missing = required && node.control_state_snapshot().file_names.is_empty();
-        }
-        "range" | "submit" | "image" | "reset" | "button" | "hidden" => {}
-        _ if required
-            && value.is_empty()
-            && is_mutable(node)
-            && (super::control_values::text_like_type(&state)
-                || state == "password"
-                || state == "number"
-                || super::control_temporal::is_temporal_state(&state)) =>
-        {
-            flags.value_missing = true;
-        }
-        _ => {}
-    }
+    flags.value_missing = input_value_missing(node, &state, &value);
     if state == "url" && !value.is_empty() && url::Url::parse(&value).is_err() {
         flags.type_mismatch = true;
     }
@@ -213,28 +180,63 @@ fn validity_for_input(
     if matches!(
         state.as_str(),
         "text" | "search" | "tel" | "url" | "email" | "password"
-    ) && !value.is_empty()
-        && let Some((pattern, values)) = current_pattern_inputs(node, &state, &value)
-    {
-        flags.pattern_mismatch = match patterns {
-            PatternSource::Live(test) => values
-                .iter()
-                .any(|candidate| test(&pattern, candidate).is_some_and(|matched| !matched)),
-            PatternSource::Cached => {
-                cached_pattern_verdict(node, &pattern, &values).is_some_and(|matched| !matched)
-            }
-        };
-    }
-    if matches!(
-        state.as_str(),
-        "text" | "search" | "tel" | "url" | "email" | "password"
     ) {
+        flags.pattern_mismatch =
+            !value.is_empty() && pattern_mismatch(node, &state, &value, patterns);
         length_flags(node, &value, snapshot, flags);
     }
     if matches!(state.as_str(), "number" | "range")
         || super::control_temporal::is_temporal_state(&state)
     {
         numeric_flags(node, &value, snapshot, flags);
+    }
+}
+
+fn input_value_missing(node: &NodeRef, state: &str, value: &str) -> bool {
+    let required = node.attr("required").is_some();
+    match state {
+        "checkbox" => required && !node.checked(),
+        "radio" => radio_value_missing(node, required),
+        "file" => required && node.control_state_snapshot().file_names.is_empty(),
+        "range" | "submit" | "image" | "reset" | "button" | "hidden" => false,
+        _ => required && value.is_empty() && is_mutable(node) && has_typed_value(state),
+    }
+}
+
+/// Unnamed radios suffer nothing. Lone (or detached) named
+/// radios decide alone; groups suffer when any member is
+/// required and none is checked, reported by every member.
+fn radio_value_missing(node: &NodeRef, required: bool) -> bool {
+    if node.attr("name").unwrap_or_default().is_empty() {
+        return false;
+    }
+    let group = node.radio_group();
+    if group.len() <= 1 {
+        required && !node.checked()
+    } else {
+        group.iter().any(|peer| peer.attr("required").is_some())
+            && group.iter().all(|peer| !peer.checked())
+    }
+}
+
+/// Whether the user enters the value of an input in this state as text, a number or a time.
+fn has_typed_value(state: &str) -> bool {
+    super::control_values::text_like_type(state)
+        || matches!(state, "password" | "number")
+        || super::control_temporal::is_temporal_state(state)
+}
+
+fn pattern_mismatch(node: &NodeRef, state: &str, value: &str, patterns: &PatternSource) -> bool {
+    let Some((pattern, values)) = current_pattern_inputs(node, state, value) else {
+        return false;
+    };
+    match patterns {
+        PatternSource::Live(test) => values
+            .iter()
+            .any(|candidate| test(&pattern, candidate).is_some_and(|matched| !matched)),
+        PatternSource::Cached => {
+            cached_pattern_verdict(node, &pattern, &values).is_some_and(|matched| !matched)
+        }
     }
 }
 

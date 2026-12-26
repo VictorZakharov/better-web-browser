@@ -7,6 +7,7 @@
 //! as unvisited. Only the rendering cascade matches `:visited`, for the link being styled,
 //! in a second pass whose color-type values alone reach paint. Layout never sees them.
 //! https://developer.mozilla.org/docs/Web/CSS/Privacy_and_the_:visited_selector
+use crate::engine::css::{CompoundSelector, PseudoClass};
 use crate::engine::dom::{NodeId, NodeRef};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -81,12 +82,12 @@ fn is_link(node: &NodeRef) -> bool {
 
 /// `:any-link`, `:link` and `:visited`. Outside the rendering cascade's visited-style pass
 /// every link is unvisited, and no link is both (`:link:visited` never matches).
-pub(super) fn link_matches(
-    selector: &crate::engine::css::CompoundSelector,
-    node: &NodeRef,
-) -> bool {
+pub(super) fn link_matches(selector: &CompoundSelector, node: &NodeRef) -> bool {
     is_link(node)
-        && match (selector.requires_visited, selector.requires_unvisited) {
+        && match (
+            selector.requires(PseudoClass::Visited),
+            selector.requires(PseudoClass::Unvisited),
+        ) {
             (true, true) => false,
             (true, false) => matches_as_visited(node),
             (false, true) => !matches_as_visited(node),

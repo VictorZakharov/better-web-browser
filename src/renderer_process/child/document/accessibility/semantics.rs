@@ -25,56 +25,83 @@ pub(super) fn role_for(node: &NodeRef, control: Option<&ControlSpec>) -> Option<
         }
     }
     if let Some(control) = control {
-        return Some(match control.kind {
-            ControlKind::Text => SemanticRole::TextInput,
-            ControlKind::TextArea => SemanticRole::MultilineTextInput,
-            ControlKind::Password => SemanticRole::PasswordInput,
-            ControlKind::Search => SemanticRole::SearchInput,
-            ControlKind::Select => SemanticRole::ComboBox,
-            ControlKind::Checkbox => SemanticRole::Checkbox,
-            ControlKind::Radio => SemanticRole::Radio,
-            ControlKind::Submit | ControlKind::Button | ControlKind::Reset | ControlKind::File => {
-                SemanticRole::Button
-            }
-        });
+        return Some(control_role(control.kind));
     }
-    match node.tag_name()? {
-        "input"
-            if node
-                .attr("type")
-                .is_some_and(|value| value.eq_ignore_ascii_case("checkbox")) =>
-        {
-            Some(SemanticRole::Checkbox)
+    element_role(node)
+}
+
+fn control_role(kind: ControlKind) -> SemanticRole {
+    match kind {
+        ControlKind::Text => SemanticRole::TextInput,
+        ControlKind::TextArea => SemanticRole::MultilineTextInput,
+        ControlKind::Password => SemanticRole::PasswordInput,
+        ControlKind::Search => SemanticRole::SearchInput,
+        ControlKind::Select => SemanticRole::ComboBox,
+        ControlKind::Checkbox => SemanticRole::Checkbox,
+        ControlKind::Radio => SemanticRole::Radio,
+        ControlKind::Submit | ControlKind::Button | ControlKind::Reset | ControlKind::File => {
+            SemanticRole::Button
         }
-        "input"
-            if node
-                .attr("type")
-                .is_some_and(|value| value.eq_ignore_ascii_case("radio")) =>
-        {
-            Some(SemanticRole::Radio)
-        }
-        "p" => Some(SemanticRole::Paragraph),
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some(SemanticRole::Heading),
-        "a" if node.attr("href").is_some() => Some(SemanticRole::Link),
-        "ul" | "ol" => Some(SemanticRole::List),
-        "li" => Some(SemanticRole::ListItem),
-        "table" => Some(SemanticRole::Table),
-        "thead" | "tbody" | "tfoot" => Some(SemanticRole::RowGroup),
-        "tr" => Some(SemanticRole::Row),
-        "td" => Some(SemanticRole::Cell),
-        "th" if node.attr("scope").as_deref() == Some("row") => Some(SemanticRole::RowHeader),
-        "th" => Some(SemanticRole::ColumnHeader),
-        "img" | "image" | "svg" => Some(SemanticRole::Image),
-        "form" => Some(SemanticRole::Form),
-        "main" => Some(SemanticRole::Main),
-        "nav" => Some(SemanticRole::Navigation),
-        "header" => Some(SemanticRole::Header),
-        "footer" => Some(SemanticRole::Footer),
-        "article" => Some(SemanticRole::Article),
-        "section" if node.attr("aria-label").is_some() => Some(SemanticRole::Section),
-        _ => None,
     }
 }
+
+fn element_role(node: &NodeRef) -> Option<SemanticRole> {
+    let tag = node.tag_name()?;
+    match tag {
+        "input" => input_role(node),
+        "a" => node.attr("href").is_some().then_some(SemanticRole::Link),
+        "th" if node.attr("scope").as_deref() == Some("row") => Some(SemanticRole::RowHeader),
+        "section" => node
+            .attr("aria-label")
+            .is_some()
+            .then_some(SemanticRole::Section),
+        _ => TAG_ROLES
+            .iter()
+            .find(|(name, _)| *name == tag)
+            .map(|(_, role)| *role),
+    }
+}
+
+fn input_role(node: &NodeRef) -> Option<SemanticRole> {
+    let kind = node.attr("type")?;
+    if kind.eq_ignore_ascii_case("checkbox") {
+        Some(SemanticRole::Checkbox)
+    } else if kind.eq_ignore_ascii_case("radio") {
+        Some(SemanticRole::Radio)
+    } else {
+        None
+    }
+}
+
+/// Roles that follow from the element name alone.
+const TAG_ROLES: &[(&str, SemanticRole)] = &[
+    ("p", SemanticRole::Paragraph),
+    ("h1", SemanticRole::Heading),
+    ("h2", SemanticRole::Heading),
+    ("h3", SemanticRole::Heading),
+    ("h4", SemanticRole::Heading),
+    ("h5", SemanticRole::Heading),
+    ("h6", SemanticRole::Heading),
+    ("ul", SemanticRole::List),
+    ("ol", SemanticRole::List),
+    ("li", SemanticRole::ListItem),
+    ("table", SemanticRole::Table),
+    ("thead", SemanticRole::RowGroup),
+    ("tbody", SemanticRole::RowGroup),
+    ("tfoot", SemanticRole::RowGroup),
+    ("tr", SemanticRole::Row),
+    ("td", SemanticRole::Cell),
+    ("th", SemanticRole::ColumnHeader),
+    ("img", SemanticRole::Image),
+    ("image", SemanticRole::Image),
+    ("svg", SemanticRole::Image),
+    ("form", SemanticRole::Form),
+    ("main", SemanticRole::Main),
+    ("nav", SemanticRole::Navigation),
+    ("header", SemanticRole::Header),
+    ("footer", SemanticRole::Footer),
+    ("article", SemanticRole::Article),
+];
 
 fn aria_role(role: &str) -> Option<SemanticRole> {
     match role.trim().to_ascii_lowercase().as_str() {

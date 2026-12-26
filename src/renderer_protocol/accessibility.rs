@@ -3,6 +3,7 @@
 mod codec;
 
 use crate::engine::RectF;
+use std::collections::{HashMap, HashSet};
 
 use super::{DocumentNodeId, ProtocolError};
 
@@ -143,47 +144,42 @@ impl AccessibilityUpdate {
                 "accessibility coalescing root",
             ));
         }
-
-        let mut nodes = self
-            .nodes
-            .into_iter()
-            .map(|node| (node.id, node))
-            .collect::<std::collections::HashMap<_, _>>();
         if self.full {
-            for removed in next.removed {
-                if nodes.remove(&removed).is_none() {
-                    return Err(ProtocolError::InvalidPayload(
-                        "accessibility coalescing removal",
-                    ));
-                }
-            }
-            for node in next.nodes {
-                nodes.insert(node.id, node);
-            }
-            let mut nodes = nodes.into_values().collect::<Vec<_>>();
-            nodes.sort_by_key(|node| node.id.get());
-            return Ok(Self {
-                full: true,
-                root: next.root,
-                focus: next.focus,
-                nodes,
-                added: Vec::new(),
-                removed: Vec::new(),
-            });
+            self.apply_delta(next)
+        } else {
+            self.merge_delta(next)
         }
+    }
 
-        let next_added = next
-            .added
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        let mut added = self
-            .added
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        let mut removed = self
-            .removed
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
+    /// The full tree that results from applying `next` to this full tree.
+    fn apply_delta(self, next: Self) -> Result<Self, ProtocolError> {
+        let mut nodes = nodes_by_id(self.nodes);
+        for removed in next.removed {
+            if nodes.remove(&removed).is_none() {
+                return Err(ProtocolError::InvalidPayload(
+                    "accessibility coalescing removal",
+                ));
+            }
+        }
+        for node in next.nodes {
+            nodes.insert(node.id, node);
+        }
+        Ok(Self {
+            full: true,
+            root: next.root,
+            focus: next.focus,
+            nodes: sorted_nodes(nodes),
+            added: Vec::new(),
+            removed: Vec::new(),
+        })
+    }
+
+    /// One delta with the effect of this delta followed by `next`.
+    fn merge_delta(self, next: Self) -> Result<Self, ProtocolError> {
+        let mut nodes = nodes_by_id(self.nodes);
+        let next_added = next.added.into_iter().collect::<HashSet<_>>();
+        let mut added = self.added.into_iter().collect::<HashSet<_>>();
+        let mut removed = self.removed.into_iter().collect::<HashSet<_>>();
         for id in next.removed {
             nodes.remove(&id);
             if !added.remove(&id) {
@@ -205,19 +201,13 @@ impl AccessibilityUpdate {
             }
             nodes.insert(node.id, node);
         }
-        let mut nodes = nodes.into_values().collect::<Vec<_>>();
-        nodes.sort_by_key(|node| node.id.get());
-        let mut added = added.into_iter().collect::<Vec<_>>();
-        added.sort_by_key(|id| id.get());
-        let mut removed = removed.into_iter().collect::<Vec<_>>();
-        removed.sort_by_key(|id| id.get());
         Ok(Self {
             full: false,
             root: next.root,
             focus: next.focus,
-            nodes,
-            added,
-            removed,
+            nodes: sorted_nodes(nodes),
+            added: sorted_ids(added),
+            removed: sorted_ids(removed),
         })
     }
 
@@ -233,6 +223,22 @@ impl AccessibilityUpdate {
     ) -> Result<Self, ProtocolError> {
         codec::decode(reader)
     }
+}
+
+fn nodes_by_id(nodes: Vec<SemanticNode>) -> HashMap<DocumentNodeId, SemanticNode> {
+    nodes.into_iter().map(|node| (node.id, node)).collect()
+}
+
+fn sorted_nodes(nodes: HashMap<DocumentNodeId, SemanticNode>) -> Vec<SemanticNode> {
+    let mut nodes = nodes.into_values().collect::<Vec<_>>();
+    nodes.sort_by_key(|node| node.id.get());
+    nodes
+}
+
+fn sorted_ids(ids: HashSet<DocumentNodeId>) -> Vec<DocumentNodeId> {
+    let mut ids = ids.into_iter().collect::<Vec<_>>();
+    ids.sort_by_key(|id| id.get());
+    ids
 }
 
 #[cfg(test)]

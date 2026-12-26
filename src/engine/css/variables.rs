@@ -7,7 +7,7 @@ mod substitution;
 use memo::Substitution;
 pub(super) use memo::SubstitutionMemo;
 use substitution::{
-    substitute_and_report, substitute_component_values, substitute_variable_references,
+    Reference, substitute_and_report, substitute_component_values, substitute_variable_references,
 };
 
 const MAX_CACHED_LITERAL_BYTES: usize = 4 * 1024;
@@ -156,8 +156,8 @@ pub(super) fn contains_valid_variable_reference(value: &str) -> bool {
     validate_variable_references(&mut parser, &mut found, 0).is_ok() && found
 }
 
-fn validate_variable_references<'i, 't>(
-    parser: &mut Parser<'i, 't>,
+fn validate_variable_references<'i>(
+    parser: &mut Parser<'i, '_>,
     found: &mut bool,
     depth: usize,
 ) -> Result<(), cssparser::ParseError<'i, ()>> {
@@ -166,51 +166,35 @@ fn validate_variable_references<'i, 't>(
     }
     while !parser.is_exhausted() {
         let token = parser.next_including_whitespace_and_comments()?.clone();
-        match &token {
-            Token::Function(name) if name.eq_ignore_ascii_case("var") => {
-                *found = true;
-                parser.parse_nested_block(|nested| {
-                    let name = nested.expect_ident_cloned()?;
-                    if !name.starts_with("--") {
-                        return Err(nested.new_custom_error(()));
-                    }
-                    nested.skip_whitespace();
-                    if nested.is_exhausted() {
-                        return Ok(());
-                    }
-                    nested.expect_comma()?;
-                    validate_variable_references(nested, found, depth + 1)
-                })?;
-            }
-            Token::Function(name) if environment::is_environment_function(name) => {
-                *found = true;
-                parser.parse_nested_block(|nested| {
-                    environment::parse_reference(nested)?;
-                    if nested.is_exhausted() {
-                        return Ok(());
-                    }
-                    nested.expect_comma()?;
-                    validate_variable_references(nested, found, depth + 1)
-                })?;
-            }
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock => {
-                parser.parse_nested_block(|nested| {
-                    validate_variable_references(nested, found, depth + 1)
-                })?;
-            }
-            Token::BadUrl(_)
+        if let Some(reference) = Reference::of(&token) {
+            *found = true;
+            parser.parse_nested_block(|nested| {
+                if reference.skip_to_fallback(nested)? {
+                    validate_variable_references(nested, found, depth + 1)?;
+                }
+                Ok(())
+            })?;
+        } else if substitution::opens_block(&token) {
+            parser.parse_nested_block(|nested| {
+                validate_variable_references(nested, found, depth + 1)
+            })?;
+        } else if never_valid(&token) {
+            return Err(parser.new_custom_error(()));
+        }
+    }
+    Ok(())
+}
+
+fn never_valid(token: &Token<'_>) -> bool {
+    matches!(
+        token,
+        Token::BadUrl(_)
             | Token::BadString(_)
             | Token::CloseParenthesis
             | Token::CloseSquareBracket
             | Token::CloseCurlyBracket
-            | Token::Semicolon => return Err(parser.new_custom_error(())),
-            _ => {}
-        }
-    }
-    Ok(())
+            | Token::Semicolon
+    )
 }
 
 #[cfg(test)]

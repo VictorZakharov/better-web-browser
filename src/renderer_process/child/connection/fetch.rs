@@ -66,20 +66,7 @@ impl ChildConnection {
         if requests.is_empty() {
             return Ok(None);
         }
-        if requests.len() > MAX_RENDERER_FETCH_REQUESTS_PER_BATCH
-            || requests
-                .iter()
-                .any(|request| request.head.document != document)
-        {
-            return Err("renderer Fetch batch exceeded its contract".into());
-        }
-        let mut expected = HashSet::with_capacity(requests.len());
-        for request in &requests {
-            request.validate().map_err(|error| error.to_string())?;
-            if !expected.insert(request.head.request_id) {
-                return Err("renderer Fetch batch contains duplicate request identifiers".into());
-            }
-        }
+        let mut expected = validate_batch(document, &requests)?;
         let batch_id = self.next_batch_id;
         self.next_batch_id = batch_id.checked_add(1).unwrap_or(1);
         let streaming = requests
@@ -95,29 +82,13 @@ impl ChildConnection {
             })
             .collect::<Vec<_>>();
         expected.retain(|id| streaming.iter().any(|(registered, _)| id == registered));
-        self.writer
-            .send_renderer(&RendererMessage::FetchBatchStart {
-                document,
-                batch_id,
-                request_count: requests.len() as u32,
-            })
-            .map_err(|error| error.to_string())?;
+        self.send_message(&RendererMessage::FetchBatchStart {
+            document,
+            batch_id,
+            request_count: requests.len() as u32,
+        })?;
         for request in requests {
-            let request_id = request.head.request_id;
-            self.writer
-                .send_renderer(&RendererMessage::FetchRequestStart {
-                    batch_id,
-                    request: request.head,
-                })
-                .map_err(|error| error.to_string())?;
-            self.send_renderer_chunks(
-                request_id,
-                &request.body,
-                RendererMessage::FetchRequestChunk,
-            )?;
-            self.writer
-                .send_renderer(&RendererMessage::FetchRequestEnd(request_id))
-                .map_err(|error| error.to_string())?;
+            self.send_fetch_request(batch_id, request)?;
         }
         self.fetches.register(document, batch_id, &streaming)?;
         Ok(Some(PendingFetchBatch {
@@ -125,6 +96,24 @@ impl ChildConnection {
             batch_id,
             expected,
         }))
+    }
+
+    fn send_fetch_request(
+        &mut self,
+        batch_id: u64,
+        request: RendererFetchRequest,
+    ) -> Result<(), String> {
+        let request_id = request.head.request_id;
+        self.send_message(&RendererMessage::FetchRequestStart {
+            batch_id,
+            request: request.head,
+        })?;
+        self.send_renderer_chunks(
+            request_id,
+            &request.body,
+            RendererMessage::FetchRequestChunk,
+        )?;
+        self.send_message(&RendererMessage::FetchRequestEnd(request_id))
     }
 
     pub(in crate::renderer_process::child) fn finish_fetch_batch(
@@ -136,37 +125,39 @@ impl ChildConnection {
                 .reader
                 .read_browser()
                 .map_err(|error| error.to_string())?;
-            match message {
-                BrowserMessage::Ping(token) => self
-                    .writer
-                    .send_renderer(&RendererMessage::Pong(token))
-                    .map_err(|error| error.to_string())?,
-                BrowserMessage::Shutdown => {
-                    self.shutdown()?;
-                    break;
-                }
-                BrowserMessage::CancelDocument(cancelled) if cancelled == pending.document => {
-                    self.cancel_document_fetches(cancelled);
-                    return Err("document was cancelled".into());
-                }
-                message @ (BrowserMessage::FetchResponseStart(_)
-                | BrowserMessage::FetchResponseChunk(_)
-                | BrowserMessage::FetchResponseEnd(_)
-                | BrowserMessage::FetchResponseAbort(_)) => {
-                    if let Some(delivery) = self.handle_fetch_message(message)? {
-                        self.pending_fetch_deliveries.push_back(delivery);
-                    }
-                }
-                BrowserMessage::ProtocolFailure(_) => {
-                    return Err("browser rejected renderer IPC".into());
-                }
-                other => self.defer_while_fetching(other)?,
-            }
+            self.receive_while_fetching(pending.document, message)?;
         }
         if self.stopping {
             return Err("renderer is shutting down".into());
         }
         self.fetches.take(pending)
+    }
+
+    /// Handles what cannot wait for the batch, and defers the rest until it is complete.
+    fn receive_while_fetching(
+        &mut self,
+        document: DocumentId,
+        message: BrowserMessage,
+    ) -> Result<(), String> {
+        match message {
+            BrowserMessage::Ping(token) => self.send_message(&RendererMessage::Pong(token)),
+            BrowserMessage::Shutdown => self.shutdown(),
+            BrowserMessage::CancelDocument(cancelled) if cancelled == document => {
+                self.cancel_document_fetches(cancelled);
+                Err("document was cancelled".into())
+            }
+            message @ (BrowserMessage::FetchResponseStart(_)
+            | BrowserMessage::FetchResponseChunk(_)
+            | BrowserMessage::FetchResponseEnd(_)
+            | BrowserMessage::FetchResponseAbort(_)) => {
+                if let Some(delivery) = self.handle_fetch_message(message)? {
+                    self.pending_fetch_deliveries.push_back(delivery);
+                }
+                Ok(())
+            }
+            BrowserMessage::ProtocolFailure(_) => Err("browser rejected renderer IPC".into()),
+            other => self.defer_while_fetching(other),
+        }
     }
 
     pub(in crate::renderer_process::child) fn take_ready_fetch_batch(
@@ -250,6 +241,28 @@ impl ChildConnection {
         self.pending.push_back(message);
         Ok(())
     }
+}
+
+/// Checks a batch and returns the identifiers of its requests.
+fn validate_batch(
+    document: DocumentId,
+    requests: &[RendererFetchRequest],
+) -> Result<HashSet<u64>, String> {
+    if requests.len() > MAX_RENDERER_FETCH_REQUESTS_PER_BATCH
+        || requests
+            .iter()
+            .any(|request| request.head.document != document)
+    {
+        return Err("renderer Fetch batch exceeded its contract".into());
+    }
+    let mut expected = HashSet::with_capacity(requests.len());
+    for request in requests {
+        request.validate().map_err(|error| error.to_string())?;
+        if !expected.insert(request.head.request_id) {
+            return Err("renderer Fetch batch contains duplicate request identifiers".into());
+        }
+    }
+    Ok(expected)
 }
 
 fn has_deferred_capacity(pending: &VecDeque<BrowserMessage>, message: &BrowserMessage) -> bool {

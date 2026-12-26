@@ -23,6 +23,7 @@ const LOCAL_CONTENT_ONLY: u8 = 1 << 6;
 // Replaced-resource attributes can change intrinsic geometry, while their
 // effect on a relational selector requires that selector to read the attribute.
 const RESOURCE_ATTRIBUTE_ONLY: u8 = 1 << 7;
+const EVIDENCE: u8 = STYLE_ONLY | TEXT_ONLY | LOCAL_CONTENT_ONLY | RESOURCE_ATTRIBUTE_ONLY;
 mod attribute_changes;
 mod attributes;
 pub use attribute_changes::AttributeChange;
@@ -39,31 +40,18 @@ impl InvalidationImpact {
     pub const PAINT: Self = Self(1 << 3);
 
     pub const fn union(self, other: Self) -> Self {
-        let only_style = (self.is_style_only() || other.is_style_only())
-            && (self.0 == 0 || self.is_style_only())
-            && (other.0 == 0 || other.is_style_only());
-        let only_text = (self.is_text_only() || other.is_text_only())
-            && (self.0 == 0 || self.is_text_only())
-            && (other.0 == 0 || other.is_text_only());
-        let only_local = (self.is_local_content_only() || other.is_local_content_only())
-            && (self.0 == 0 || self.is_local_content_only())
-            && (other.0 == 0 || other.is_local_content_only());
-        let only_resource = (self.is_resource_attribute_only()
-            || other.is_resource_attribute_only())
-            && (self.0 == 0 || self.is_resource_attribute_only())
-            && (other.0 == 0 || other.is_resource_attribute_only());
-        Self(
-            ((self.0 | other.0)
-                & !(STYLE_ONLY | TEXT_ONLY | LOCAL_CONTENT_ONLY | RESOURCE_ATTRIBUTE_ONLY))
-                | if only_style { STYLE_ONLY } else { 0 }
-                | if only_text { TEXT_ONLY } else { 0 }
-                | if only_local { LOCAL_CONTENT_ONLY } else { 0 }
-                | if only_resource {
-                    RESOURCE_ATTRIBUTE_ONLY
-                } else {
-                    0
-                },
-        )
+        let evidence = self.shared_evidence(other, STYLE_ONLY)
+            | self.shared_evidence(other, TEXT_ONLY)
+            | self.shared_evidence(other, LOCAL_CONTENT_ONLY)
+            | self.shared_evidence(other, RESOURCE_ATTRIBUTE_ONLY);
+        Self(((self.0 | other.0) & !EVIDENCE) | evidence)
+    }
+
+    /// `flag` when at least one side has that evidence and the other has it or is empty.
+    const fn shared_evidence(self, other: Self, flag: u8) -> u8 {
+        let held = (self.0 | other.0) & flag != 0;
+        let kept = (self.0 == 0 || self.0 & flag != 0) && (other.0 == 0 || other.0 & flag != 0);
+        if held && kept { flag } else { 0 }
     }
 
     pub(crate) const fn is_style_only(self) -> bool {

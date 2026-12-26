@@ -1,4 +1,6 @@
 //! Apply paint elision without feeding shortened text back into source layout.
+use super::inline_paint::aligned_start;
+use super::inline_truncate::{LinePlacement, LineSlot};
 use super::*;
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
@@ -36,14 +38,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 self.record_atom_fragments(measured, x, y, line_height, line_id);
                 self.paint_inline_box(
                     measured,
-                    style,
-                    children,
-                    *node_id,
-                    x,
-                    y,
-                    line_height,
-                    containing,
-                    line_id,
+                    (style, children, *node_id),
+                    LineSlot {
+                        x,
+                        y,
+                        line_height,
+                        containing_width: containing,
+                        line_id,
+                    },
                     Some(keeps),
                 );
             }
@@ -57,26 +59,27 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_truncated_row(
         &mut self,
         line: &[MeasuredAtom<'_>],
         plan: &RowPlan,
-        x: f32,
         y: f32,
-        available: f32,
-        align: TextAlign,
-        line_height: f32,
+        placement: &LinePlacement,
     ) -> f32 {
+        let LinePlacement {
+            available,
+            height: line_height,
+            ..
+        } = *placement;
         let fragments = std::sync::Arc::make_mut(&mut self.output.fragments);
         fragments.next_line += 1;
         let line_id = fragments.next_line;
         let original_width: f32 = line.iter().map(|atom| atom.width).sum();
-        let start_x = match align {
-            TextAlign::Start | TextAlign::Left | TextAlign::Justify => x,
-            TextAlign::Center => x + ((available - original_width) / 2.0).max(0.0),
-            TextAlign::End | TextAlign::Right => x + (available - original_width).max(0.0),
-        };
+        let start_x = aligned_start(
+            placement.format.align,
+            placement.x,
+            available - original_width,
+        );
         let mut cursor_x = start_x;
         let mut keeps = plan.keeps.iter().peekable();
         for (index, measured) in line.iter().enumerate() {

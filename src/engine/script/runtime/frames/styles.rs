@@ -1,9 +1,10 @@
 //! Child stylesheet dependencies share the page's import discovery and CSSOM payloads.
+use super::resources::queue_fetch;
 use super::*;
 use crate::engine::PageResource;
 use crate::engine::css::StylesheetSource;
 use crate::engine::page::{is_stylesheet, stylesheet_dependencies};
-use crate::fetch::{FetchRequest, FetchResponse, RequestDestination};
+use crate::fetch::{FetchError, FetchRequest, FetchResponse, RequestDestination};
 
 #[derive(Default)]
 pub(super) struct Sheets {
@@ -11,6 +12,116 @@ pub(super) struct Sheets {
     settled: HashMap<String, bool>,
     owners: HashMap<NodeId, (String, bool)>,
     pub(super) dirty: bool,
+}
+
+/// What one look over a document's stylesheets found.
+#[derive(Default)]
+struct Scan {
+    requests: Vec<String>,
+    events: Vec<(NodeRef, &'static str)>,
+    blocking: bool,
+}
+
+impl Sheets {
+    fn scan(&mut self, host: &HostState) -> Scan {
+        let mut scan = Scan::default();
+        let base = host.script_base_url();
+        for node in Node::shadow_including_descendants(&host.document).filter(is_stylesheet) {
+            if Node::sheet_disabled(&node)
+                || (node.tag_name() == Some("style") && !host.policy.allows_style_inline())
+            {
+                continue;
+            }
+            self.scan_sheet(node, host, &base, &mut scan);
+        }
+        scan
+    }
+
+    fn scan_sheet(&mut self, node: NodeRef, host: &HostState, base: &str, scan: &mut Scan) {
+        let deps = stylesheet_dependencies(
+            &node,
+            base,
+            &host.stylesheet_sources,
+            host.media_environment,
+        );
+        let (pending, failed) = self.request_missing(deps.urls, deps.truncated, scan);
+        scan.blocking |= pending
+            && crate::engine::css::media::media_matches_for_environment(
+                &node.attr("media").unwrap_or_default(),
+                host.media_environment,
+            );
+        let notified = self.notified(&node);
+        if !pending && !*notified {
+            *notified = true;
+            scan.events
+                .push((node, if failed { "error" } else { "load" }));
+        }
+    }
+
+    /// Queues the sheets that were not requested before. Returns whether some are still
+    /// loading and whether some failed.
+    fn request_missing(
+        &mut self,
+        urls: Vec<String>,
+        mut failed: bool,
+        scan: &mut Scan,
+    ) -> (bool, bool) {
+        let mut pending = false;
+        for url in urls {
+            if !self.requested.contains(&url) {
+                if self.requested.len() >= crate::limits::MAX_STYLESHEETS {
+                    failed = true;
+                    continue;
+                }
+                self.requested.insert(url.clone());
+                scan.requests.push(url.clone());
+            }
+            match self.settled.get(&url) {
+                None => pending = true,
+                Some(false) => failed = true,
+                Some(true) => (),
+            }
+        }
+        (pending, failed)
+    }
+
+    /// Whether the element got its event for its present content.
+    fn notified(&mut self, node: &NodeRef) -> &mut bool {
+        let signature = format!("{:?}|{}", node.attr("href"), node.text_content());
+        let owner = self
+            .owners
+            .entry(node.id())
+            .or_insert((signature.clone(), false));
+        if owner.0 != signature {
+            *owner = (signature, false);
+        }
+        &mut owner.1
+    }
+}
+
+fn style_request(host: &HostState, url: &str) -> Result<FetchRequest, FetchError> {
+    host.policy
+        .check_request(RequestDestination::Style, url, 0)?;
+    let mut request = FetchRequest::subresource(
+        url,
+        host.inherited_url.as_deref().unwrap_or(&host.document_url),
+        RequestDestination::Style,
+    )?;
+    if let Some(crossorigin) =
+        crate::engine::page::stylesheet_crossorigin(&host.document, &host.script_base_url(), url)
+    {
+        request.mode = crate::fetch::RequestMode::Cors;
+        request.credentials = if crossorigin.eq_ignore_ascii_case("use-credentials") {
+            crate::fetch::CredentialsMode::Include
+        } else {
+            crate::fetch::CredentialsMode::SameOrigin
+        };
+    }
+    request.origin = Some(host.document_origin.clone());
+    request.client = host.fetch_client;
+    request.policy = host.policy.clone();
+    request.response_body_limit = crate::limits::MAX_CSS_SOURCE_BYTES;
+    Ok(request)
 }
 
 impl ScriptRuntime {
@@ -22,68 +133,13 @@ impl ScriptRuntime {
         for (id, child) in &mut frames.children {
             let sheets = frames.styles.entry(*id).or_default();
             sheets.dirty = false;
-            let mut jobs = Vec::new();
-            let mut events = Vec::new();
-            let mut blocking = false;
-            {
-                let host = child.host.borrow();
-                let base = host.script_base_url();
-                for node in Node::shadow_including_descendants(&host.document).filter(is_stylesheet)
-                {
-                    if Node::sheet_disabled(&node) {
-                        continue;
-                    }
-                    if node.tag_name() == Some("style") && !host.policy.allows_style_inline() {
-                        continue;
-                    }
-                    let signature = format!("{:?}|{}", node.attr("href"), node.text_content());
-                    let owner = sheets
-                        .owners
-                        .entry(node.id())
-                        .or_insert((signature.clone(), false));
-                    if owner.0 != signature {
-                        *owner = (signature, false);
-                    }
-                    let deps = stylesheet_dependencies(
-                        &node,
-                        &base,
-                        &host.stylesheet_sources,
-                        host.media_environment,
-                    );
-                    let mut failed = deps.truncated;
-                    let mut pending = false;
-                    for url in deps.urls {
-                        if !sheets.requested.contains(&url) {
-                            if sheets.requested.len() >= crate::limits::MAX_STYLESHEETS {
-                                failed = true;
-                                continue;
-                            }
-                            sheets.requested.insert(url.clone());
-                            jobs.push(url.clone());
-                        }
-                        match sheets.settled.get(&url) {
-                            None => pending = true,
-                            Some(false) => failed = true,
-                            Some(true) => (),
-                        }
-                    }
-                    blocking |= pending
-                        && crate::engine::css::media::media_matches_for_environment(
-                            &node.attr("media").unwrap_or_default(),
-                            host.media_environment,
-                        );
-                    if !pending && !owner.1 {
-                        owner.1 = true;
-                        events.push((node, if failed { "error" } else { "load" }));
-                    }
-                }
-            }
+            let scan = sheets.scan(&child.host.borrow());
             if let Some(document) = frames.documents.get_mut(id) {
-                document.styles_pending = blocking;
+                document.styles_pending = scan.blocking;
                 document.styles_load_pending = sheets.requested.len() != sheets.settled.len();
                 document.update_pending(child);
             }
-            for url in jobs {
+            for url in scan.requests {
                 let integrity = {
                     let host = child.host.borrow();
                     crate::engine::page::resource_integrity(
@@ -92,57 +148,12 @@ impl ScriptRuntime {
                         &PageResource::Stylesheet { url: url.clone() },
                     )
                 };
-                let result = {
-                    let host = child.host.borrow();
-                    host.policy
-                        .check_request(RequestDestination::Style, &url, 0)
-                        .and_then(|()| {
-                            FetchRequest::subresource(
-                                &url,
-                                host.inherited_url.as_deref().unwrap_or(&host.document_url),
-                                RequestDestination::Style,
-                            )
-                        })
-                        .map(|mut request| {
-                            if let Some(crossorigin) = crate::engine::page::stylesheet_crossorigin(
-                                &host.document,
-                                &host.script_base_url(),
-                                &url,
-                            ) {
-                                request.mode = crate::fetch::RequestMode::Cors;
-                                request.credentials =
-                                    if crossorigin.eq_ignore_ascii_case("use-credentials") {
-                                        crate::fetch::CredentialsMode::Include
-                                    } else {
-                                        crate::fetch::CredentialsMode::SameOrigin
-                                    };
-                            }
-                            request.origin = Some(host.document_origin.clone());
-                            request.client = host.fetch_client;
-                            request.policy = host.policy.clone();
-                            request.response_body_limit = crate::limits::MAX_CSS_SOURCE_BYTES;
-                            request
-                        })
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            host.fetch_identifiers
-                                .borrow_mut()
-                                .allocate(*id)
-                                .map(|fetch| (fetch, request))
-                                .map_err(|error| error.to_string())
-                        })
-                };
-                match result {
-                    Ok((fetch, request)) => {
+                let started = queue_fetch(&child.host, *id, |host| style_request(host, &url));
+                match started {
+                    Ok(fetch) => {
                         frames
                             .fetches
                             .insert(fetch, FrameFetch::style(*id, url, integrity));
-                        child.host.borrow_mut().pending_fetch_actions.push(
-                            ScriptFetchAction::Start {
-                                id: fetch,
-                                request: Box::new(request),
-                            },
-                        );
                     }
                     Err(error) => {
                         sheets.settled.insert(url, false);
@@ -151,7 +162,7 @@ impl ScriptRuntime {
                     }
                 }
             }
-            for (target, event_type) in events {
+            for (target, event_type) in scan.events {
                 let result = child
                     .dispatch_user_input(UserInputEvent::Simple {
                         target,

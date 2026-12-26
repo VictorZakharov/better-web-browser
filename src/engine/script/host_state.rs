@@ -8,7 +8,7 @@ use crate::navigation::resolve_url;
 mod animation_frames;
 mod base_url;
 mod canvas_poll;
-mod canvas_presentation;
+pub(super) mod canvas_presentation;
 mod capture;
 mod cookies;
 mod csp;

@@ -41,28 +41,15 @@ impl Contexts {
             return None;
         };
         let key = (id, object);
-        let mut answer = json!(false);
-        if let Some((asked, reply)) = self.polls.asked.get(&key) {
-            // An answer about an earlier build says nothing about this one.
-            if *asked == build {
-                match reply.poll() {
-                    None => return Some(answer),
-                    Some(Some(Reply::Command(value))) => answer = value,
-                    // It waited too long behind other work: ask again.
-                    Some(_) => {}
-                }
-            }
-            self.polls.asked.remove(&key);
-            if answer != json!(false) {
-                return Some(answer);
-            }
+        if let Some(answer) = self.answered_build(key, build) {
+            return Some(answer);
         }
         if self.polls.asked.len() >= LIMIT {
             return None;
         }
         // The question has to follow the build, which may still be waiting here for room.
         if !self.has_room() {
-            return Some(answer);
+            return Some(json!(false));
         }
         self.submit_pending();
         if !self.live.contains(&id) {
@@ -72,7 +59,24 @@ impl Contexts {
             return Some(json!({"lost":true}));
         };
         self.polls.asked.insert(key, (build, reply));
-        Some(answer)
+        Some(json!(false))
+    }
+
+    /// The owner's word on a build it was asked about. None: ask, or ask again.
+    fn answered_build(&mut self, key: (u32, i64), build: i64) -> Option<Value> {
+        let (asked, reply) = self.polls.asked.get(&key)?;
+        let mut answer = json!(false);
+        // An answer about an earlier build says nothing about this one.
+        if *asked == build {
+            match reply.poll() {
+                None => return Some(answer),
+                Some(Some(Reply::Command(value))) => answer = value,
+                // It waited too long behind other work: ask again.
+                Some(_) => {}
+            }
+        }
+        self.polls.asked.remove(&key);
+        (answer != json!(false)).then_some(answer)
     }
 }
 
