@@ -124,6 +124,7 @@ impl DocumentRuntime {
             pending_sensor_requests: Vec::new(),
             pending_clipboard_requests: Vec::new(),
             pending_credential_requests: Vec::new(),
+            pending_device_requests: Vec::new(),
             file_pickers: HashMap::new(),
             active_script_fetches: HashMap::new(),
             pending_worker_actions: Vec::new(),
@@ -273,6 +274,7 @@ impl DocumentRuntime {
         runtime.pending_sensor_requests = std::mem::take(&mut outcome.sensor_actions);
         runtime.pending_clipboard_requests = std::mem::take(&mut outcome.clipboard_actions);
         runtime.pending_credential_requests = std::mem::take(&mut outcome.credential_actions);
+        runtime.pending_device_requests = std::mem::take(&mut outcome.device_actions);
         runtime.pending_worker_actions = std::mem::take(&mut outcome.worker_actions);
         connection.send_network_state_updates(document, &mut outcome)?;
         runtime.start_pending_survivable_fetches(connection)?;

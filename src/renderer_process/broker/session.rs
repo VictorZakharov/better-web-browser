@@ -199,6 +199,10 @@ impl RendererSession {
         )
     }
 
+    pub fn device_update_sink(&self, document: DocumentId) -> super::DeviceUpdateSink {
+        super::DeviceUpdateSink::new(document, self.device_updates.clone(), self.wake.clone())
+    }
+
     pub fn credential_update_sink(&self, document: DocumentId) -> super::CredentialUpdateSink {
         super::CredentialUpdateSink::new(
             document,

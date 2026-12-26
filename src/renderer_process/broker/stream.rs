@@ -18,8 +18,8 @@ pub(super) mod responses;
 mod sensor;
 mod worker_service;
 pub use control_updates::{
-    ClipboardUpdateSink, CredentialUpdateSink, GeolocationUpdateSink, MediaDeviceUpdateSink,
-    PermissionUpdateSink,
+    ClipboardUpdateSink, CredentialUpdateSink, DeviceUpdateSink, GeolocationUpdateSink,
+    MediaDeviceUpdateSink, PermissionUpdateSink,
 };
 pub use file_picker::FilePickerUpdateSink;
 pub(super) use peer_sockets::MAX_QUEUED_PEER_SOCKET_UPDATES;

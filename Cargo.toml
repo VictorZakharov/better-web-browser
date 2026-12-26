@@ -31,10 +31,15 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration",
     "Devices_Geolocation",
     "Foundation",
+    "Devices_Radios",
     "Devices_Sensors",
+    "Storage_Streams",
     "Win32_Globalization",
     "Win32_Media_Audio_XAudio2",
     "Win32_Media_MediaFoundation",
@@ -68,6 +73,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -156,6 +162,10 @@ unicode-script = "0.5.8"
 icu_properties = "=2.0.2"
 windows.workspace = true
 windows-sys.workspace = true
+# WebUSB: pure Rust over WinUSB, with descriptors and hotplug (Apache-2.0 OR MIT).
+nusb = "=0.2.10"
+# Already locked through nusb; its hotplug stream has this trait (MIT OR Apache-2.0).
+futures-core = { version = "0.3", default-features = false }
 # Already used by windows 0.62; direct access lets async handlers initialize
 # their callback apartment before calling GetResults (MIT OR Apache-2.0).
 windows-future = "0.3.2"

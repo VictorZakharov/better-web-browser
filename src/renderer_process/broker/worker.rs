@@ -106,6 +106,7 @@ pub(super) struct BrokerResources {
     pub(super) sensor_overflow: Arc<std::sync::atomic::AtomicBool>,
     pub(super) clipboard_updates: mpsc::Receiver<crate::renderer_protocol::ClipboardUpdate>,
     pub(super) credential_updates: mpsc::Receiver<crate::renderer_protocol::CredentialUpdate>,
+    pub(super) device_updates: mpsc::Receiver<crate::renderer_protocol::DeviceUpdate>,
     pub(super) peer_socket_updates: mpsc::Receiver<crate::renderer_protocol::PeerSocketUpdate>,
     pub(super) worker_service_updates:
         mpsc::Receiver<crate::renderer_protocol::WorkerServiceUpdate>,
@@ -205,6 +206,7 @@ impl Broker {
             self.process_sensor_updates();
             self.process_clipboard_updates();
             self.process_credential_updates();
+            self.process_device_updates();
             self.process_worker_service_updates();
             self.process_peer_socket_updates();
             self.process_file_picker_updates();

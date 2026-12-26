@@ -155,6 +155,9 @@ impl BrowserState {
                 RendererEvent::CredentialRequest(request) => {
                     self.handle_credential_request(id, request);
                 }
+                RendererEvent::DeviceRequest(request) => {
+                    self.handle_device_request(id, request);
+                }
                 RendererEvent::WorkerServiceRequest(request) => {
                     self.handle_worker_service_request(id, request);
                 }

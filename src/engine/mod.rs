@@ -31,8 +31,8 @@ pub use page::{DecodedImage, Page, PageResource};
 pub(crate) use page::{decode_page_image, image_decodes_slowly};
 pub use script::network::{ScriptDatabaseAction, ScriptWebSocketAction};
 pub use script::{
-    DynamicScriptRequest, ScriptClipboardAction, ScriptCredentialAction, ScriptFetchAction,
-    ScriptFetchEvent, ScriptFetchOptions, ScriptGeolocationAction, ScriptKind,
+    DynamicScriptRequest, ScriptClipboardAction, ScriptCredentialAction, ScriptDeviceAction,
+    ScriptFetchAction, ScriptFetchEvent, ScriptFetchOptions, ScriptGeolocationAction, ScriptKind,
     ScriptMediaDeviceAction, ScriptNotificationAction, ScriptOutcome, ScriptProtocolHandlerAction,
     ScriptRuntime, ScriptSensorAction, ScriptSpeechAction, ScriptWorkerAction, UserInputEvent,
     UserInputModifiers, UserInputResult, WorkerPortEvent, WorkerRuntime, WorkerRuntimeOutcome,

@@ -2,6 +2,7 @@ mod broadcast_channel;
 mod clipboard;
 mod credential;
 mod database;
+mod device;
 mod document;
 mod fetch;
 mod file_picker;
@@ -37,7 +38,7 @@ use super::{ProtocolError, get_u16, get_u32, get_u64};
 use crate::renderer_protocol::message::NONCE_LENGTH;
 use crate::renderer_protocol::{
     BrowserMessage, BrowsingContextId, ContainmentReport, MAX_CONTROL_PAYLOAD, MAX_FRAME_PAYLOAD,
-    Nonce, RendererDiagnostic, RendererLimits, RendererMessage, RestrictionReport, TestCommand,
+    Nonce, RendererDiagnostic, RendererLimits, RendererMessage, RestrictionReport,
 };
 
 pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>), ProtocolError> {
@@ -131,6 +132,9 @@ pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>),
         BrowserMessage::ClipboardUpdate(update) => {
             return clipboard::encode_update(update).map(|bytes| (0x01f1, bytes));
         }
+        BrowserMessage::DeviceUpdate(update) => {
+            return device::encode_update(update).map(|bytes| (0x0291, bytes));
+        }
         BrowserMessage::CredentialUpdate(update) => {
             return credential::encode_update(update).map(|bytes| (0x0261, bytes));
         }
@@ -150,31 +154,7 @@ pub(super) fn encode_browser(message: &BrowserMessage) -> Result<(u16, Vec<u8>),
             return wake_lock::encode_update(update).map(|bytes| (0x0211, bytes));
         }
         BrowserMessage::Test(command) => {
-            match command {
-                TestCommand::InternalError => payload.push(10),
-                TestCommand::NativeDiagnostics => payload.push(12),
-                TestCommand::DocumentError => payload.push(11),
-                TestCommand::Crash => payload.push(1),
-                TestCommand::Hang => payload.push(2),
-                TestCommand::WriteMalformedFrame => payload.push(3),
-                TestCommand::ProbeRestrictions { loopback_port } => {
-                    payload.push(4);
-                    payload.extend_from_slice(&loopback_port.to_le_bytes());
-                }
-                TestCommand::AccessViolation => payload.push(5),
-                TestCommand::OutOfMemory => payload.push(6),
-                TestCommand::StackOverflow => payload.push(7),
-                TestCommand::DelayCommandRead { millis } => {
-                    payload.push(8);
-                    payload.extend_from_slice(&millis.to_le_bytes());
-                }
-                TestCommand::Padding { bytes } => {
-                    payload.push(9);
-                    payload.extend_from_slice(&bytes.to_le_bytes());
-                    payload.resize(3 + usize::from(*bytes), 0);
-                }
-            }
-            0x8001
+            return Ok((0x8001, test_command::encode(*command)));
         }
     };
     Ok((kind, payload))
@@ -232,6 +212,7 @@ pub(super) fn decode_browser(kind: u16, payload: &[u8]) -> Result<BrowserMessage
         0x01d1 => sensor::decode_update(payload).map(BrowserMessage::SensorUpdate),
         0x01f1 => clipboard::decode_update(payload).map(BrowserMessage::ClipboardUpdate),
         0x0261 => credential::decode_update(payload).map(BrowserMessage::CredentialUpdate),
+        0x0291 => device::decode_update(payload).map(BrowserMessage::DeviceUpdate),
         0x0281 => peer_sockets::decode_update(payload).map(BrowserMessage::PeerSocketUpdate),
         0x0271 => worker_service::decode_update(payload).map(BrowserMessage::WorkerServiceUpdate),
         0x0241 => file_picker::decode_update(payload).map(BrowserMessage::FilePickerUpdate),
@@ -285,6 +266,9 @@ pub(super) fn encode_renderer(message: &RendererMessage) -> Result<(u16, Vec<u8>
         }
         RendererMessage::ClipboardRequest(request) => {
             return clipboard::encode_request(request).map(|bytes| (0x01f0, bytes));
+        }
+        RendererMessage::DeviceRequest(request) => {
+            return device::encode_request(request).map(|bytes| (0x0290, bytes));
         }
         RendererMessage::CredentialRequest(request) => {
             return credential::encode_request(request).map(|bytes| (0x0260, bytes));
@@ -384,6 +368,7 @@ pub(super) fn decode_renderer(kind: u16, payload: &[u8]) -> Result<RendererMessa
         0x01d0 => sensor::decode_request(payload).map(RendererMessage::SensorRequest),
         0x01f0 => clipboard::decode_request(payload).map(RendererMessage::ClipboardRequest),
         0x0260 => credential::decode_request(payload).map(RendererMessage::CredentialRequest),
+        0x0290 => device::decode_request(payload).map(RendererMessage::DeviceRequest),
         0x0280 => peer_sockets::decode_command(payload).map(RendererMessage::PeerSocketCommand),
         0x0270 => {
             worker_service::decode_request(payload).map(RendererMessage::WorkerServiceRequest)

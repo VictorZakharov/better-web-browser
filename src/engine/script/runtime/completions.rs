@@ -1,6 +1,7 @@
 //! Asynchronous Fetch and worker event delivery into the retained realm.
 mod clipboard;
 mod credential;
+mod device;
 mod file_picker;
 #[cfg(windows)]
 mod peer_connections;

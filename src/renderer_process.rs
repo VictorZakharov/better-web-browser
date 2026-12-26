@@ -8,11 +8,12 @@ pub(crate) mod windows;
 
 pub use broker::stream::{SensorDeliveryGate, SensorSinkError};
 pub use broker::{
-    ClipboardUpdateSink, CredentialUpdateSink, DatabaseEventSink, FetchResponseSink,
-    FilePickerUpdateSink, MediaCaptureSink, NavigationBody, NotificationUpdateSink, PeerSocketSink,
-    PermissionUpdateSink, RendererCrashSurface, RendererEvent, RendererExit, RendererExitReason,
-    RendererMemoryEvidence, RendererSession, RendererSnapshot, RendererState, SensorUpdateSink,
-    SpeechUpdateSink, WebSocketEventSink, WorkerServiceSink,
+    ClipboardUpdateSink, CredentialUpdateSink, DatabaseEventSink, DeviceUpdateSink,
+    FetchResponseSink, FilePickerUpdateSink, MediaCaptureSink, NavigationBody,
+    NotificationUpdateSink, PeerSocketSink, PermissionUpdateSink, RendererCrashSurface,
+    RendererEvent, RendererExit, RendererExitReason, RendererMemoryEvidence, RendererSession,
+    RendererSnapshot, RendererState, SensorUpdateSink, SpeechUpdateSink, WebSocketEventSink,
+    WorkerServiceSink,
 };
 pub use launcher::{RendererLaunchOptions, StartupFault};
 

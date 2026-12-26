@@ -93,6 +93,7 @@ pub(super) fn merge_outcome(
     target
         .credential_actions
         .append(&mut source.credential_actions);
+    target.device_actions.append(&mut source.device_actions);
     target
         .file_picker_actions
         .append(&mut source.file_picker_actions);

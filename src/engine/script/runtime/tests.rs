@@ -14,6 +14,7 @@ mod broadcast_channel;
 mod canvas_presentation_native;
 mod clipboard;
 mod credential;
+mod device;
 mod display_capture;
 mod document_lifecycle;
 mod document_profile;

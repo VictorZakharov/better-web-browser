@@ -3,8 +3,8 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `06c44e4cf80ead656caa8429588e2339c2be6fa26d80cf45262dbe6f20a0f8f1`
-- Third-party packages: 364
+- Cargo.lock SHA-256: `da4bfe23cff1f0715559a7a5ff71750a3558dd17028f17e92a65e63a34d9cac4`
+- Third-party packages: 365
 
 | Package | Version | License expression | Source |
 |---|---:|---|---|
@@ -159,7 +159,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `lazy_static` | 1.5.0 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang-nursery/lazy-static.rs) |
 | `leb128` | 0.2.7 | MIT OR Apache-2.0 | [upstream](https://github.com/gimli-rs/leb128) |
 | `lewton` | 0.10.2 | MIT OR Apache-2.0 | [upstream](https://github.com/RustAudio/lewton) |
-| `libc` | 0.2.189 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/libc) |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-lang/libc) |
 | `libloading` | 0.8.9 | ISC | [upstream](https://github.com/nagisa/rust_libloading/) |
 | `libm` | 0.2.16 | MIT | [upstream](https://github.com/rust-lang/compiler-builtins) |
 | `libmimalloc-sys` | 0.1.49 | MIT | [upstream](https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys) |
@@ -189,6 +189,7 @@ This file describes the complete third-party Rust graph linked into the Windows 
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-num/num-complex) |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 | [upstream](https://github.com/jhpratt/num-conv) |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | [upstream](https://github.com/rust-num/num-traits) |
+| `nusb` | 0.2.10 | Apache-2.0 OR MIT | [upstream](https://github.com/kevinmehall/nusb) |
 | `ogg` | 0.8.0 | BSD-3-Clause | [upstream](https://github.com/RustAudio/ogg) |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 | [upstream](https://github.com/matklad/once_cell) |
 | `opus` | 0.4.0 | MIT/Apache-2.0 | [upstream](https://github.com/SpaceManiac/opus-rs) |

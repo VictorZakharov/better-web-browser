@@ -9,6 +9,7 @@ mod clipboard;
 mod codec;
 mod credential;
 mod database;
+mod device;
 mod document;
 mod fetch;
 mod file_picker;
@@ -43,6 +44,13 @@ pub use credential::{
     CredentialValue, MAX_CREDENTIAL_PAYLOAD_BYTES, Requirement,
 };
 pub use database::{DATABASE_RETIRE_CLIENT_PAYLOAD, DatabaseCommand, DatabaseEvent};
+pub use device::{
+    BluetoothAction, BluetoothAttribute, BluetoothDeviceInfo, BluetoothFilter,
+    BluetoothManufacturerFilter, DeviceAction, DeviceErrorName, DeviceEvent, DeviceReply,
+    DeviceRequest, DeviceUpdate, DeviceValue, MAX_DEVICE_PAYLOAD_BYTES, MAX_DEVICE_TRANSFER_BYTES,
+    UsbAction, UsbAlternate, UsbConfiguration, UsbDeviceInfo, UsbEndpoint, UsbEndpointKind,
+    UsbFilter, UsbInterface, UsbRecipient, UsbRequestType, UsbSetup, UsbStatus,
+};
 pub use geolocation::{
     GeolocationAction, GeolocationErrorCode, GeolocationEvent, GeolocationPosition,
     GeolocationRequest, GeolocationUpdate,

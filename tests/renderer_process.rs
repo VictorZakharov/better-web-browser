@@ -28,6 +28,8 @@ mod composited_effects;
 mod crypto;
 #[path = "renderer_process/csp_ordering.rs"]
 mod csp_ordering;
+#[path = "renderer_process/devices.rs"]
+mod devices;
 #[path = "renderer_process/drag_drop.rs"]
 mod drag_drop;
 #[path = "renderer_process/event_notifications.rs"]

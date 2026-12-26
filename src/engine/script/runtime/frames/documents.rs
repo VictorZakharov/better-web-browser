@@ -263,6 +263,7 @@ pub(in crate::engine::script::runtime) fn append(
     outcome
         .credential_actions
         .append(&mut other.credential_actions);
+    outcome.device_actions.append(&mut other.device_actions);
     outcome
         .file_picker_actions
         .append(&mut other.file_picker_actions);

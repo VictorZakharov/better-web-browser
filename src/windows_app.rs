@@ -22,6 +22,7 @@ mod file_picker;
 mod fullscreen;
 mod geolocation;
 mod gpu_composition;
+mod hardware;
 mod incident_log;
 mod media_devices;
 mod memory_preferences;

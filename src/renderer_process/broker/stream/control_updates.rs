@@ -1,8 +1,8 @@
 //! Lossless, bounded control replies from browser services into the renderer.
 
 use crate::renderer_protocol::{
-    ClipboardUpdate, CredentialUpdate, DocumentId, GeolocationUpdate, MediaDeviceUpdate,
-    PermissionUpdate,
+    ClipboardUpdate, CredentialUpdate, DeviceUpdate, DocumentId, GeolocationUpdate,
+    MediaDeviceUpdate, PermissionUpdate,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +82,42 @@ impl ClipboardUpdateSink {
                 Err("renderer clipboard control mailbox is closed".into())
             }
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct DeviceUpdateSink {
+    document: DocumentId,
+    updates: mpsc::SyncSender<DeviceUpdate>,
+    wake: super::super::wake::BrokerWake,
+}
+
+impl DeviceUpdateSink {
+    pub(in crate::renderer_process::broker) fn new(
+        document: DocumentId,
+        updates: mpsc::SyncSender<DeviceUpdate>,
+        wake: super::super::wake::BrokerWake,
+    ) -> Self {
+        Self {
+            document,
+            updates,
+            wake,
+        }
+    }
+
+    /// Gives the update back while the mailbox is full: how fast a device talks is not the
+    /// renderer's fault, so its thread waits. Nothing comes back once the renderer has gone.
+    pub fn try_send(&self, update: DeviceUpdate) -> Result<(), Option<DeviceUpdate>> {
+        if update.document != self.document || update.validate().is_err() {
+            return Err(None);
+        }
+        let result = match self.updates.try_send(update) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(update)) => Err(Some(update)),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(None),
+        };
+        self.wake.notify();
+        result
     }
 }
 

@@ -114,6 +114,9 @@ pub(super) fn finish_host(
         .credential_actions
         .append(&mut state.pending_credential_actions);
     outcome
+        .device_actions
+        .append(&mut state.pending_device_actions);
+    outcome
         .file_picker_actions
         .append(&mut state.pending_file_picker_actions);
     outcome
