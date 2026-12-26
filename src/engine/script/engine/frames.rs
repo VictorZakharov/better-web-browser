@@ -50,6 +50,16 @@ pub(super) type RealmSnapshot = (
 );
 
 impl FrameTree {
+    /// Every document this page has had, including replaced ones that script still holds.
+    pub(super) fn release_documents(&self, scope: &v8::PinScope<'_, '_, ()>) {
+        let documents = std::mem::take(&mut *self.documents.borrow_mut());
+        for document in documents.values() {
+            if let Some(context) = document.to_local(scope) {
+                context.clear_all_slots();
+            }
+        }
+    }
+
     pub(super) fn child_elements(&self, parent_document: NodeId) -> Vec<(NodeId, NodeId)> {
         self.children
             .borrow()

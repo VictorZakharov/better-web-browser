@@ -38,6 +38,7 @@ mod sensor;
 mod speech;
 mod storage_sync;
 mod storage_values;
+mod teardown;
 mod timeouts;
 
 #[test]
