@@ -25,6 +25,19 @@ struct Candidate {
     minor_span: usize,
 }
 
+impl Candidate {
+    fn area(&self, major: usize, minor: usize) -> Area {
+        let (major, major_end) = limits::clamp_area(major, major.saturating_add(self.major_span));
+        let (minor, minor_end) = limits::clamp_area(minor, minor.saturating_add(self.minor_span));
+        Area {
+            major,
+            major_end,
+            minor,
+            minor_end,
+        }
+    }
+}
+
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(super) fn grid_placements(
         &self,
@@ -34,179 +47,20 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         style: &ComputedStyle,
         template: Option<&GridTemplateAreas>,
     ) -> Vec<GridItemPlacement> {
-        let column_flow = style.grid_auto_flow.column;
-        let mut candidates = Vec::new();
-        for child in self.grid_item_nodes(node) {
-            let child_style = self.styles.get(&child);
-            if child_style.display == Display::None
-                || matches!(child_style.position, Position::Absolute | Position::Fixed)
-            {
-                continue;
-            }
-            let area = child_style
-                .grid_area_name
-                .as_ref()
-                .and_then(|name| template?.areas.get(name));
-            let (col, col_span) = area.map_or_else(
-                || {
-                    GridLine::placement(
-                        child_style.grid_column_start,
-                        child_style.grid_column_end,
-                        columns,
-                    )
-                },
-                |area| (Some(area.column), area.column_end - area.column),
-            );
-            let (row, row_span) = area.map_or_else(
-                || GridLine::placement(child_style.grid_row_start, child_style.grid_row_end, rows),
-                |area| (Some(area.row), area.row_end - area.row),
-            );
-            let (major, minor, major_span, minor_span) = if column_flow {
-                (col, row, col_span, row_span)
-            } else {
-                (row, col, row_span, col_span)
-            };
-            candidates.push(Candidate {
-                node: child,
-                major: major.map(|v| v.min(MAX_GRID_TRACKS - 1)),
-                minor: minor.map(|v| v.min(MAX_GRID_TRACKS - 1)),
-                major_span,
-                minor_span,
-            });
-        }
-        let mut minor_count = if column_flow { rows } else { columns }.max(1);
-        for item in &candidates {
-            minor_count = minor_count
-                .max(item.minor.map_or(item.minor_span, |start| {
-                    start.saturating_add(item.minor_span)
-                }))
-                .min(MAX_GRID_TRACKS);
-        }
-        let mut occupied = Vec::<Area>::new();
-        let mut placed = vec![None; candidates.len()];
-        let area = |item: &Candidate, major: usize, minor: usize| {
-            let (major, major_end) =
-                limits::clamp_area(major, major.saturating_add(item.major_span));
-            let (minor, minor_end) =
-                limits::clamp_area(minor, minor.saturating_add(item.minor_span));
-            Area {
-                major,
-                major_end,
-                minor,
-                minor_end,
-            }
-        };
-        // Explicit areas may overlap; every automatic item sees their occupied cells.
-        for (index, item) in candidates.iter().enumerate() {
-            if let (Some(major), Some(minor)) = (item.major, item.minor) {
-                let bounds = area(item, major, minor);
-                occupied.push(bounds);
-                placed[index] = Some(bounds);
-            }
-        }
-        let mut locked_cursors = HashMap::<usize, usize>::new();
-        for (index, item) in candidates.iter().enumerate() {
-            if placed[index].is_some() || item.major.is_none() {
-                continue;
-            }
-            let major = item.major.unwrap();
-            let mut minor = if style.grid_auto_flow.dense {
-                0
-            } else {
-                locked_cursors.get(&major).copied().unwrap_or(0)
-            };
-            loop {
-                let bounds = area(item, major, minor);
-                if let Some(hit) = occupied.iter().find(|hit| hit.intersects(bounds))
-                    && minor < MAX_GRID_TRACKS - 1
-                {
-                    minor = hit.minor_end.min(MAX_GRID_TRACKS - 1).max(minor + 1);
-                    continue;
-                }
-                minor_count = minor_count.max(bounds.minor_end);
-                locked_cursors.insert(major, bounds.minor_end);
-                occupied.push(bounds);
-                placed[index] = Some(bounds);
-                break;
-            }
-        }
-        let (mut cursor_major, mut cursor_minor) = (0usize, 0usize);
-        for (index, item) in candidates.iter().enumerate() {
-            if placed[index].is_some() {
-                continue;
-            }
-            if style.grid_auto_flow.dense {
-                cursor_major = 0;
-                cursor_minor = 0;
-            }
-            if let Some(minor) = item.minor {
-                if minor < cursor_minor {
-                    cursor_major = cursor_major.saturating_add(1).min(MAX_GRID_TRACKS - 1);
-                }
-                cursor_minor = minor;
-            }
-            loop {
-                if item.minor.is_none()
-                    && cursor_minor.saturating_add(item.minor_span) > minor_count
-                {
-                    cursor_minor = 0;
-                    cursor_major = cursor_major.saturating_add(1).min(MAX_GRID_TRACKS - 1);
-                }
-                let bounds = area(item, cursor_major, cursor_minor);
-                if let Some(hit) = occupied.iter().find(|hit| hit.intersects(bounds)) {
-                    // The bounded grid cannot grow another major track. Preserve
-                    // the edge area rather than spinning on a saturated cursor.
-                    if cursor_major == MAX_GRID_TRACKS - 1
-                        && (item.minor.is_some() || hit.minor_end >= minor_count)
-                    {
-                        occupied.push(bounds);
-                        placed[index] = Some(bounds);
-                        break;
-                    }
-                    if item.minor.is_some() && cursor_major < MAX_GRID_TRACKS - 1 {
-                        cursor_major = hit.major_end.min(MAX_GRID_TRACKS - 1).max(cursor_major + 1);
-                        continue;
-                    }
-                    if item.minor.is_none()
-                        && (cursor_major < MAX_GRID_TRACKS - 1
-                            || cursor_minor < minor_count.saturating_sub(1))
-                    {
-                        if hit.minor == 0 && hit.minor_end >= minor_count {
-                            cursor_major = hit
-                                .major_end
-                                .min(MAX_GRID_TRACKS - 1)
-                                .max((cursor_major + 1).min(MAX_GRID_TRACKS - 1));
-                            cursor_minor = 0;
-                        } else {
-                            cursor_minor = hit.minor_end.max(cursor_minor + 1);
-                        }
-                        continue;
-                    }
-                }
-                occupied.push(bounds);
-                placed[index] = Some(bounds);
-                break;
-            }
-        }
-        candidates
+        let flow = style.grid_auto_flow;
+        let candidates = self.grid_candidates(node, [columns, rows], flow.column, template);
+        let minor_count = if flow.column { rows } else { columns };
+        Placer::new(&candidates, minor_count, flow.dense)
+            .place(&candidates)
             .into_iter()
-            .zip(placed)
-            .map(|(item, bounds)| {
-                let bounds = bounds.unwrap();
-                let (column, column_end, row, row_end) = if column_flow {
-                    (
-                        bounds.major,
-                        bounds.major_end,
-                        bounds.minor,
-                        bounds.minor_end,
-                    )
+            .zip(candidates)
+            .map(|(bounds, item)| {
+                let major = (bounds.major, bounds.major_end);
+                let minor = (bounds.minor, bounds.minor_end);
+                let ((column, column_end), (row, row_end)) = if flow.column {
+                    (major, minor)
                 } else {
-                    (
-                        bounds.minor,
-                        bounds.minor_end,
-                        bounds.major,
-                        bounds.major_end,
-                    )
+                    (minor, major)
                 };
                 GridItemPlacement {
                     node: item.node,
@@ -217,6 +71,208 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 }
             })
             .collect()
+    }
+
+    /// The grid's items with the lines and spans their styles or named areas give them.
+    fn grid_candidates(
+        &self,
+        node: &NodeRef,
+        [columns, rows]: [usize; 2],
+        column_flow: bool,
+        template: Option<&GridTemplateAreas>,
+    ) -> Vec<Candidate> {
+        let mut candidates = Vec::new();
+        for child in self.grid_item_nodes(node) {
+            let style = self.styles.get(&child);
+            if style.display == Display::None
+                || matches!(style.position, Position::Absolute | Position::Fixed)
+            {
+                continue;
+            }
+            let area = style
+                .grid_area_name
+                .as_ref()
+                .and_then(|name| template?.areas.get(name));
+            let column = area.map_or_else(
+                || GridLine::placement(style.grid_column_start, style.grid_column_end, columns),
+                |area| (Some(area.column), area.column_end - area.column),
+            );
+            let row = area.map_or_else(
+                || GridLine::placement(style.grid_row_start, style.grid_row_end, rows),
+                |area| (Some(area.row), area.row_end - area.row),
+            );
+            let ((major, major_span), (minor, minor_span)) = if column_flow {
+                (column, row)
+            } else {
+                (row, column)
+            };
+            candidates.push(Candidate {
+                node: child,
+                major: major.map(|v| v.min(MAX_GRID_TRACKS - 1)),
+                minor: minor.map(|v| v.min(MAX_GRID_TRACKS - 1)),
+                major_span,
+                minor_span,
+            });
+        }
+        candidates
+    }
+}
+
+/// The occupied cells of a grid while its items are being placed.
+struct Placer {
+    minor_count: usize,
+    dense: bool,
+    occupied: Vec<Area>,
+    placed: Vec<Option<Area>>,
+}
+
+impl Placer {
+    fn new(items: &[Candidate], minor_count: usize, dense: bool) -> Self {
+        let minor_count = items.iter().fold(minor_count.max(1), |count, item| {
+            let end = item.minor.map_or(item.minor_span, |start| {
+                start.saturating_add(item.minor_span)
+            });
+            count.max(end).min(MAX_GRID_TRACKS)
+        });
+        Self {
+            minor_count,
+            dense,
+            occupied: Vec::new(),
+            placed: vec![None; items.len()],
+        }
+    }
+
+    fn place(mut self, items: &[Candidate]) -> Vec<Area> {
+        // Explicit areas may overlap; every automatic item sees their occupied cells.
+        for (index, item) in items.iter().enumerate() {
+            if let (Some(major), Some(minor)) = (item.major, item.minor) {
+                self.occupy(index, item.area(major, minor));
+            }
+        }
+        self.place_locked(items);
+        let mut cursor = Cursor::default();
+        for (index, item) in items.iter().enumerate() {
+            if self.placed[index].is_some() {
+                continue;
+            }
+            if self.dense {
+                cursor = Cursor::default();
+            }
+            cursor.enter(item);
+            let bounds = self.next_free(item, &mut cursor);
+            self.occupy(index, bounds);
+        }
+        self.placed
+            .into_iter()
+            .map(|bounds| bounds.unwrap())
+            .collect()
+    }
+
+    fn occupy(&mut self, index: usize, bounds: Area) {
+        self.occupied.push(bounds);
+        self.placed[index] = Some(bounds);
+    }
+
+    fn hit(&self, bounds: Area) -> Option<Area> {
+        self.occupied
+            .iter()
+            .find(|hit| hit.intersects(bounds))
+            .copied()
+    }
+
+    /// Places the items whose major line is given and whose minor line is not.
+    fn place_locked(&mut self, items: &[Candidate]) {
+        let mut cursors = HashMap::<usize, usize>::new();
+        for (index, item) in items.iter().enumerate() {
+            let Some(major) = item.major.filter(|_| self.placed[index].is_none()) else {
+                continue;
+            };
+            let mut minor = if self.dense {
+                0
+            } else {
+                cursors.get(&major).copied().unwrap_or(0)
+            };
+            let mut bounds = item.area(major, minor);
+            while let Some(hit) = self.hit(bounds)
+                && minor < MAX_GRID_TRACKS - 1
+            {
+                minor = hit.minor_end.min(MAX_GRID_TRACKS - 1).max(minor + 1);
+                bounds = item.area(major, minor);
+            }
+            self.minor_count = self.minor_count.max(bounds.minor_end);
+            cursors.insert(major, bounds.minor_end);
+            self.occupy(index, bounds);
+        }
+    }
+
+    /// Moves `cursor` to the next area where `item` fits. The bounded grid cannot grow past its
+    /// last major track; an item that finds no room there overlaps rather than spinning on a
+    /// saturated cursor.
+    fn next_free(&self, item: &Candidate, cursor: &mut Cursor) -> Area {
+        loop {
+            if item.minor.is_none()
+                && cursor.minor.saturating_add(item.minor_span) > self.minor_count
+            {
+                cursor.minor = 0;
+                cursor.next_major();
+            }
+            let bounds = item.area(cursor.major, cursor.minor);
+            let Some(hit) = self.hit(bounds) else {
+                return bounds;
+            };
+            if !cursor.step_past(hit, item.minor.is_some(), self.minor_count) {
+                return bounds;
+            }
+        }
+    }
+}
+
+/// Where automatic placement goes on.
+#[derive(Default)]
+struct Cursor {
+    major: usize,
+    minor: usize,
+}
+
+impl Cursor {
+    fn next_major(&mut self) {
+        self.major = self.major.saturating_add(1).min(MAX_GRID_TRACKS - 1);
+    }
+
+    /// Moves to the minor line of an item that has one, on the next major track if it is behind.
+    fn enter(&mut self, item: &Candidate) {
+        if let Some(minor) = item.minor {
+            if minor < self.minor {
+                self.next_major();
+            }
+            self.minor = minor;
+        }
+    }
+
+    /// Moves past an occupied area. Returns false at the edge of the bounded grid.
+    fn step_past(&mut self, hit: Area, fixed_minor: bool, minor_count: usize) -> bool {
+        let last_major = MAX_GRID_TRACKS - 1;
+        let at_edge = self.major == last_major;
+        if at_edge && (fixed_minor || hit.minor_end >= minor_count) {
+            return false;
+        }
+        if fixed_minor {
+            self.major = hit.major_end.min(last_major).max(self.major + 1);
+            return true;
+        }
+        if at_edge && self.minor >= minor_count.saturating_sub(1) {
+            return false;
+        }
+        if hit.minor == 0 && hit.minor_end >= minor_count {
+            self.major = hit
+                .major_end
+                .min(last_major)
+                .max((self.major + 1).min(last_major));
+            self.minor = 0;
+        } else {
+            self.minor = hit.minor_end.max(self.minor + 1);
+        }
+        true
     }
 }
 

@@ -20,88 +20,114 @@ pub(super) fn resolve(items: &[FlexibleSize], available: Option<f32>) -> Vec<f32
     let Some(available) = available else {
         return hypothetical;
     };
-    let growing = hypothetical.iter().sum::<f32>() < available;
-    let factor = |item: &FlexibleSize| if growing { item.grow } else { item.shrink };
-    let mut targets = items.iter().map(|item| item.base).collect::<Vec<_>>();
-    let mut frozen: Vec<_> = items
-        .iter()
-        .zip(&hypothetical)
-        .map(|(item, size)| {
-            factor(item) == 0.0
-                || if growing {
-                    item.base > *size
-                } else {
-                    item.base < *size
-                }
-        })
-        .collect();
-    for (index, fixed) in frozen.iter().enumerate() {
-        if *fixed {
-            targets[index] = hypothetical[index];
-        }
-    }
-    let remaining = |targets: &[f32], frozen: &[bool]| {
-        available
-            - items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| if frozen[i] { targets[i] } else { item.base })
-                .sum::<f32>()
+    let mut line = FlexibleLine {
+        items,
+        available,
+        growing: hypothetical.iter().sum::<f32>() < available,
+        targets: items.iter().map(|item| item.base).collect(),
+        frozen: vec![false; items.len()],
     };
-    let initial = remaining(&targets, &frozen);
+    line.freeze_inflexible(&hypothetical);
+    let initial = line.remaining();
     // Each pass freezes at least one item, even when roundoff makes violations cancel.
     for _ in 0..items.len() {
-        if frozen.iter().all(|fixed| *fixed) {
+        if line.frozen.iter().all(|fixed| *fixed) {
             break;
         }
-        let mut free = remaining(&targets, &frozen);
-        let sum = items
-            .iter()
-            .zip(&frozen)
-            .filter(|(_, fixed)| !**fixed)
-            .map(|(item, _)| factor(item))
-            .sum::<f32>();
+        let mut free = line.remaining();
+        let sum = line.sum_unfrozen(|item| line.factor(item));
         if sum < 1.0 && (initial * sum).abs() < free.abs() {
             free = initial * sum;
         }
-        let weight = items
+        line.distribute(free);
+    }
+    line.targets
+}
+
+/// The items of one line while their final sizes are being found.
+struct FlexibleLine<'a> {
+    items: &'a [FlexibleSize],
+    available: f32,
+    growing: bool,
+    targets: Vec<f32>,
+    frozen: Vec<bool>,
+}
+
+impl FlexibleLine<'_> {
+    fn factor(&self, item: &FlexibleSize) -> f32 {
+        if self.growing { item.grow } else { item.shrink }
+    }
+
+    /// An item's share of the free space: shrinking is also proportional to its base size.
+    fn weight(&self, item: &FlexibleSize) -> f32 {
+        if self.growing {
+            item.grow
+        } else {
+            item.shrink * item.base
+        }
+    }
+
+    fn freeze_inflexible(&mut self, hypothetical: &[f32]) {
+        for (index, (item, size)) in self.items.iter().zip(hypothetical).enumerate() {
+            let violates = if self.growing {
+                item.base > *size
+            } else {
+                item.base < *size
+            };
+            if self.factor(item) == 0.0 || violates {
+                self.frozen[index] = true;
+                self.targets[index] = *size;
+            }
+        }
+    }
+
+    fn remaining(&self) -> f32 {
+        let used = |(index, item): (usize, &FlexibleSize)| {
+            if self.frozen[index] {
+                self.targets[index]
+            } else {
+                item.base
+            }
+        };
+        self.available - self.items.iter().enumerate().map(used).sum::<f32>()
+    }
+
+    fn sum_unfrozen(&self, value: impl Fn(&FlexibleSize) -> f32) -> f32 {
+        self.items
             .iter()
-            .zip(&frozen)
+            .zip(&self.frozen)
             .filter(|(_, fixed)| !**fixed)
-            .map(|(item, _)| {
-                if growing {
-                    item.grow
-                } else {
-                    item.shrink * item.base
-                }
-            })
-            .sum::<f32>();
-        let mut violations = vec![0.0; items.len()];
-        for (index, item) in items.iter().enumerate().filter(|(i, _)| !frozen[*i]) {
+            .map(|(item, _)| value(item))
+            .sum()
+    }
+
+    /// Spreads `free` over the unfrozen items, then freezes those that hit a limit.
+    fn distribute(&mut self, free: f32) {
+        let weight = self.sum_unfrozen(|item| self.weight(item));
+        let mut violations = vec![0.0; self.items.len()];
+        for (index, item) in self.items.iter().enumerate() {
+            if self.frozen[index] {
+                continue;
+            }
             let share = if weight > 0.0 {
-                free * if growing {
-                    item.grow
-                } else {
-                    item.shrink * item.base
-                } / weight
+                free * self.weight(item) / weight
             } else {
                 0.0
             };
             let tentative = item.base + share;
-            targets[index] = item.clamp(tentative);
-            violations[index] = targets[index] - tentative;
+            self.targets[index] = item.clamp(tentative);
+            violations[index] = self.targets[index] - tentative;
         }
         let total: f32 = violations.iter().sum();
-        for (index, violation) in violations.iter().enumerate() {
+        for (frozen, violation) in self.frozen.iter_mut().zip(violations) {
             if total.abs() < 0.001
-                || (total > 0.0 && *violation > 0.0)
-                || (total < 0.0 && *violation < 0.0)
+                || (total > 0.0 && violation > 0.0)
+                || (total < 0.0 && violation < 0.0)
             {
-                frozen[index] = true;
+                *frozen = true;
             }
         }
     }
-    targets
 }
 
 #[cfg(test)]

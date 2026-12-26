@@ -38,21 +38,11 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 bottom = bottom.max(extent.min(clip_bottom));
                 continue;
             }
-            // Negative-side overflow is not reachable by downward viewport scrolling.
-            let counted = bounds.filter(|rect| rect.right() > 0.0 && rect.bottom().is_finite());
-            if let Some(rect) = counted {
-                bottom = bottom.max(rect.bottom().min(clip_bottom));
+            let counted = bounds.and_then(counted_bottom);
+            if let Some(own_bottom) = counted {
+                bottom = bottom.max(own_bottom.min(clip_bottom));
             }
-            // Root/body overflow propagates to the viewport. In particular,
-            // overflow-x:hidden can compute overflow-y to auto; the latter
-            // must retain the document's vertical scrollable extent.
-            // https://drafts.csswg.org/css-overflow-3/#overflow-viewport
-            let clips_descendants = if matches!(node.tag_name(), Some("html" | "body")) {
-                matches!(style.overflow_axes().1, Overflow::Hidden | Overflow::Clip)
-            } else {
-                style.overflow_axes().1 != Overflow::Visible
-            };
-            let child_clip = if clips_descendants {
+            let child_clip = if clips_descendants(&node, style) {
                 if counted.is_some() {
                     // Descendants are clipped to a bottom this box already counted.
                     continue;
@@ -65,13 +55,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             if node.tag_name() == Some("select") {
                 continue;
             }
-            let child = |child: &NodeRef| (child.clone(), child_clip);
-            match self.styles.retained_children(&node) {
-                Some(children) => pending.extend(children.iter().map(child)),
-                None => pending.extend(self.styles.children(&node).iter().map(child)),
-            }
+            self.push_overflow_children(&mut pending, &node, child_clip);
         }
         bottom
+    }
+
+    fn push_overflow_children(
+        &self,
+        pending: &mut Vec<(NodeRef, f32)>,
+        node: &NodeRef,
+        clip_bottom: f32,
+    ) {
+        let child = |child: &NodeRef| (child.clone(), clip_bottom);
+        match self.styles.retained_children(node) {
+            Some(children) => pending.extend(children.iter().map(child)),
+            None => pending.extend(self.styles.children(node).iter().map(child)),
+        }
     }
 
     /// The overflow bottom of a subtree this output placed by replaying a retained layout,
@@ -101,6 +100,26 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             },
         );
         Some(bottom)
+    }
+}
+
+/// The bottom a box adds to the scrollable overflow. Negative-side overflow is not reachable by
+/// downward viewport scrolling.
+fn counted_bottom(rect: &RectF) -> Option<f32> {
+    let bottom = rect.bottom();
+    (rect.right() > 0.0 && bottom.is_finite()).then_some(bottom)
+}
+
+/// Root/body overflow propagates to the viewport. In particular,
+/// overflow-x:hidden can compute overflow-y to auto; the latter
+/// must retain the document's vertical scrollable extent.
+/// https://drafts.csswg.org/css-overflow-3/#overflow-viewport
+fn clips_descendants(node: &NodeRef, style: &ComputedStyle) -> bool {
+    let overflow = style.overflow_axes().1;
+    if matches!(node.tag_name(), Some("html" | "body")) {
+        matches!(overflow, Overflow::Hidden | Overflow::Clip)
+    } else {
+        overflow != Overflow::Visible
     }
 }
 

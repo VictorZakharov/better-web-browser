@@ -33,10 +33,7 @@ impl DetachedBox {
         viewport: [f32; 3],
         invalidation: &RenderInvalidation,
     ) -> Option<Self> {
-        if !invalidation.impact.is_style_only()
-            || invalidation.impact.affects_intrinsic_size()
-            || invalidation.rebuild_style_rules
-            || !invalidation.removed_nodes.is_empty()
+        if !restyles_only(invalidation)
             || page.has_deferred_styles()
             || (Node::any_fullscreen_elements()
                 && Node::shadow_including_descendants(&page.dom.document)
@@ -102,9 +99,7 @@ impl DetachedBox {
                 ..fixed_layers::OutputRequest::geometry()
             },
         );
-        if !layer.sticky_offsets.is_empty()
-            || !layer.omitted_contents.is_empty()
-            || !layer.scroll_boxes.is_empty()
+        if !is_plain(&layer)
             || !layer.node_bounds.contains_key(&self.root.id())
             || !layer
                 .node_bounds
@@ -134,20 +129,16 @@ impl DetachedBox {
         let placed = styles.styles.get(&self.root.id()).is_some_and(|style| {
             style.position == Position::Absolute
                 && style.display != Display::None
-                && (style.left != Length::Auto || style.right != Length::Auto)
-                && (style.top != Length::Auto || style.bottom != Length::Auto)
+                && fixed_layers::has_inset_on_each_axis(style)
         });
         placed
             && std::iter::successors(Node::composed_parent(&self.root), Node::composed_parent)
                 .filter(|ancestor| ancestor.element().is_some())
                 .all(|ancestor| {
-                    styles.styles.get(&ancestor.id()).is_some_and(|style| {
-                        style.display == Display::Block
-                            && style.position == Position::Static
-                            && style.zoom == 1.0
-                            && !style.has_transform()
-                            && !style.establishes_fixed_position_containing_block()
-                    })
+                    styles
+                        .styles
+                        .get(&ancestor.id())
+                        .is_some_and(|style| passes_through(style))
                 })
     }
 
@@ -170,6 +161,29 @@ impl DetachedBox {
         }
         Some(members)
     }
+}
+
+fn restyles_only(invalidation: &RenderInvalidation) -> bool {
+    invalidation.impact.is_style_only()
+        && !invalidation.impact.affects_intrinsic_size()
+        && !invalidation.rebuild_style_rules
+        && invalidation.removed_nodes.is_empty()
+}
+
+/// Whether a layout has nothing but boxes and text to hand over.
+fn is_plain(layer: &LayoutOutput) -> bool {
+    layer.sticky_offsets.is_empty()
+        && layer.omitted_contents.is_empty()
+        && layer.scroll_boxes.is_empty()
+}
+
+/// Whether an absolutely positioned box inside a box of this style is placed as if in its parent.
+fn passes_through(style: &ComputedStyle) -> bool {
+    style.display == Display::Block
+        && style.position == Position::Static
+        && style.zoom == 1.0
+        && !style.has_transform()
+        && !style.establishes_fixed_position_containing_block()
 }
 
 #[cfg(test)]

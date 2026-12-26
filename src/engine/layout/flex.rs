@@ -1,3 +1,5 @@
+mod alignment;
+mod children;
 mod column;
 mod flexible_lengths;
 mod flow;
@@ -5,6 +7,8 @@ mod intrinsic;
 mod item;
 
 use super::*;
+use children::AnonymousRun;
+pub(super) use children::has_rendered_text;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct CrossConstraints {
@@ -31,62 +35,25 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         cross: CrossConstraints,
         style: &ComputedStyle,
     ) -> f32 {
-        let composed_children = self.box_children(node);
+        let containing_block = InlineContainingBlock {
+            width,
+            height: containing_height,
+        };
         let mut items = Vec::new();
-        let mut anonymous_atoms = Vec::new();
-        let mut pending_space = None;
-        for child in composed_children {
-            if child.element().is_none() {
-                if matches!(&child.data, NodeData::Text(text) | NodeData::Cdata(text) if has_rendered_text(&text.borrow()))
-                {
-                    self.collect_inline_root(
-                        &child,
-                        &mut anonymous_atoms,
-                        &mut pending_space,
-                        false,
-                        InlineContainingBlock {
-                            width,
-                            height: containing_height,
-                        },
-                    );
-                }
+        let mut text = AnonymousRun::default();
+        for child in self.box_children(node) {
+            if self.collect_flex_text(&child, &mut text, containing_block) {
                 continue;
             }
-            if !anonymous_atoms.is_empty() {
-                let atoms = std::mem::take(&mut anonymous_atoms);
+            if let Some(atoms) = text.take() {
                 items.push(self.anonymous_flex_item(atoms, width));
-                pending_space = None;
             }
-            let child_style = self.styles.get(&child).clone();
-            if child_style.display == Display::None {
-                continue;
-            }
-            if matches!(child_style.position, Position::Absolute | Position::Fixed) {
-                // Positioned children are installed by layout_block after the flex
-                // container's padding-box block size is known.
-                continue;
-            } else {
-                let child_style = self.styles.get(&child).clone();
-                items.push(FlexItem {
-                    basis: if style.flex_direction.is_row() {
-                        self.flex_item_basis(&child, &child_style, width)
-                    } else {
-                        // In a column, flex-basis is a height, not a width.
-                        let mut cross_style = child_style.clone();
-                        cross_style.flex_basis = Length::Auto;
-                        self.flex_item_basis(&child, &cross_style, width)
-                    },
-                    grow: child_style.flex_grow,
-                    shrink: child_style.flex_shrink,
-                    margin_start_auto: child_style.margin.left == Length::Auto,
-                    margin_end_auto: child_style.margin.right == Length::Auto,
-                    node: Some(child),
-                    anonymous_atoms: Vec::new(),
-                });
+            if self.is_flex_item(&child) {
+                items.push(self.element_flex_item(child, width, style));
             }
         }
-        if !anonymous_atoms.is_empty() {
-            items.push(self.anonymous_flex_item(anonymous_atoms, width));
+        if let Some(atoms) = text.take() {
+            items.push(self.anonymous_flex_item(atoms, width));
         }
         if items.is_empty() {
             return y;
@@ -99,6 +66,32 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             FlexDirection::Row | FlexDirection::RowReverse => {
                 self.layout_flex_rows(&items, x, y, width, containing_height, cross, style)
             }
+        }
+    }
+
+    fn element_flex_item(
+        &mut self,
+        node: NodeRef,
+        width: f32,
+        container_style: &ComputedStyle,
+    ) -> FlexItem {
+        let style = self.styles.get(&node);
+        let basis = if container_style.flex_direction.is_row() {
+            self.flex_item_basis(&node, style, width)
+        } else {
+            // In a column, flex-basis is a height, not a width.
+            let mut cross_style = style.clone();
+            cross_style.flex_basis = Length::Auto;
+            self.flex_item_basis(&node, &cross_style, width)
+        };
+        FlexItem {
+            basis,
+            grow: style.flex_grow,
+            shrink: style.flex_shrink,
+            margin_start_auto: style.margin.left == Length::Auto,
+            margin_end_auto: style.margin.right == Length::Auto,
+            node: Some(node),
+            anonymous_atoms: Vec::new(),
         }
     }
 
@@ -168,11 +161,4 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         basis
     }
-}
-
-/// Only document white space (not U+00A0) collapses away between flex items; a run of
-/// `&nbsp;` forms an anonymous flex item. https://drafts.csswg.org/css-flexbox-1/#flex-items
-pub(super) fn has_rendered_text(text: &str) -> bool {
-    text.chars()
-        .any(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
 }

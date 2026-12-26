@@ -38,72 +38,17 @@ impl LayoutOutput {
 
     pub fn point_in_scroll_clips(&self, node: &NodeRef, x: f32, y: f32) -> bool {
         for parent in std::iter::successors(Some(node.clone()), Node::composed_parent) {
-            if let Some(clip) = self.clip_paths.get(&parent.id()) {
-                let Some(raw) = self.node_bounds.get(&parent.id()) else {
-                    continue;
-                };
-                let Some(visual) = self.visual_rect(&parent) else {
-                    continue;
-                };
-                if let Some(inside) = self.transformed.clips.contains(
-                    parent.id(),
-                    x - visual.x + raw.x,
-                    y - visual.y + raw.y,
-                    true,
-                    true,
-                ) {
-                    if !inside {
-                        return false;
-                    }
-                } else {
-                    let visual_clip = RectF {
-                        x: clip.x + visual.x - raw.x,
-                        y: clip.y + visual.y - raw.y,
-                        ..*clip
-                    };
-                    if x < visual_clip.x
-                        || x >= visual_clip.right()
-                        || y < visual_clip.y
-                        || y >= visual_clip.bottom()
-                    {
-                        return false;
-                    }
-                }
+            // An ancestor without geometry clips nothing.
+            match self.clip_path_contains(&parent, x, y) {
+                Some(true) => {}
+                Some(false) => return false,
+                None => continue,
             }
-            if parent.id() == node.id() {
-                if parent.is_popover_open() {
-                    break;
-                }
-                continue;
-            }
-            if let Some(scroll) = self.scroll_boxes.get(&parent.id()) {
-                let Some(raw) = self.node_bounds.get(&parent.id()) else {
-                    continue;
-                };
-                let Some(visual) = self.visual_rect(&parent) else {
-                    continue;
-                };
-                if let Some(inside) = self.transformed.ports.contains(
-                    parent.id(),
-                    x - visual.x + raw.x,
-                    y - visual.y + raw.y,
-                    scroll.clip_x,
-                    scroll.clip_y,
-                ) {
-                    if !inside {
-                        return false;
-                    }
-                } else {
-                    let port = RectF {
-                        x: scroll.port.x + visual.x - raw.x,
-                        y: scroll.port.y + visual.y - raw.y,
-                        ..scroll.port
-                    };
-                    if (scroll.clip_x && (x < port.x || x >= port.right()))
-                        || (scroll.clip_y && (y < port.y || y >= port.bottom()))
-                    {
-                        return false;
-                    }
+            if parent.id() != node.id() {
+                match self.scroll_port_contains(&parent, x, y) {
+                    Some(true) => {}
+                    Some(false) => return false,
+                    None => continue,
                 }
             }
             if parent.is_popover_open() {
@@ -111,5 +56,55 @@ impl LayoutOutput {
             }
         }
         true
+    }
+
+    /// Whether the point is inside the node's clip path, if it has one. `None` when the node's
+    /// place is unknown.
+    fn clip_path_contains(&self, node: &NodeRef, x: f32, y: f32) -> Option<bool> {
+        let Some(clip) = self.clip_paths.get(&node.id()) else {
+            return Some(true);
+        };
+        let raw = self.node_bounds.get(&node.id())?;
+        let visual = self.visual_rect(node)?;
+        let (local_x, local_y) = (x - visual.x + raw.x, y - visual.y + raw.y);
+        let transformed = self
+            .transformed
+            .clips
+            .contains(node.id(), local_x, local_y, true, true);
+        Some(transformed.unwrap_or_else(|| {
+            let clip = displaced(*clip, *raw, visual);
+            !(x < clip.x || x >= clip.right() || y < clip.y || y >= clip.bottom())
+        }))
+    }
+
+    /// Whether the point is inside the node's scrollport on the axes it clips, if it has one.
+    /// `None` when the node's place is unknown.
+    fn scroll_port_contains(&self, node: &NodeRef, x: f32, y: f32) -> Option<bool> {
+        let Some(scroll) = self.scroll_boxes.get(&node.id()) else {
+            return Some(true);
+        };
+        let raw = self.node_bounds.get(&node.id())?;
+        let visual = self.visual_rect(node)?;
+        let transformed = self.transformed.ports.contains(
+            node.id(),
+            x - visual.x + raw.x,
+            y - visual.y + raw.y,
+            scroll.clip_x,
+            scroll.clip_y,
+        );
+        Some(transformed.unwrap_or_else(|| {
+            let port = displaced(scroll.port, *raw, visual);
+            !(scroll.clip_x && (x < port.x || x >= port.right()))
+                && !(scroll.clip_y && (y < port.y || y >= port.bottom()))
+        }))
+    }
+}
+
+/// Moves a layout-space rectangle of a box to where scrolling has put that box.
+fn displaced(rect: RectF, raw: RectF, visual: RectF) -> RectF {
+    RectF {
+        x: rect.x + visual.x - raw.x,
+        y: rect.y + visual.y - raw.y,
+        ..rect
     }
 }

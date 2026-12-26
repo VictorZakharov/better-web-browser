@@ -263,7 +263,23 @@ impl<'a> BoxTree<'a> {
             display,
             Display::Table | Display::InlineTable | Display::TableRow
         ) || row_group(display);
-        // Insignificant inter-table whitespace does not create empty rows/cells.
+        let children = self.without_table_spaces(children, tabular);
+        let mut output = Vec::new();
+        let mut run = Vec::new();
+        for child in children {
+            if needs_wrapper(display, self.role(&child)) {
+                run.push(child);
+            } else {
+                self.flush(parent, display, &mut run, &mut output);
+                output.push(child);
+            }
+        }
+        self.flush(parent, display, &mut run, &mut output);
+        output
+    }
+
+    /// Insignificant inter-table whitespace does not create empty rows/cells.
+    fn without_table_spaces(&self, children: Vec<NodeRef>, tabular: bool) -> Vec<NodeRef> {
         let proper = |n: &NodeRef| internal(self.role(n)) || self.role(n) == Display::TableCaption;
         let mut filtered = Vec::new();
         let mut spaces = Vec::new();
@@ -282,26 +298,7 @@ impl<'a> BoxTree<'a> {
         if !(tabular && filtered.last().is_none_or(proper)) {
             filtered.append(&mut spaces);
         }
-        children = filtered;
-        let mut output = Vec::new();
-        let mut run = Vec::new();
-        for child in children {
-            let role = self.role(&child);
-            let needs_wrapper = match display {
-                Display::Table | Display::InlineTable => !proper_table_child(role),
-                Display::TableRow => role != Display::TableCell,
-                _ if row_group(display) => role != Display::TableRow,
-                _ => internal(role) || role == Display::TableCaption,
-            };
-            if needs_wrapper {
-                run.push(child);
-            } else {
-                self.flush(parent, display, &mut run, &mut output);
-                output.push(child);
-            }
-        }
-        self.flush(parent, display, &mut run, &mut output);
-        output
+        filtered
     }
 
     fn flush(
@@ -372,6 +369,15 @@ fn internal(display: Display) -> bool {
         display,
         Display::TableRow | Display::TableCell | Display::TableColumn | Display::TableColumnGroup
     ) || row_group(display)
+}
+/// Whether a child of this role needs an anonymous table box around it inside `parent`.
+fn needs_wrapper(parent: Display, role: Display) -> bool {
+    match parent {
+        Display::Table | Display::InlineTable => !proper_table_child(role),
+        Display::TableRow => role != Display::TableCell,
+        _ if row_group(parent) => role != Display::TableRow,
+        _ => internal(role) || role == Display::TableCaption,
+    }
 }
 fn proper_table_child(display: Display) -> bool {
     internal(display) && display != Display::TableCell || display == Display::TableCaption
