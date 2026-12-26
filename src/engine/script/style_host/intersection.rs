@@ -63,31 +63,15 @@ pub(in crate::engine::script) fn calculate(
         state.flush_layout_for(Some(node.clone()), false);
     }
     let explicit = root.as_ref().filter(|node| node.element().is_some());
-    let mut root_scroll = true;
-    let mut root_rect = RectF {
-        x: 0.0,
-        y: 0.0,
-        width: state.media_environment.viewport_width,
-        height: state.media_environment.viewport_height,
+    let mut valid = root.as_ref().is_none_or(|root| is_usable_root(state, root));
+    let (mut root_rect, root_scroll) = match explicit {
+        Some(root) => {
+            let (rect, scrolls) = element_root(state, root);
+            valid &= rect.is_some();
+            (rect.unwrap_or_default(), scrolls)
+        }
+        None => (viewport(state), true),
     };
-    let mut valid = root.as_ref().is_none_or(|root| state.is_connected(root));
-    if root
-        .as_ref()
-        .is_some_and(|root| matches!(root.data, NodeData::Document))
-    {
-        valid &= root
-            .as_ref()
-            .is_some_and(|root| root.id() == state.document.id());
-    }
-    if let Some(root) = explicit {
-        let scroll = state.scroll_boxes.get(&root.id()).copied();
-        root_scroll = scroll.is_some_and(|s| s.scroll_x || s.scroll_y);
-        let rect = scroll.map(clip_box).or_else(|| bounds(state, root));
-        valid &= rect.is_some();
-        root_rect = rect
-            .map(|rect| viewport_rect(state, root, rect))
-            .unwrap_or_default();
-    }
     let mut target_rect = RectF::default();
     let mut clips = Vec::new();
     valid &= target.as_ref().is_some_and(|node| state.is_connected(node));
@@ -98,44 +82,7 @@ pub(in crate::engine::script) fn calculate(
             target_rect = viewport_rect(state, &target, rect);
             let chain = containing_blocks(state, &target);
             valid &= explicit.is_none_or(|root| chain.iter().any(|node| node.id() == root.id()));
-            let (version, mut styles) = state.take_offset_parent_styles();
-            for ancestor in chain {
-                if explicit.is_some_and(|root| ancestor.id() == root.id()) {
-                    break;
-                }
-                if let Some(scroll) = state.scroll_boxes.get(&ancestor.id()).copied() {
-                    let rect = viewport_rect(state, &ancestor, clip_box(scroll));
-                    clips.push(Clip {
-                        rect,
-                        x: scroll.clip_x,
-                        y: scroll.clip_y,
-                        scroll: scroll.scroll_x || scroll.scroll_y,
-                    });
-                }
-                let shape = styles.computed_style_for_node(&ancestor).and_then(|style| {
-                    let border = bounds(state, &ancestor)?;
-                    let inset = style.clip_path.clone().inset(
-                        border.width,
-                        border.height,
-                        style.font_size,
-                    )?;
-                    Some(border.inset(inset))
-                });
-                if let Some(shape) = shape {
-                    // A scroll container's basic-shape clip is part of the clip
-                    // expanded by scrollMargin; a non-scrolling clip is not.
-                    clips.push(Clip {
-                        rect: viewport_rect(state, &ancestor, shape),
-                        x: true,
-                        y: true,
-                        scroll: state
-                            .scroll_boxes
-                            .get(&ancestor.id())
-                            .is_some_and(|box_| box_.scroll_x || box_.scroll_y),
-                    });
-                }
-            }
-            state.offset_parent_styles = Some((version, styles));
+            clips = ancestor_clips(state, chain, explicit);
         }
     }
     if !valid {
@@ -149,6 +96,78 @@ pub(in crate::engine::script) fn calculate(
         root_scroll,
         clips,
     }
+}
+
+fn viewport(state: &HostState) -> RectF {
+    RectF {
+        x: 0.0,
+        y: 0.0,
+        width: state.media_environment.viewport_width,
+        height: state.media_environment.viewport_height,
+    }
+}
+
+/// A document can only be the root of its own observers.
+fn is_usable_root(state: &HostState, root: &NodeRef) -> bool {
+    state.is_connected(root)
+        && (!matches!(root.data, NodeData::Document) || root.id() == state.document.id())
+}
+
+/// The root rectangle of an element, if it has a box, and whether it scrolls.
+fn element_root(state: &mut HostState, root: &NodeRef) -> (Option<RectF>, bool) {
+    let scroll = state.scroll_boxes.get(&root.id()).copied();
+    let rect = scroll.map(clip_box).or_else(|| bounds(state, root));
+    (
+        rect.map(|rect| viewport_rect(state, root, rect)),
+        scroll.is_some_and(|s| s.scroll_x || s.scroll_y),
+    )
+}
+
+/// The clips of the containing blocks inside the root.
+fn ancestor_clips(
+    state: &mut HostState,
+    chain: Vec<NodeRef>,
+    explicit: Option<&NodeRef>,
+) -> Vec<Clip> {
+    let mut clips = Vec::new();
+    let (version, mut styles) = state.take_offset_parent_styles();
+    for ancestor in chain {
+        if explicit.is_some_and(|root| ancestor.id() == root.id()) {
+            break;
+        }
+        let scroll_box = state.scroll_boxes.get(&ancestor.id()).copied();
+        let scrolls = scroll_box.is_some_and(|scroll| scroll.scroll_x || scroll.scroll_y);
+        if let Some(scroll) = scroll_box {
+            let rect = viewport_rect(state, &ancestor, clip_box(scroll));
+            clips.push(Clip {
+                rect,
+                x: scroll.clip_x,
+                y: scroll.clip_y,
+                scroll: scrolls,
+            });
+        }
+        let shape = styles.computed_style_for_node(&ancestor).and_then(|style| {
+            let border = bounds(state, &ancestor)?;
+            let inset =
+                style
+                    .clip_path
+                    .clone()
+                    .inset(border.width, border.height, style.font_size)?;
+            Some(border.inset(inset))
+        });
+        if let Some(shape) = shape {
+            // A scroll container's basic-shape clip is part of the clip
+            // expanded by scrollMargin; a non-scrolling clip is not.
+            clips.push(Clip {
+                rect: viewport_rect(state, &ancestor, shape),
+                x: true,
+                y: true,
+                scroll: scrolls,
+            });
+        }
+    }
+    state.offset_parent_styles = Some((version, styles));
+    clips
 }
 
 fn clip_box(scroll: crate::engine::layout::ScrollBox) -> RectF {

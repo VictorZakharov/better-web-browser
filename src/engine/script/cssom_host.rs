@@ -15,60 +15,71 @@ pub(super) fn cssom_host_call(
     if let Some(value) = owned::call(operation, args, state)? {
         return Ok(Some(value));
     }
-    match operation {
-        "stylesheetLayerNames" => {
-            let prelude = argument_string(args, 1)?;
-            let block = matches!(args.get(2), Some(JsValue::Boolean(true)));
-            return Ok(Some(
-                crate::engine::css::cssom_layer_names(&prelude, block)
-                    .map(|names| JsValue::Array(names.into_iter().map(js_string).collect()))
-                    .unwrap_or_else(JsValue::null),
-            ));
-        }
-        "stylesheetScopeBoundaries" => {
-            let prelude = argument_string(args, 1)?;
-            return Ok(Some(
-                crate::engine::css::stylesheet::scope_boundary_text(&prelude)
-                    .map(|(start, end)| {
-                        JsValue::Array(vec![
-                            start.map_or_else(JsValue::null, js_string),
-                            end.map_or_else(JsValue::null, js_string),
-                        ])
-                    })
-                    .unwrap_or_else(JsValue::null),
-            ));
-        }
-        "stylesheetSource" => {
-            let url = argument_string(args, 1)?;
-            let url = url.split('#').next().unwrap_or(&url);
-            return Ok(Some(
-                state
-                    .stylesheet_sources
-                    .iter()
-                    .rev()
-                    .find(|source| source.url() == url)
-                    .map_or_else(JsValue::null, |source| js_string(source.source.clone())),
-            ));
-        }
-        "stylesheetSameOrigin" => {
-            let url = argument_string(args, 1)?;
-            let url = url.split('#').next().unwrap_or(&url);
-            // A same-origin request can redirect to a cross-origin CSS response. Rule
-            // access follows the response origin, not the link's original href.
-            let final_url = state
-                .stylesheet_sources
-                .iter()
-                .rev()
-                .find(|source| source.url() == url)
-                .map_or(url, |source| source.base_url.as_str());
-            let same_origin = crate::fetch::Origin::parse(final_url)
-                .map(|origin| origin.is_same_origin(&state.document_origin))
-                .unwrap_or(false);
-            return Ok(Some(JsValue::from(same_origin)));
-        }
-        "adoptedStyleSheetsSet" => {}
+    let value = match operation {
+        "stylesheetLayerNames" => layer_names(args),
+        "stylesheetScopeBoundaries" => scope_boundaries(args),
+        "stylesheetSource" => stylesheet_source(args, state),
+        "stylesheetSameOrigin" => stylesheet_same_origin(args, state),
+        "adoptedStyleSheetsSet" => set_adopted_stylesheets(args, state),
         _ => return Ok(None),
-    }
+    };
+    value.map(Some)
+}
+
+fn layer_names(args: &[JsValue]) -> JsResult<JsValue> {
+    let prelude = argument_string(args, 1)?;
+    let block = matches!(args.get(2), Some(JsValue::Boolean(true)));
+    Ok(crate::engine::css::cssom_layer_names(&prelude, block)
+        .map(|names| JsValue::Array(names.into_iter().map(js_string).collect()))
+        .unwrap_or_else(JsValue::null))
+}
+
+fn scope_boundaries(args: &[JsValue]) -> JsResult<JsValue> {
+    let prelude = argument_string(args, 1)?;
+    Ok(
+        crate::engine::css::stylesheet::scope_boundary_text(&prelude)
+            .map(|(start, end)| {
+                JsValue::Array(vec![
+                    start.map_or_else(JsValue::null, js_string),
+                    end.map_or_else(JsValue::null, js_string),
+                ])
+            })
+            .unwrap_or_else(JsValue::null),
+    )
+}
+
+/// The newest style sheet loaded from `url`, whose fragment is ignored.
+fn loaded_stylesheet<'a>(
+    state: &'a HostState,
+    url: &str,
+) -> Option<&'a crate::engine::css::StylesheetSource> {
+    state
+        .stylesheet_sources
+        .iter()
+        .rev()
+        .find(|source| source.url() == url)
+}
+
+fn stylesheet_source(args: &[JsValue], state: &HostState) -> JsResult<JsValue> {
+    let url = argument_string(args, 1)?;
+    let url = url.split('#').next().unwrap_or(&url);
+    Ok(loaded_stylesheet(state, url)
+        .map_or_else(JsValue::null, |source| js_string(source.source.clone())))
+}
+
+fn stylesheet_same_origin(args: &[JsValue], state: &HostState) -> JsResult<JsValue> {
+    let url = argument_string(args, 1)?;
+    let url = url.split('#').next().unwrap_or(&url);
+    // A same-origin request can redirect to a cross-origin CSS response. Rule
+    // access follows the response origin, not the link's original href.
+    let final_url = loaded_stylesheet(state, url).map_or(url, |source| source.base_url.as_str());
+    let same_origin = crate::fetch::Origin::parse(final_url)
+        .map(|origin| origin.is_same_origin(&state.document_origin))
+        .unwrap_or(false);
+    Ok(JsValue::from(same_origin))
+}
+
+fn set_adopted_stylesheets(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
     let Some(root) = state.node(argument_id(args, 1)) else {
         return Err(JsNativeError::typ()
             .with_message("adoptedStyleSheets requires a document or shadow root")
@@ -112,7 +123,7 @@ pub(super) fn cssom_host_call(
         root.set_adopted_stylesheets(sheets);
         state.record_mutation(Some(&root), MutationKind::Stylesheet);
     }
-    Ok(Some(JsValue::undefined()))
+    Ok(JsValue::undefined())
 }
 
 fn adopted_sheet_payloads(value: Option<&JsValue>) -> JsResult<Vec<AdoptedStyleSheet>> {

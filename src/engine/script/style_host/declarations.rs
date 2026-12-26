@@ -2,6 +2,36 @@
 use super::*;
 use crate::engine::css::cssom::declarations;
 
+/// Operations on a property or value pair.
+pub(super) fn pair_call(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue>> {
+    let answer: fn(&str, &str) -> JsValue = match operation {
+        "cssDeclarationValue" => |property, value| {
+            declarations::value(property, value).map_or(JsValue::null(), JsValue::from)
+        },
+        "cssDeclarationExpansion" => |property, value| {
+            JsValue::Array(
+                declarations::expand(property, value)
+                    .into_iter()
+                    .map(|(name, value)| JsValue::Array(vec![name.into(), value.into()]))
+                    .collect(),
+            )
+        },
+        "cssFontVariantValue" => {
+            |ligatures, numeric| declarations::font_variant_value(ligatures, numeric).into()
+        }
+        "cssSupportsDeclaration" => |property, value| {
+            JsValue::from(crate::engine::css::supports::supports_declaration_value(
+                property, value,
+            ))
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(answer(
+        &argument_string(args, 1)?,
+        &argument_string(args, 2)?,
+    )))
+}
+
 pub(super) fn call(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue>> {
     Ok(Some(match operation {
         "cssFontLonghands" => JsValue::Array(
@@ -15,20 +45,6 @@ pub(super) fn call(operation: &str, args: &[JsValue]) -> JsResult<Option<JsValue
                 .map(|index| argument_string(args, index))
                 .collect::<JsResult<Vec<_>>>()?;
             declarations::fonts::serialize(&values).into()
-        }
-        "cssDeclarationExpansion" => JsValue::Array(
-            declarations::expand(&argument_string(args, 1)?, &argument_string(args, 2)?)
-                .into_iter()
-                .map(|(name, value)| JsValue::Array(vec![name.into(), value.into()]))
-                .collect(),
-        ),
-        "cssFontVariantValue" => {
-            declarations::font_variant_value(&argument_string(args, 1)?, &argument_string(args, 2)?)
-                .into()
-        }
-        "cssDeclarationValue" => {
-            declarations::value(&argument_string(args, 1)?, &argument_string(args, 2)?)
-                .map_or(JsValue::null(), JsValue::from)
         }
         "cssDeclarationList" => JsValue::Array(
             declarations::list(
