@@ -156,18 +156,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                     blur,
                     color,
                 } => {
-                    if let Some(index) = only_image(&self.output.items[start..]) {
-                        let index = start + index;
-                        let mut shadow = blurred(&self.output.items[index], blur, Some(color));
-                        if let DisplayItem::Image { rect, .. } = &mut shadow {
-                            rect.x += offset[0];
-                            rect.y += offset[1];
-                        }
-                        self.output.items.insert(index, shadow);
-                    }
+                    self.insert_image_shadow(start, offset, blur, color);
                 }
             }
         }
+    }
+
+    /// Paints the shadow of the range's image under it, if the range is a single image.
+    fn insert_image_shadow(&mut self, start: usize, offset: [f32; 2], blur: f32, color: Color) {
+        let Some(index) = only_image(&self.output.items[start..]) else {
+            return;
+        };
+        let index = start + index;
+        let mut shadow = blurred(&self.output.items[index], blur, Some(color));
+        if let DisplayItem::Image { rect, .. } = &mut shadow {
+            rect.x += offset[0];
+            rect.y += offset[1];
+        }
+        self.output.items.insert(index, shadow);
     }
 }
 

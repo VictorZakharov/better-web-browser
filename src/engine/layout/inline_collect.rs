@@ -70,15 +70,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         inherited_link: Option<(String, NodeId)>,
         run: &mut InlineRun<'_>,
     ) {
-        // A pending collapsed space keeps its surrounding style when entering
-        // nowrap or preserved text; do not lose it or carry it past the span.
-        if run.pending_space.is_some()
-            && (style.white_space == WhiteSpace::NoWrap || style.white_space.preserves_spaces())
-            && let Some(parent) = Node::composed_parent(node)
-            && !self.styles.get(&parent).white_space.preserves_spaces()
-        {
-            run.push_pending_space(self.styles.get(&parent), parent.id(), &inherited_link);
-        }
+        self.settle_pending_space(node, style, &inherited_link, run);
         let tag = node.tag_name().unwrap_or_default();
         let link = if tag == "a" {
             node.attr("href")
@@ -103,6 +95,24 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             "button" => self.collect_button(node, style, run.output, containing_block),
             "svg" => self.collect_svg(node, style, run.output, containing_block),
             _ => self.collect_container(node, style, link, run),
+        }
+    }
+
+    /// A pending collapsed space keeps its surrounding style when entering
+    /// nowrap or preserved text; do not lose it or carry it past the span.
+    fn settle_pending_space(
+        &self,
+        node: &NodeRef,
+        style: &ComputedStyle,
+        inherited_link: &Option<(String, NodeId)>,
+        run: &mut InlineRun<'_>,
+    ) {
+        if run.pending_space.is_some()
+            && (style.white_space == WhiteSpace::NoWrap || style.white_space.preserves_spaces())
+            && let Some(parent) = Node::composed_parent(node)
+            && !self.styles.get(&parent).white_space.preserves_spaces()
+        {
+            run.push_pending_space(self.styles.get(&parent), parent.id(), inherited_link);
         }
     }
 

@@ -137,49 +137,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         computed_styles = page.style_for_viewport(style_viewport_width, viewport_height);
         &computed_styles
     };
-    // Top-layer boxes are still suppressed by display:none ancestry (CSS Position 4 §3.1).
-    let fullscreen_root = Node::any_fullscreen_elements()
-        .then(|| Node::shadow_including_descendants(&page.dom.document))
-        .and_then(|mut nodes| {
-            nodes.find(|node| {
-                node.is_fullscreen()
-                    && std::iter::successors(Some(node.clone()), |node| {
-                        node.shadow_including_parent()
-                    })
-                    .filter(|node| node.element().is_some())
-                    .all(|node| {
-                        styles
-                            .styles
-                            .get(&node.id())
-                            .is_some_and(|style| style.display != Display::None)
-                    })
-            })
-        });
-    let mut root = request
-        .root
-        .clone()
-        .or(fullscreen_root)
-        .or_else(|| page.dom.elements_named("html").next())
-        .or_else(|| page.dom.elements_named("body").next())
-        .unwrap_or_else(|| page.dom.document.clone());
-    // A layout-only cache can stop at a display:none ancestor of the usual body root.
-    if !root.is_fullscreen()
-        && let Some(hidden) =
-            std::iter::successors(Some(root.clone()), Node::composed_parent).find(|node| {
-                styles
-                    .styles
-                    .get(&node.id())
-                    .is_some_and(|style| style.display == Display::None)
-            })
-    {
-        root = hidden;
-    }
-    while !styles.styles.contains_key(&root.id()) {
-        let Some(parent) = Node::composed_parent(&root) else {
-            break;
-        };
-        root = parent;
-    }
+    let root = layout_root(page, styles, request.root);
     clock.restart();
     let box_tree = box_tree::BoxTree::retained(
         &root,
@@ -222,30 +180,13 @@ fn layout_page_for_output<M: TextMeasurer>(
         subgrid_rows: HashMap::new(),
         viewport: LayoutViewport::new(viewport_width, viewport_height),
         output: LayoutOutput {
-            transformed: Default::default(),
-            fragments: Default::default(),
-            sticky_offsets: Default::default(),
-            sticky_layers: Vec::new(),
-            scroll_boxes: Default::default(),
-            clip_paths: Default::default(),
-            hit_excluded: HashSet::new(),
-            items: Vec::new(),
-            content_height: viewport_height,
-            background: Color::WHITE,
             forms: if emit_paint && !partial {
                 collect_forms(page)
             } else {
                 HashMap::new()
             },
             omitted_contents: box_tree.omitted_contents().collect(),
-            node_bounds: Default::default(),
-            resize_boxes: Default::default(),
-            node_paint_order: Vec::new(),
-            fixed_layers: fixed_layers::FixedLayers::new(
-                viewport_width,
-                viewport_height,
-                style_viewport_width,
-            ),
+            ..empty_output([viewport_width, viewport_height, style_viewport_width])
         },
     };
     std::sync::Arc::make_mut(&mut engine.output.fragments).next_line = request.first_line;
@@ -323,6 +264,88 @@ fn layout_page_for_output<M: TextMeasurer>(
     let output = engine.output;
     box_tree.retain();
     output
+}
+
+/// Whether an inline box has no edges or ink of its own.
+fn is_boxless_inline(style: &ComputedStyle) -> bool {
+    style.display == Display::Inline
+        && style.margin.left == Length::Px(0.0)
+        && style.margin.right == Length::Px(0.0)
+        && style.padding == Edges::ZERO
+        && style.border_width == Edges::ZERO
+        && style.background_color.alpha == 0
+        && style.background_image.is_none()
+        && style.mask_image.0.is_empty()
+}
+
+/// An output without boxes for a viewport of the given width, height and style width.
+fn empty_output([width, height, style_width]: [f32; 3]) -> LayoutOutput {
+    LayoutOutput {
+        transformed: Default::default(),
+        fragments: Default::default(),
+        sticky_offsets: Default::default(),
+        sticky_layers: Vec::new(),
+        scroll_boxes: Default::default(),
+        clip_paths: Default::default(),
+        hit_excluded: HashSet::new(),
+        items: Vec::new(),
+        content_height: height,
+        background: Color::WHITE,
+        forms: HashMap::new(),
+        omitted_contents: Default::default(),
+        node_bounds: Default::default(),
+        resize_boxes: Default::default(),
+        node_paint_order: Vec::new(),
+        fixed_layers: fixed_layers::FixedLayers::new(width, height, style_width),
+    }
+}
+
+/// The box to lay out: the requested one, the full-screen element or the document's root.
+fn layout_root(page: &Page, styles: &StyleSet, requested: Option<NodeRef>) -> NodeRef {
+    let hidden = |node: &NodeRef| {
+        styles
+            .styles
+            .get(&node.id())
+            .is_some_and(|style| style.display == Display::None)
+    };
+    let mut root = requested
+        .or_else(|| shown_fullscreen_element(page, styles))
+        .or_else(|| page.dom.elements_named("html").next())
+        .or_else(|| page.dom.elements_named("body").next())
+        .unwrap_or_else(|| page.dom.document.clone());
+    // A layout-only cache can stop at a display:none ancestor of the usual body root.
+    if !root.is_fullscreen()
+        && let Some(hidden) =
+            std::iter::successors(Some(root.clone()), Node::composed_parent).find(hidden)
+    {
+        root = hidden;
+    }
+    while !styles.styles.contains_key(&root.id()) {
+        let Some(parent) = Node::composed_parent(&root) else {
+            break;
+        };
+        root = parent;
+    }
+    root
+}
+
+/// Top-layer boxes are still suppressed by display:none ancestry (CSS Position 4 §3.1).
+fn shown_fullscreen_element(page: &Page, styles: &StyleSet) -> Option<NodeRef> {
+    if !Node::any_fullscreen_elements() {
+        return None;
+    }
+    let shown = |node: &NodeRef| {
+        std::iter::successors(Some(node.clone()), |node| node.shadow_including_parent())
+            .filter(|node| node.element().is_some())
+            .all(|node| {
+                styles
+                    .styles
+                    .get(&node.id())
+                    .is_some_and(|style| style.display != Display::None)
+            })
+    };
+    Node::shadow_including_descendants(&page.dom.document)
+        .find(|node| node.is_fullscreen() && shown(node))
 }
 
 pub(super) struct LayoutEngine<'a, M> {
@@ -413,15 +436,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let style = engine.styles.get(&child);
             let children = engine.box_children(&child);
             let boxless_inline = child.element().is_some()
-                && style.display == Display::Inline
                 && child.tag_name() != Some("svg")
-                && style.margin.left == Length::Px(0.0)
-                && style.margin.right == Length::Px(0.0)
-                && style.padding == Edges::ZERO
-                && style.border_width == Edges::ZERO
-                && style.background_color.alpha == 0
-                && style.background_image.is_none()
-                && style.mask_image.0.is_empty();
+                && is_boxless_inline(style);
             if boxless_inline
                 && children
                     .iter()
