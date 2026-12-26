@@ -7,14 +7,17 @@ use crate::renderer_protocol::{
 };
 
 /// A page and the browser's side of its devices, which the test plays.
-struct Page {
-    runtime: ScriptRuntime,
+pub(super) struct Page {
+    pub(super) runtime: ScriptRuntime,
     body: dom::NodeRef,
-    actions: std::collections::VecDeque<crate::engine::ScriptDeviceAction>,
+    pub(super) actions: std::collections::VecDeque<crate::engine::ScriptDeviceAction>,
+    /// What the page asked of cameras and microphones, and which capture the test granted.
+    pub(super) captures: Vec<crate::engine::script::ScriptMediaDeviceAction>,
+    pub(super) capture_id: u64,
 }
 
 /// Runs `script` inside an async function, whose failure `data-error` shows.
-fn page(url: &str, script: &str) -> Page {
+pub(super) fn page(url: &str, script: &str) -> Page {
     let dom = dom::parse_with_scripting(
         &format!(
             r#"<body><script>
@@ -34,39 +37,46 @@ fn page(url: &str, script: &str) -> Page {
         runtime,
         body: dom.elements_named("body").next().unwrap(),
         actions: initial.device_actions.into(),
+        captures: initial.media_device_actions,
+        capture_id: 0,
     }
 }
 
 impl Page {
     fn deliver(&mut self, request_id: u64, reply: DeviceReply) {
-        let mut outcome = self.runtime.deliver_device_update(DeviceUpdate {
+        let outcome = self.runtime.deliver_device_update(DeviceUpdate {
             document: DocumentId::new(1).unwrap(),
             request_id,
             reply,
         });
+        self.absorb(outcome);
+    }
+
+    pub(super) fn absorb(&mut self, outcome: crate::engine::script::ScriptOutcome) {
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
-        self.actions.extend(outcome.device_actions.drain(..));
+        self.actions.extend(outcome.device_actions);
+        self.captures.extend(outcome.media_device_actions);
         assert_eq!(self.shown("error"), None);
     }
 
     /// Answers the oldest open request and returns what it was.
-    fn answer(&mut self, value: DeviceValue) -> DeviceAction {
+    pub(super) fn answer(&mut self, value: DeviceValue) -> DeviceAction {
         let request = self.actions.pop_front().expect("a device request");
         self.deliver(request.request_id, DeviceReply::Value(value));
         request.action
     }
 
-    fn refuse(&mut self, name: DeviceErrorName) {
+    pub(super) fn refuse(&mut self, name: DeviceErrorName) {
         let request = self.actions.pop_front().expect("a device request");
         let message = "refused".into();
         self.deliver(request.request_id, DeviceReply::Error { name, message });
     }
 
-    fn event(&mut self, event: DeviceEvent) {
+    pub(super) fn event(&mut self, event: DeviceEvent) {
         self.deliver(0, DeviceReply::Event(event));
     }
 
-    fn shown(&self, name: &str) -> Option<String> {
+    pub(super) fn shown(&self, name: &str) -> Option<String> {
         self.body.attr(&format!("data-{name}"))
     }
 }

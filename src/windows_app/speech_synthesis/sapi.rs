@@ -12,10 +12,10 @@ use windows::Win32::System::Com::{
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
-struct Apartment;
+pub(in crate::windows_app) struct Apartment;
 
 impl Apartment {
-    fn enter() -> Result<Self, String> {
+    pub(in crate::windows_app) fn enter() -> Result<Self, String> {
         let status = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         status
             .ok()
@@ -223,13 +223,13 @@ fn token_id(token: &ISpObjectToken) -> Result<String, String> {
     Ok(owned_wide_string(pointer))
 }
 
-fn owned_wide_string(pointer: PWSTR) -> String {
+pub(in crate::windows_app) fn owned_wide_string(pointer: PWSTR) -> String {
     let value = unsafe { pointer.to_string() }.unwrap_or_default();
     unsafe { CoTaskMemFree(Some(pointer.0.cast())) };
     value
 }
 
-fn language_tag(value: &str) -> Option<String> {
+pub(in crate::windows_app) fn language_tag(value: &str) -> Option<String> {
     let first = value.split(';').next()?;
     let lcid = u32::from_str_radix(first.trim(), 16).ok()?;
     let mut name = [0_u16; 85];

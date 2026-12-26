@@ -48,8 +48,9 @@ pub use device::{
     BluetoothAction, BluetoothAttribute, BluetoothDeviceInfo, BluetoothFilter,
     BluetoothManufacturerFilter, DeviceAction, DeviceErrorName, DeviceEvent, DeviceReply,
     DeviceRequest, DeviceUpdate, DeviceValue, MAX_DEVICE_PAYLOAD_BYTES, MAX_DEVICE_TRANSFER_BYTES,
-    UsbAction, UsbAlternate, UsbConfiguration, UsbDeviceInfo, UsbEndpoint, UsbEndpointKind,
-    UsbFilter, UsbInterface, UsbRecipient, UsbRequestType, UsbSetup, UsbStatus,
+    MAX_SPEECH_ALTERNATIVES, RecognitionAction, RecognitionProgress, SpeechAlternative, UsbAction,
+    UsbAlternate, UsbConfiguration, UsbDeviceInfo, UsbEndpoint, UsbEndpointKind, UsbFilter,
+    UsbInterface, UsbRecipient, UsbRequestType, UsbSetup, UsbStatus,
 };
 pub use geolocation::{
     GeolocationAction, GeolocationErrorCode, GeolocationEvent, GeolocationPosition,

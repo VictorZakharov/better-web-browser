@@ -1,4 +1,4 @@
-//! Web Bluetooth and WebUSB. A page gets no device until the user has picked it in the browser's
+//! Web Bluetooth, WebUSB and speech recognition. A page gets no device until the user has picked it in the browser's
 //! own window, and then only a number that stands for it, for that origin and until the browser
 //! closes. Every connection lives in this process and ends with the document that opened it.
 //!
@@ -10,6 +10,7 @@ mod chooser;
 mod dispatch;
 mod grants;
 mod reply;
+mod speech;
 mod usb;
 
 use super::tabs::TabId;
@@ -56,6 +57,7 @@ struct State {
     chooser: Option<(TabId, chooser::Closer)>,
     /// Documents that use USB, which hear of their devices coming and going.
     usb_listeners: Vec<UsbListener>,
+    speech: speech::Sessions,
 }
 
 struct UsbListener {
@@ -78,6 +80,7 @@ impl HardwareService {
     pub(super) fn retire_tab(&self, tab: TabId) {
         let mut state = self.state();
         state.connections.retain(|key, _| key.0 != tab);
+        state.speech.retire_tab(tab);
         state.usb_listeners.retain(|listener| listener.tab != tab);
         // Whoever opened the chooser takes it out once its window has closed.
         if let Some((owner, closer)) = &state.chooser

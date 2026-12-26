@@ -3,7 +3,7 @@
 This file describes the complete third-party Rust graph linked into the Windows x64 release. It is generated from the locked target graph by `scripts/generate-third-party-notices.ps1`; CI rejects a stale copy.
 
 - Target: `x86_64-pc-windows-msvc`
-- Cargo.lock SHA-256: `da4bfe23cff1f0715559a7a5ff71750a3558dd17028f17e92a65e63a34d9cac4`
+- Cargo.lock SHA-256: `21d5a7b17259843f085cb403c64b4a6e9d4405b295374421f00b1b8e0c0a78aa`
 - Third-party packages: 365
 
 | Package | Version | License expression | Source |

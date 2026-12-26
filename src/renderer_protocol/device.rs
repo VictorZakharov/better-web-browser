@@ -1,13 +1,17 @@
-//! Web Bluetooth and WebUSB requests. A document names a device only by a number that the browser
+//! Web Bluetooth, WebUSB and speech recognition requests. A document names a device only by a number that the browser
 //! gave its origin after the user had chosen the device; the browser owns every connection.
 //! https://webbluetoothcg.github.io/web-bluetooth/ and https://wicg.github.io/webusb/
 
 mod bluetooth;
+mod speech;
 mod usb;
 
 pub use bluetooth::{
     BluetoothAction, BluetoothAttribute, BluetoothDeviceInfo, BluetoothFilter,
     BluetoothManufacturerFilter,
+};
+pub use speech::{
+    MAX_SPEECH_ALTERNATIVES, RecognitionAction, RecognitionProgress, SpeechAlternative,
 };
 pub use usb::{
     UsbAction, UsbAlternate, UsbConfiguration, UsbDeviceInfo, UsbEndpoint, UsbEndpointKind,
@@ -38,6 +42,7 @@ pub struct DeviceRequest {
 pub enum DeviceAction {
     Bluetooth(BluetoothAction),
     Usb(UsbAction),
+    Speech(RecognitionAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +73,7 @@ pub enum DeviceValue {
     BluetoothDevices(Vec<BluetoothDeviceInfo>),
     Attributes(Vec<BluetoothAttribute>),
     Bytes(Base64Bytes),
+    Languages(Vec<String>),
     UsbDevices(Vec<UsbDeviceInfo>),
     UsbIn {
         status: UsbStatus,
@@ -100,6 +106,10 @@ pub enum DeviceEvent {
     UsbDisconnected {
         device: u64,
     },
+    Speech {
+        session: u64,
+        progress: RecognitionProgress,
+    },
 }
 
 /// The DOMException that a failed request reports.
@@ -129,6 +139,7 @@ impl DeviceAction {
         match self {
             Self::Bluetooth(action) => action.device(),
             Self::Usb(action) => action.device(),
+            Self::Speech(_) => None,
         }
     }
 }
@@ -138,6 +149,7 @@ impl DeviceRequest {
         let bounded = match &self.action {
             DeviceAction::Bluetooth(action) => action.is_bounded(),
             DeviceAction::Usb(action) => action.is_bounded(),
+            DeviceAction::Speech(action) => action.is_bounded(),
         };
         (self.request_id != 0 && self.action.device() != Some(0) && bounded)
             .then_some(())

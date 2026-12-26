@@ -14,14 +14,16 @@ pub(super) struct Reply {
 
 impl Reply {
     pub(super) fn send(&self, outcome: Outcome) {
-        let reply = match outcome {
-            Ok(value) => DeviceReply::Value(value),
-            Err(failure) => DeviceReply::Error {
-                name: failure.0,
-                message: failure.1,
-            },
-        };
-        self.deliver(self.request_id, reply);
+        self.deliver(self.request_id, described(outcome));
+    }
+
+    /// For what comes so often that a page which has no room for the answer can do without it.
+    pub(super) fn answer_at_once(&self, outcome: Outcome) {
+        let _ = self.sink.try_send(DeviceUpdate {
+            document: self.document,
+            request_id: self.request_id,
+            reply: described(outcome),
+        });
     }
 
     /// The same from the browser's main thread, which must not wait.
@@ -52,5 +54,15 @@ impl Reply {
             update = returned;
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+fn described(outcome: Outcome) -> DeviceReply {
+    match outcome {
+        Ok(value) => DeviceReply::Value(value),
+        Err(failure) => DeviceReply::Error {
+            name: failure.0,
+            message: failure.1,
+        },
     }
 }

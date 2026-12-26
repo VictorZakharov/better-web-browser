@@ -40,6 +40,7 @@ mod protocol_handler;
 mod scheduling;
 mod sensor;
 mod speech;
+mod speech_recognition;
 mod storage_sync;
 mod storage_values;
 mod teardown;

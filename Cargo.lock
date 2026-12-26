@@ -206,6 +206,7 @@ dependencies = [
  "v8",
  "webm-iterable",
  "windows",
+ "windows-core",
  "windows-future",
  "windows-numerics",
  "windows-sys 0.61.2",

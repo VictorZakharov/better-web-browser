@@ -95,5 +95,6 @@ Reference: [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/).
 The JavaScript API and its Windows SAPI worker are described in
 [Web Speech synthesis](web-speech-synthesis.md). Native audio is browser-owned,
 bounded, and cancelled on document retirement. `speak()` requires trusted
-transient activation as a documented Breeze policy; speech recognition and
-word/mark boundary events remain unsupported.
+transient activation as a documented Breeze policy; word/mark
+boundary events remain unsupported. [Speech recognition](speech-recognition.md)
+has its own document.

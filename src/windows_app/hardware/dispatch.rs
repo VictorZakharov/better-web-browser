@@ -4,7 +4,9 @@
 use super::chooser::{Choices, Closer, choose};
 use super::grants::{Grant, Identity};
 use super::reply::Reply;
-use super::{Failure, HardwareService, Job, Outcome, UsbListener, blocklist, bluetooth, usb};
+use super::{
+    Failure, HardwareService, Job, Outcome, UsbListener, blocklist, bluetooth, speech, usb,
+};
 use crate::windows_app::app_state::BrowserState;
 use crate::windows_app::platform::{GetForegroundWindow, IsIconic, IsWindowVisible};
 use crate::windows_app::tabs::TabId;
@@ -108,6 +110,12 @@ struct Asking {
 
 impl Asking {
     fn start(self, action: DeviceAction) {
+        let action = match action {
+            DeviceAction::Speech(action) => {
+                return speech::handle(&self.service, self.tab, self.reply, action);
+            }
+            action => action,
+        };
         if matches!(action, DeviceAction::Usb(_)) {
             self.listen_to_usb();
         }
@@ -122,6 +130,7 @@ impl Asking {
                 let outcome = match action {
                     DeviceAction::Bluetooth(action) => self.bluetooth(action),
                     DeviceAction::Usb(action) => self.usb(action),
+                    DeviceAction::Speech(_) => return,
                 };
                 self.reply.send(outcome);
             });
@@ -182,6 +191,7 @@ impl Asking {
                 Job::Bluetooth(action, grant.services.clone(), self.reply.clone())
             }
             DeviceAction::Usb(action) => Job::Usb(action, self.reply.clone()),
+            DeviceAction::Speech(_) => return,
         };
         let connection = match state.connections.get(&key) {
             Some(connection) => connection.clone(),

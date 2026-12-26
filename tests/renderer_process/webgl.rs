@@ -263,3 +263,12 @@ fn native_webgl_repeated_storage_keeps_renderer_alive_and_pixels_intact() {
         .shutdown()
         .expect("clean storage repetition shutdown");
 }
+
+#[test]
+fn an_inline_xr_session_draws_what_its_viewer_sees() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut session = RendererSession::launch(options()).expect("launch hidden WebXR renderer");
+    let page = completed_page(&session, include_str!("../webgl/inline-xr-session.html"));
+    assert_eq!(page.title, "18 WebXR checks passed");
+    session.shutdown().expect("clean WebXR renderer shutdown");
+}
