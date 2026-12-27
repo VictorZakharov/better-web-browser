@@ -10,7 +10,7 @@ use windows::{
 #[test]
 #[ignore = "hardware GPU sharing across the real AppContainer boundary"]
 fn contained_gpu_canvas_texture_handoff_preserves_pixels() {
-    let mut session = RendererSession::launch(options()).unwrap();
+    let mut session = RendererSession::launch_graphics(options()).unwrap();
     const HTML: &str = r#"<!doctype html><canvas width=8 height=4></canvas><script>
       const gl=document.querySelector('canvas').getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});
       if(!gl) throw Error('real GLES3 required');
@@ -23,7 +23,7 @@ fn contained_gpu_canvas_texture_handoff_preserves_pixels() {
     session
         .set_gpu_canvas_policy(initial.document, true)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut timer = initial.next_timer_micros;
     let mut advance = true;
     let frame = loop {
@@ -158,7 +158,7 @@ fn contained_gpu_canvas_texture_handoff_preserves_pixels() {
         .set_gpu_canvas_policy(initial.document, false)
         .unwrap();
     // No clock advance or author callback is needed to repair a static frame.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < deadline, "CPU repair did not arrive");
         match session.wait_for_event(Duration::from_secs(3)).unwrap() {

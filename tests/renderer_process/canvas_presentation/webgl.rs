@@ -8,7 +8,7 @@ use std::time::Duration;
 #[test]
 fn webgl_textured_pixels_and_api_contracts_cross_the_contained_renderer() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let session = RendererSession::launch(options()).expect("launch hidden renderer");
+    let session = RendererSession::launch_graphics(options()).expect("launch hidden renderer");
     // Keep verification in the drawing task so its first presentation owns the
     // two new bitmaps, rather than checking a later text-only retained update.
     let html = include_str!("../../fixtures/webgl-rendering.html").replace(
@@ -47,7 +47,7 @@ fn webgl_textured_pixels_and_api_contracts_cross_the_contained_renderer() {
 #[test]
 fn a_webgl_canvas_first_drawn_after_layout_appears() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let session = RendererSession::launch(options()).expect("launch hidden renderer");
+    let session = RendererSession::launch_graphics(options()).expect("launch hidden renderer");
     let initial = load_html_document(
         &session,
         380,
