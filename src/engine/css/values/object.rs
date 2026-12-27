@@ -235,10 +235,6 @@ impl ObjectPosition {
         } else {
             (first, second)
         };
-        // Two `center` keywords are not accepted.
-        if horizontal == "center" && vertical == "center" {
-            return None;
-        }
         Some(Self {
             horizontal: axis_value(horizontal, horizontal_keyword)?,
             vertical: axis_value(vertical, vertical_keyword)?,

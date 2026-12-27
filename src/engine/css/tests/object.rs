@@ -52,7 +52,11 @@ fn position_grammar_handles_axes_offsets_and_functions_without_accepting_junk() 
     let parsed = |value: &str| ObjectPosition::parse(value).map(|position| position.css_text(16.0));
     assert_eq!(parsed("top right"), Some("100% 0%".into()));
     assert_eq!(parsed("25% bottom"), Some("25% 100%".into()));
-    assert_eq!(parsed("center"), Some("50% 50%".into()));
+    for centered in ["center", "center center"] {
+        assert_eq!(parsed(centered), Some("50% 50%".into()), "{centered}");
+    }
+    assert_eq!(parsed("center left"), Some("0% 50%".into()));
+    assert_eq!(parsed("center top"), Some("50% 0%".into()));
     assert_eq!(
         parsed("right 10px bottom 20%"),
         Some("right 10px bottom 20%".into())
@@ -81,6 +85,9 @@ fn position_grammar_handles_axes_offsets_and_functions_without_accepting_junk() 
     ));
     assert!(supports::supports_matches(
         "@supports (object-position: right 10px bottom 20%)"
+    ));
+    assert!(supports::supports_matches(
+        "@supports (object-position: center center)"
     ));
     assert!(!supports::supports_matches(
         "@supports (object-fit: stretch)"

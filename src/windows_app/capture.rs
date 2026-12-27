@@ -349,4 +349,20 @@ impl CaptureCoordinator {
         }
         Ok((ticket, remaining))
     }
+
+    /// Records that a device ended by itself and returns what still runs. When that source was
+    /// not running, the grant no longer matches the devices, so the whole request ends.
+    pub(super) fn end_track(
+        &mut self,
+        current: &CaptureContext,
+        track_id: u8,
+    ) -> Result<CaptureKinds, CaptureFailure> {
+        match self.stop_track(current, track_id) {
+            Ok((_, remaining)) => Ok(remaining),
+            Err(failure) => {
+                let _ = self.cancel_request(current);
+                Err(failure)
+            }
+        }
+    }
 }

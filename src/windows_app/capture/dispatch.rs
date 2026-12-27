@@ -269,17 +269,15 @@ impl BrowserState {
                 let _ = route.send(MediaCaptureEvent::Error(error));
             }
             CaptureServiceStatus::TrackEnded(_, track_id) => {
-                match self.app.capture.borrow_mut().stop_track(&context, track_id) {
-                    Ok((_, remaining)) => {
-                        let _ = route.send(stopped_event(remaining, track_id));
-                    }
+                let ended = self.app.capture.borrow_mut().end_track(&context, track_id);
+                let event = match ended {
+                    Ok(remaining) => stopped_event(remaining, track_id),
                     Err(_) => {
-                        let _ = self.app.capture.borrow_mut().cancel_request(&context);
                         self.app.capture_service.borrow_mut().revoke(ticket);
-                        let _ =
-                            route.send(MediaCaptureEvent::Error(MediaCaptureError::NotReadable));
+                        MediaCaptureEvent::Error(MediaCaptureError::NotReadable)
                     }
-                }
+                };
+                let _ = route.send(event);
             }
         }
     }
