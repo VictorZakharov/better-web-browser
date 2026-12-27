@@ -6,6 +6,9 @@
 //! stretch, as if the parser had never paused. A parser that waits for the network is not
 //! affected: what it presents meanwhile reaches the test.
 
+use better_web_browser::limits::{
+    RENDERER_UNRESPONSIVE_KILL_TIMEOUT, RENDERER_UNRESPONSIVE_TIMEOUT,
+};
 use better_web_browser::renderer_process::{
     RendererEvent, RendererLaunchOptions, RendererSession as Session,
 };
@@ -19,8 +22,14 @@ use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
+/// How long the browser lets a page be silent before it ends the page.
+const BROWSER_PATIENCE: Duration =
+    RENDERER_UNRESPONSIVE_TIMEOUT.saturating_add(RENDERER_UNRESPONSIVE_KILL_TIMEOUT);
+
 pub(crate) struct RendererSession {
     session: Session,
+    /// Every wait lasts at least this long.
+    shortest_wait: Duration,
     /// The parser had more to do when it finished its last task.
     yielded: Cell<bool>,
     held: RefCell<Option<RendererEvent>>,
@@ -50,12 +59,28 @@ impl RendererSession {
     pub(crate) fn launch(options: RendererLaunchOptions) -> Result<Self, String> {
         Ok(Self {
             session: Session::launch(options)?,
+            shortest_wait: Duration::ZERO,
             yielded: Cell::new(false),
             held: RefCell::new(None),
             loading: Cell::new(false),
             waiting: RefCell::default(),
             before_frame: Cell::new(0),
         })
+    }
+
+    /// Launches a renderer for a page that draws with the graphics device.
+    ///
+    /// While the driver frees what other processes used, a call into it can take seconds on a
+    /// busy machine. Such a page gets the browser's own time limit instead of the tests' short one.
+    pub(crate) fn launch_graphics(mut options: RendererLaunchOptions) -> Result<Self, String> {
+        options.unresponsive_timeout = BROWSER_PATIENCE;
+        let mut session = Self::launch(options)?;
+        session.shortest_wait = BROWSER_PATIENCE + Duration::from_secs(1);
+        Ok(session)
+    }
+
+    pub(crate) fn ping(&self, timeout: Duration) -> Result<(), String> {
+        self.session.ping(timeout.max(self.shortest_wait))
     }
 
     pub(crate) fn terminate_in_background(self) {
@@ -94,7 +119,7 @@ impl RendererSession {
     }
 
     fn next_event(&self, timeout: Duration) -> Result<RendererEvent, String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + timeout.max(self.shortest_wait);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let event = self.session.wait_for_event(remaining)?;

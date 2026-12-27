@@ -8,8 +8,8 @@ use std::time::Duration;
 #[test]
 fn contained_webgpu_computes_renders_and_shuts_down_cleanly() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session =
-        RendererSession::launch(options()).expect("launch hidden contained WebGPU renderer");
+    let mut session = RendererSession::launch_graphics(options())
+        .expect("launch hidden contained WebGPU renderer");
     let page = completed_page(&session, include_str!("../webgpu/contained.html"));
     let url = page
         .layout

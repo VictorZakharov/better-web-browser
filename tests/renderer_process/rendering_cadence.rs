@@ -10,7 +10,7 @@ fn monitor_cadence_update_retimes_frames_without_resizing_or_repainting() {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut session = RendererSession::launch(options()).expect("launch renderer");
+    let mut session = RendererSession::launch_graphics(options()).expect("launch renderer");
     let initial = load_scripted_html_document(
         &session,
         975,

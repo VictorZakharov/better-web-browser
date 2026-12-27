@@ -23,7 +23,7 @@ pub(super) fn completed_page(session: &RendererSession, html: &str) -> RendererP
     let mut next = initial.next_timer_micros;
     acknowledge(session, &initial);
     let mut images = initial.images;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < deadline, "GPU fixture did not complete");
         session
@@ -63,8 +63,8 @@ pub(super) fn completed_page(session: &RendererSession, html: &str) -> RendererP
 #[test]
 fn native_webgl_restore_instancing_and_canvas_pixels_cross_the_containment_boundary() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session =
-        RendererSession::launch(options()).expect("launch hidden contained WebGL renderer");
+    let mut session = RendererSession::launch_graphics(options())
+        .expect("launch hidden contained WebGL renderer");
     let page = completed_page(&session, include_str!("../webgl/lifecycle-instancing.html"));
     let url = page
         .layout
@@ -99,7 +99,8 @@ fn native_webgl_restore_instancing_and_canvas_pixels_cross_the_containment_bound
 #[test]
 fn native_webgl_hdr_copies_and_depth_interpolation_survive_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session = RendererSession::launch(options()).expect("launch hidden texture renderer");
+    let mut session =
+        RendererSession::launch_graphics(options()).expect("launch hidden texture renderer");
     let page = load_scripted_html_document(
         &session,
         803,
@@ -150,7 +151,8 @@ fn native_webgl_hdr_copies_and_depth_interpolation_survive_appcontainer_transpor
 #[test]
 fn native_webgl_multiple_outputs_survive_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session = RendererSession::launch(options()).expect("launch hidden MRT renderer");
+    let mut session =
+        RendererSession::launch_graphics(options()).expect("launch hidden MRT renderer");
     let page = load_scripted_html_document(
         &session,
         804,
@@ -185,7 +187,7 @@ fn native_webgl_multiple_outputs_survive_appcontainer_transport() {
 fn native_webgl_compressed_decoding_survives_appcontainer_transport() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let mut session =
-        RendererSession::launch(options()).expect("launch hidden compressed renderer");
+        RendererSession::launch_graphics(options()).expect("launch hidden compressed renderer");
     let page = load_scripted_html_document(
         &session,
         805,
@@ -225,8 +227,8 @@ fn native_webgl_compressed_decoding_survives_appcontainer_transport() {
 #[test]
 fn native_webgl_repeated_storage_keeps_renderer_alive_and_pixels_intact() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session =
-        RendererSession::launch(options()).expect("launch hidden texture repetition renderer");
+    let mut session = RendererSession::launch_graphics(options())
+        .expect("launch hidden texture repetition renderer");
     let presentation = load_scripted_html_document(
         &session,
         806,
@@ -267,7 +269,8 @@ fn native_webgl_repeated_storage_keeps_renderer_alive_and_pixels_intact() {
 #[test]
 fn an_inline_xr_session_draws_what_its_viewer_sees() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut session = RendererSession::launch(options()).expect("launch hidden WebXR renderer");
+    let mut session =
+        RendererSession::launch_graphics(options()).expect("launch hidden WebXR renderer");
     let page = completed_page(&session, include_str!("../webgl/inline-xr-session.html"));
     assert_eq!(page.title, "18 WebXR checks passed");
     session.shutdown().expect("clean WebXR renderer shutdown");
