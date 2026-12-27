@@ -293,6 +293,33 @@ fn stopping_one_track_preserves_the_other_under_the_same_grant() {
 }
 
 #[test]
+fn a_device_that_ends_twice_ends_the_whole_request() {
+    let tab = TabId::allocate();
+    let mut coordinator = CaptureCoordinator::default();
+    let both = CaptureKinds {
+        camera: true,
+        microphone: true,
+    };
+    let context = context(tab, 1, 7, 13, "https://a.example/", both);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (ticket, _) = prompt(coordinator.begin(context.clone(), true).unwrap());
+    coordinator
+        .complete_prompt(ticket, &context, true, Some(true), Some(true))
+        .unwrap();
+    coordinator
+        .attach(ticket, &context, true, lease(&count))
+        .unwrap();
+    assert_eq!(coordinator.end_track(&context, 1), Ok(microphone()));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        coordinator.end_track(&context, 1),
+        Err(CaptureFailure::Stale)
+    );
+    assert_eq!(coordinator.active_kinds(ticket), None);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn microphone_stop_does_not_revoke_camera() {
     let tab = TabId::allocate();
     let mut coordinator = CaptureCoordinator::default();

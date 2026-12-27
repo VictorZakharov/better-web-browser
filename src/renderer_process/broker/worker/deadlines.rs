@@ -23,9 +23,12 @@ impl Broker {
             .shutdown_deadline
             .is_some_and(|deadline| now >= deadline)
         {
-            self.exit_reason = Some(RendererExitReason::ShutdownTimeout);
-            self.terminate_job(73);
+            if final_exit_code(&self.resources().process).is_none() {
+                self.exit_reason = Some(RendererExitReason::ShutdownTimeout);
+                self.terminate_job(73);
+            }
             self.shutdown_deadline = None;
+            self.shutdown_expired = true;
         }
         let last_pong = self.shared().last_pong;
         let unresponsive = now.saturating_duration_since(last_pong)

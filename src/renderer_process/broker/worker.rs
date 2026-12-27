@@ -19,7 +19,7 @@ use super::stream::FetchStreamEvent;
 use super::{RendererEvent, RendererState};
 use crate::renderer_process::launcher::RendererLaunchOptions;
 use crate::renderer_process::windows::{
-    exit_code, process_exited, process_sample, terminate_job, wait_for_process,
+    exit_code, final_exit_code, process_exited, process_sample, terminate_job, wait_for_process,
 };
 use crate::renderer_protocol::{
     BrowserMessage, DocumentId, DocumentInput, DocumentStart, DocumentState, ProtocolError,
@@ -121,6 +121,18 @@ pub(super) struct BrokerResources {
     pub(super) options: RendererLaunchOptions,
 }
 
+impl BrokerResources {
+    fn release(self) {
+        drop(self.writer);
+        drop(self.media);
+        drop(self.job);
+        drop(self.process);
+        let _ = self.writer_thread.join();
+        let _ = self.reader_thread.join();
+        let _ = self.diagnostics_thread.join();
+    }
+}
+
 pub(super) fn run(resources: BrokerResources) {
     let mut broker = Broker::new(resources);
     broker.run();
@@ -136,6 +148,7 @@ struct Broker {
     shutdown_reply: Option<mpsc::Sender<Result<RendererExit, String>>>,
     shutdown_deadline: Option<Instant>,
     shutdown_acknowledged: bool,
+    shutdown_expired: bool,
     document_load_deadline: Option<(DocumentId, Instant)>,
     exit_reason: Option<RendererExitReason>,
     incoming_fetch: Option<IncomingFetchBatch>,
@@ -168,6 +181,7 @@ impl Broker {
             shutdown_reply: None,
             shutdown_deadline: None,
             shutdown_acknowledged: false,
+            shutdown_expired: false,
             document_load_deadline: None,
             exit_reason: None,
             incoming_fetch: None,
@@ -267,14 +281,17 @@ impl Broker {
         self.terminate_job(72);
     }
 
+    /// Whether the process has ended. Windows signals that only after the graphics driver has
+    /// freed what the process used, which took up to ten seconds on a busy machine. No code of the
+    /// process runs by then and its exit code is final, so an expired shutdown goes by that code.
     fn process_has_exited(&self) -> bool {
-        process_exited(&self.resources().process)
+        let process = &self.resources().process;
+        process_exited(process) || self.shutdown_expired && final_exit_code(process).is_some()
     }
 
     fn finish_exit(&mut self) {
         let resources = self.resources.take().expect("broker resources available");
         resources.fetch_flow.clear();
-        wait_for_process(&resources.process, Duration::from_secs(2));
         let code = exit_code(&resources.process).unwrap_or(u32::MAX);
         let default_reason = if self.shutdown_acknowledged && code == 0 {
             RendererExitReason::CleanShutdown
@@ -305,13 +322,14 @@ impl Broker {
             let _ = reply.send(Ok(exit.clone()));
         }
         let _ = resources.events.try_send(RendererEvent::Exited(exit));
-        drop(resources.writer);
-        drop(resources.media);
-        drop(resources.job);
-        drop(resources.process);
-        let _ = resources.writer_thread.join();
-        let _ = resources.reader_thread.join();
-        let _ = resources.diagnostics_thread.join();
+        if process_exited(&resources.process) {
+            resources.release();
+        } else {
+            // The pipes stay open as long as the process does, and their threads with them.
+            let _ = std::thread::Builder::new()
+                .name("breeze-renderer-reaper".into())
+                .spawn(move || resources.release());
+        }
     }
 
     fn resources(&self) -> &BrokerResources {

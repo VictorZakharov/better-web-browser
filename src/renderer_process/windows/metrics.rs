@@ -61,6 +61,13 @@ pub(crate) fn exit_code(process: &OwnedHandle) -> Option<u32> {
     (unsafe { GetExitCodeProcess(raw(process), &mut code) } != 0).then_some(code)
 }
 
+/// The exit code of a process that has finished running, even while Windows still cleans it up.
+pub(crate) fn final_exit_code(process: &OwnedHandle) -> Option<u32> {
+    exit_code(process).filter(|code| {
+        *code != windows_sys::Win32::Foundation::STILL_ACTIVE as u32 || process_exited(process)
+    })
+}
+
 pub(crate) fn terminate_job(job: &OwnedHandle, code: u32) {
     let _ = terminate_job_checked(job, code);
 }
@@ -77,4 +84,33 @@ pub(crate) fn terminate_job_checked(job: &OwnedHandle, code: u32) -> std::io::Re
 
 fn file_time(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn an_exit_code_is_final_only_after_the_process_ends() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/q", "/k"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let process = OwnedHandle::from(child);
+        assert_eq!(final_exit_code(&process), None);
+        // 259 is also what Windows reports for a process that still runs.
+        input.write_all(b"exit 259\r\n").unwrap();
+        assert!(wait_for_process(
+            &process,
+            std::time::Duration::from_secs(30)
+        ));
+        assert_eq!(final_exit_code(&process), Some(259));
+    }
 }

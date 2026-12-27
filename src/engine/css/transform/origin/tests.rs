@@ -6,6 +6,7 @@ fn keyword_origins_use_the_reference_box_not_available_inline_space() {
         ("left", (0.0, 40.0)),
         ("top right", (200.0, 0.0)),
         ("center left", (0.0, 40.0)),
+        ("center center", (100.0, 40.0)),
         ("bottom", (100.0, 80.0)),
         ("25% 2em", (50.0, 32.0)),
         ("left top 10px", (0.0, 0.0)),
