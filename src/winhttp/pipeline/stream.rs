@@ -136,6 +136,7 @@ impl HttpClient {
     ) -> Result<StreamingFetchResponse, FetchError> {
         request.validate()?;
         request.signal.check()?;
+        request.upgrade_insecure_url()?;
         check_request_policy(&request, 0)?;
         let body_limit = request.response_body_limit;
         if request.url.is_data() {
@@ -310,7 +311,9 @@ fn follow_redirect(
             format!("redirect limit of {MAX_REDIRECTS} was exceeded"),
         ));
     }
-    let next_url = request.url.resolve(location)?;
+    let next_url = request
+        .policy
+        .upgraded_url(&request.url.resolve(location)?)?;
     if !request.url.origin().is_same_origin(&next_url.origin()) {
         request.headers.remove("authorization");
     }
@@ -352,4 +355,28 @@ fn check_request_policy(request: &FetchRequest, redirects: usize) -> Result<(), 
         redirects,
         request.script_source.as_ref(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetch::RequestDestination;
+
+    #[test]
+    fn a_redirect_to_an_insecure_url_is_upgraded_when_the_page_asks_for_it() {
+        for (policy, target) in [
+            ("img-src *", "http://b.test/a.png"),
+            ("upgrade-insecure-requests", "https://b.test/a.png"),
+        ] {
+            let page = "https://page.test/";
+            let mut request =
+                FetchRequest::subresource("https://a.test/a.png", page, RequestDestination::Image)
+                    .unwrap();
+            let mut container = crate::fetch::csp::PolicyContainer::default();
+            container.append_meta(page, policy).unwrap();
+            request.policy = std::sync::Arc::new(container);
+            follow_redirect(&mut request, "http://b.test/a.png", 302, 0).unwrap();
+            assert_eq!(request.url.as_str(), target);
+        }
+    }
 }

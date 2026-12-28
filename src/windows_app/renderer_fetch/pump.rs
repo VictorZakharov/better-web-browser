@@ -134,6 +134,8 @@ fn request_response(
     let worker_entry = request.destination == RequestDestination::Worker;
     request.origin = Some(owner.origin);
     request.policy = policy;
+    // A service worker sees the upgraded URL as well.
+    request.upgrade_insecure_url()?;
     let answer = registry
         .interceptor
         .as_ref()

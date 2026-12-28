@@ -8,7 +8,7 @@ mod dispatch;
 mod native;
 
 use super::tabs::TabId;
-use better_web_browser::fetch::{FetchUrl, Origin};
+use better_web_browser::fetch::{FetchUrl, Origin, is_registrable_suffix_or_equal};
 use better_web_browser::renderer_protocol::{Base64Bytes, CredentialError, DocumentId};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -46,7 +46,6 @@ impl CredentialService {
 
 /// The relying party ID for a request from this origin: the page's own host, or a parent domain
 /// it names that someone can register.
-/// https://html.spec.whatwg.org/multipage/browsers.html#is-a-registrable-domain-suffix-of-or-is-equal-to
 fn relying_party(origin: &Origin, requested: Option<&str>) -> Result<String, CredentialError> {
     let url = FetchUrl::parse(&origin.serialize()).map_err(|_| CredentialError::Security)?;
     let host = url
@@ -63,12 +62,7 @@ fn relying_party(origin: &Origin, requested: Option<&str>) -> Result<String, Cre
     let Some(requested) = requested.filter(|requested| *requested != host) else {
         return Ok(host);
     };
-    let is_parent = host
-        .strip_suffix(requested)
-        .is_some_and(|rest| rest.ends_with('.'));
-    let can_be_registered =
-        psl2::lookup(requested).is_some_and(|domain| !domain.is_public_suffix());
-    (is_parent && can_be_registered)
+    is_registrable_suffix_or_equal(requested, &host)
         .then(|| requested.to_owned())
         .ok_or(CredentialError::Security)
 }

@@ -16,7 +16,7 @@ pub(super) fn describe(request: &FetchRequest, top_level: bool) -> serde_json::V
         .map(|header| (header.name().to_ascii_lowercase(), header.value().into()))
         .collect();
     if !request.headers.contains("accept") {
-        let accept = default_accept(request.destination, navigation);
+        let accept = request.default_accept();
         headers.push(("accept".into(), accept.into()));
     }
     json!({
@@ -52,17 +52,6 @@ fn destination(destination: RequestDestination, top_level: bool) -> &'static str
         RequestDestination::Fetch => "",
         RequestDestination::Video => "video",
         RequestDestination::Audio => "audio",
-    }
-}
-
-fn default_accept(destination: RequestDestination, navigation: bool) -> &'static str {
-    if navigation {
-        return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-    }
-    match destination {
-        RequestDestination::Image => "image/avif,image/webp,image/png,image/svg+xml,*/*;q=0.8",
-        RequestDestination::Style => "text/css,*/*;q=0.1",
-        _ => "*/*",
     }
 }
 

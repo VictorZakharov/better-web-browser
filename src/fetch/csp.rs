@@ -8,6 +8,7 @@ mod inline;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod upgrade;
 use super::{FetchError, FetchErrorKind, HeaderList, RequestDestination};
 pub use inline::InlineScriptViolation;
 use std::collections::HashMap;
@@ -15,6 +16,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default)]
 pub struct PolicyContainer {
     policies: Vec<Policy>,
+    /// The creating document or worker upgrades insecure requests, so this client does too.
+    inherited_upgrade: bool,
 }
 
 /// Element metadata needed by CSP3 before a script request is sent or executed.
@@ -40,6 +43,7 @@ struct Policy {
     serialized: String,
     directives: HashMap<String, Vec<String>>,
     mixed_content: bool,
+    upgrade_insecure: bool,
 }
 
 fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, FetchError> {
@@ -48,6 +52,7 @@ fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, 
         serialized: serialized.trim().to_owned(),
         directives: HashMap::new(),
         mixed_content: false,
+        upgrade_insecure: false,
     };
     for directive in serialized.split(';') {
         let mut tokens = directive.split_ascii_whitespace();
@@ -63,6 +68,8 @@ fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, 
         let mut values: Vec<_> = tokens.map(str::to_owned).collect();
         if name == "block-all-mixed-content" {
             policy.mixed_content = true;
+        } else if name == "upgrade-insecure-requests" {
+            policy.upgrade_insecure = true;
         } else if matches!(name.as_str(), "report-uri" | "report-to") {
             // Reporting does not affect enforcement. Until reporting is implemented,
             // preserve the remaining directives in this policy.
@@ -92,7 +99,6 @@ fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, 
             if matches!(
                 name.as_str(),
                 "sandbox"
-                    | "upgrade-insecure-requests"
                     | "require-trusted-types-for"
                     | "trusted-types"
                     | "navigate-to"
@@ -122,6 +128,7 @@ impl PolicyContainer {
                 .iter()
                 .map(|policy| parse_policy(url, policy, false))
                 .collect::<Result<Vec<_>, _>>()?,
+            inherited_upgrade: false,
         })
     }
 
@@ -163,9 +170,13 @@ impl PolicyContainer {
         if matches!(directive, "script-src" | "script-src-elem") {
             return self.allows_script_url(directive, url, redirects, &ScriptSource::default());
         }
-        let Ok(url) = url::Url::parse(url) else {
+        let Ok(mut url) = url::Url::parse(url) else {
             return false;
         };
+        // These directives check documents, not requests, so nothing upgrades their URLs.
+        if !matches!(directive, "base-uri" | "frame-ancestors") {
+            self.upgrade(&mut url);
+        }
         self.policies.iter().all(|policy| {
             !(policy.mixed_content && policy.origin.scheme() == "https" && url.scheme() == "http")
                 && policy.list(directive).is_none_or(|list| {
@@ -180,7 +191,7 @@ impl PolicyContainer {
     /// policy in the container is still checked independently.
     /// https://www.w3.org/TR/CSP3/#does-resource-hint-request-violate-policy
     pub fn allows_resource_hint(&self, url: &str) -> bool {
-        let Ok(url) = url::Url::parse(url) else {
+        let Some(url) = self.request_url(url) else {
             return false;
         };
         const FETCH_DIRECTIVES: &[&str] = &[
@@ -221,7 +232,7 @@ impl PolicyContainer {
         redirects: usize,
         script: &ScriptSource,
     ) -> bool {
-        let Ok(url) = url::Url::parse(url) else {
+        let Some(url) = self.request_url(url) else {
             return false;
         };
         self.policies
@@ -238,7 +249,7 @@ impl PolicyContainer {
         redirects: usize,
         script: &ScriptSource,
     ) -> Vec<UrlViolation<'_>> {
-        let Ok(url) = url::Url::parse(url) else {
+        let Some(url) = self.request_url(url) else {
             return Vec::new();
         };
         self.policies

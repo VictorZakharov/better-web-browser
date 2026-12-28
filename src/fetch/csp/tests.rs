@@ -104,7 +104,6 @@ fn known_unsupported_enforcement_directives_refuse_policy_instead_of_bypassing_i
     for value in [
         "require-trusted-types-for 'script'",
         "sandbox allow-scripts",
-        "upgrade-insecure-requests",
     ] {
         let mut headers = HeaderList::new();
         headers.append("content-security-policy", value).unwrap();
@@ -158,7 +157,9 @@ fn parses_nonce_strict_dynamic_and_reporting_without_relaxing_enforcement() {
 
 fn strict_policy() -> PolicyContainer {
     PolicyContainer {
+        inherited_upgrade: false,
         policies: vec![Policy {
+            upgrade_insecure: false,
             origin: url::Url::parse("https://example.test/").unwrap(),
             serialized:
                 "script-src 'report-sample' 'nonce-AbC123=' 'unsafe-inline' 'strict-dynamic' https:"

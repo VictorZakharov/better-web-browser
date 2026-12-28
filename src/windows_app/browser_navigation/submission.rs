@@ -55,7 +55,8 @@ impl BrowserState {
             return false;
         }
         // Reject an unhandled custom scheme before `_blank` creates a tab.
-        let url = match self.approved_navigation_target(requested_url) {
+        let requested_url = self.renderer_fetches.page_navigation_url(requested_url);
+        let url = match self.approved_navigation_target(&requested_url) {
             Ok(url) => url,
             Err(error) => {
                 self.set_status(error);
