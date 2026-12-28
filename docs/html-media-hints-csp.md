@@ -105,6 +105,13 @@ string-code-generation gate before subsequent author code can call `eval()` or
 insertion call returns. Response CSP is synchronized into that gate before the
 first author script. Focused tests exercise all three timings.
 
+[`upgrade-insecure-requests`](https://www.w3.org/TR/upgrade-insecure-requests/)
+changes `http` to `https` and `ws` to `wss` before the policy and mixed-content
+checks, on redirects too. Frames inherit it. A navigation of the whole page is
+upgraded only on the page's own host. Loopback addresses stay on `http`, as in
+Chrome. A worker whose response has its own policy without the directive gets
+the page's upgrade in the browser process, not in its own policy checks.
+
 The implementation intentionally fails closed for *known security-sensitive*
 directives it cannot enforce. Unknown directives and invalid individual
 source expressions do not discard otherwise valid policy siblings. Inline
