@@ -8,6 +8,16 @@
 
 *[Last Stand](https://last-stand.cc/), a 3D browser game, running on WebGPU in Breeze.*
 
+### Real pages, next to Chrome
+
+| | Breeze | Chrome |
+| --- | --- | --- |
+| [Last Stand](https://last-stand.cc/) | ![Last Stand in Breeze](https://github.com/user-attachments/assets/45245fe8-8f3c-48e5-b842-b531b5159971) | ![Last Stand in Chrome](https://github.com/user-attachments/assets/3df36cc1-6d4f-4648-ad80-be47547f1c97) |
+| [Wikipedia](https://en.wikipedia.org/wiki/Aurora) | ![Wikipedia in Breeze](https://github.com/user-attachments/assets/36925c8d-c2ca-4f48-96a5-77f8a84aa0c6) | ![Wikipedia in Chrome](https://github.com/user-attachments/assets/3daad888-cbc1-4c06-8631-079ab9e49c62) |
+| [The Rust Book](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) | ![The Rust Book in Breeze](https://github.com/user-attachments/assets/190621e7-2538-49eb-a05e-538ca137099f) | ![The Rust Book in Chrome](https://github.com/user-attachments/assets/d17b42e9-8081-4aba-a88c-5a415b3406fb) |
+
+Taken on December 28, 2026 at the same page size, with Chrome 159. Wikipedia text and pictures are available under [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/).
+
 ### How it compares with Chrome
 
 | Test | Breeze | Chrome | Measured |
