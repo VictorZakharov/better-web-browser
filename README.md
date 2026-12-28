@@ -220,27 +220,23 @@ Browser-owned cookie/Web Storage authority, persistence, bounded Fetch streaming
 
 ## Architecture
 
-The browser retains network and OS authority; each tab's AppContainer renderer owns untrusted page
-execution and sends back a bounded, immutable presentation:
+Pages run in sandboxed processes that cannot reach the network or your files. The browser process does that work for them, and checks what they ask for and what they send back:
 
-```text
-Browser:  URL/history -> Fetch policy -> WinHTTP -> response bytes
-                    `-> origins/CORS/cookies/redirects/cancellation
-                                      |
-                              bounded typed IPC
-                                      v
-Renderer: charset decode -> HTML5 DOM -> JavaScript/DOM mutation
-                                  |-> brokered Fetch intents
-                                  |-> CSS and resource decode
-                                  `-> layout -> text shape/raster -> immutable presentation
-                                                                       |
-                                                               validated typed IPC
-                                                                       v
-Browser:                            validated pixel composition and native controls
-                                      ^                         |
-                                      `-- presented/controls ---'
-                    native input/lifecycle -- typed IPC --> Renderer DOM dispatch
-```
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/architecture/diagrams/processes-phone.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/diagrams/processes-dark.svg">
+  <img src="docs/architecture/diagrams/processes.svg" width="100%" alt="Diagram of the Breeze processes. The trusted browser process owns the network, user data, devices and the window. Below it, inside a Windows sandbox, are one page renderer and one media process per tab, one worker renderer per origin, and a capture process that starts after the user allows a camera or microphone. Every message between the browser and the sandbox is typed, limited in size and checked. The page renderer and its media process also share private pipes.">
+</picture>
+
+This is how one page gets from its address to the screen:
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/architecture/diagrams/page-load-phone.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/diagrams/page-load-dark.svg">
+  <img src="docs/architecture/diagrams/page-load.svg" width="100%" alt="Diagram of a page load in eight steps. In the browser process: 1 address, 2 fetch. In the sandboxed page renderer: 3 parse, 4 style, 5 layout, 6 paint list. Back in the browser process: 7 check, 8 draw. Styles, scripts, fonts and images use the same fetch step. User input goes to JavaScript in the renderer, which changes the DOM and leads to a new frame.">
+</picture>
+
+WebGL and WebGPU canvases can skip copying pixels between processes: the renderer shares a texture and the browser copies it on the graphics card.
 
 The page and Reader surfaces share navigation and networking, but Reader extraction is never selected automatically.
 The networking boundary and its standards/platform ownership are documented in
