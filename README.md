@@ -74,7 +74,7 @@ The first build downloads the locked dependencies and a checksum-verified V8 lib
 ## Built-in tools
 
 - **Task manager** shows the browser and every tab with its CPU, memory, handles, uptime and state. **End process** stops a tab without touching the others.
-- **F12** opens a diagnostics panel with frame times, renderer health and recent page, network, storage and console events. **Copy diagnostics** puts them on the clipboard for a bug report. It holds addresses and script messages, but no page contents, so read it before you share it.
+- **F12** opens a diagnostics panel with frame times, renderer health and recent page, network, storage and console events. **Copy diagnostics** puts them on the clipboard for a bug report. It includes page addresses and script messages, so read it before you share it.
 
 ## Architecture
 
@@ -209,7 +209,7 @@ Most features work in part. "Missing" lists the main gaps, and the linked pages 
 
 ### Devices and system
 
-Pages in embedded frames cannot use most of these yet.
+Pages in embedded frames cannot use most of these yet. Passkeys, Bluetooth and USB have only been tested with simulated devices.
 
 | Area | Works | Missing |
 | --- | --- | --- |
