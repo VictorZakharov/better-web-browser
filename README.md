@@ -1,8 +1,38 @@
-# Breeze (temporary name)
+# Breeze
 
-Breeze is a performance-first browser-engine MVP written in Rust. The product name is provisional and isolated in `src/branding.rs` so it can be replaced without touching engine code.
+[![CI](https://github.com/VictorZakharov/better-web-browser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VictorZakharov/better-web-browser/actions/workflows/ci.yml)
 
-This is not a Chromium, WebView2, Gecko, or operating-system web-view wrapper. The executable owns its HTML DOM, CSS cascade, JavaScript bindings, layout, display list, resource loading, image/SVG/font decoding, form submission, cookie jar, and Win32 painting path.
+**A web browser for Windows with its own engine, written in Rust. It is not a Chromium, WebView2 or Gecko wrapper.** It opens real sites, runs a 3D WebGPU game, and scores the same as Chrome and Firefox on Acid3.
+
+![Last Stand, a 3D game, running on WebGPU in Breeze at 133 FPS](https://github.com/user-attachments/assets/18b98352-76cc-491a-b3bf-7fa856888559)
+
+*[Last Stand](https://last-stand.cc/), a 3D browser game, running on WebGPU in Breeze.*
+
+### How it compares with Chrome
+
+| Test | Breeze | Chrome | Measured |
+| --- | ---: | ---: | --- |
+| [Acid3](docs/acid3.md), out of 100 (Firefox also gets 96) | **96** | 96 | Oct 25, [#315](https://github.com/VictorZakharov/better-web-browser/pull/315) |
+| [html5test.co](https://html5test.co/), out of 588 | **568** | 579 | Dec 28 |
+| WebGPU conformance cases that fail only in Breeze, out of 4,613 | **20** | – | Dec 23, [#332](https://github.com/VictorZakharov/better-web-browser/pull/332) |
+| Last Stand, shooting, 144 Hz display | **96–113 FPS** | 143 FPS | Dec 23, [#332](https://github.com/VictorZakharov/better-web-browser/pull/332) |
+| Last Stand, walking | **33–76 FPS** | 119 FPS | Dec 23, [#332](https://github.com/VictorZakharov/better-web-browser/pull/332) |
+| Drawing 80 small pictures on a 1536 × 1536 canvas | **5 ms** | 2 ms | Dec 25, [#341](https://github.com/VictorZakharov/better-web-browser/pull/341) |
+| Long Wikipedia article, until its side panel appears | **1.6–1.8 s** | 0.7 s | Nov 6, [#328](https://github.com/VictorZakharov/better-web-browser/pull/328) |
+
+Both browsers ran hidden on the same PC. html5test mostly checks that a feature exists, not how well it works. The game ran at High quality while other programs kept the PC about 94% busy: two runs in Breeze, one in Chrome. The linked pull requests have the full results, including the slower ones.
+
+### What to expect
+
+- **Chrome is still faster**, and Breeze is not ready to be your everyday browser.
+- **Some sites do not work yet.** GitHub does not open, because Breeze refuses pages that send the `upgrade-insecure-requests` security rule. DRM video does not play. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
+- **There is no download yet.** You [build it from source](#run-it) on Windows 10 or 11.
+
+### What is inside
+
+Breeze has its own HTML and DOM, CSS, layout, painting, networking rules, forms, storage and browser window. It uses established libraries for some parts: V8 runs JavaScript, and ANGLE and `wgpu-core` drive the graphics card. Every tab runs in its own sandboxed process. More than 7,000 automated tests cover the code.
+
+The name is provisional. It is kept in `src/branding.rs`, so it can change without touching engine code.
 
 ## Run it
 
@@ -91,7 +121,7 @@ The repository-owned public-alpha gate runs Breeze and unified-headless Chromium
 
 CI is a smoke gate on both pull requests and main, not a standards-conformance suite. It checks source/format, dependency/security policy, harness self-tests, and three small hidden-browser checks: startup/shutdown, containment, and real HTML/CSS/JavaScript/native WebGL rendering. Full-target Clippy, full unit/integration, curated WPT/Khronos and visual/performance suites run locally before pushing relevant changes; their test files and thresholds are retained. CI omits only the auxiliary WPT CLI, not any production browser capability. The local visual matrix requires intact major content, nonblank captures, no Breeze script errors, bounded visual difference, Breeze page-ready no slower than two times Chromium load, and stable six-second early scrolling on long-form fixtures. This is an intentional hosted-coverage tradeoff, not proof of standards compliance. Performance claims remain valid only for feature-equivalent controlled paths. See [the benchmark methodology](benchmarks/README.md), [CI policy and timings](docs/build-performance.md), [modern-search acceptance](docs/modern-search-acceptance.md), and [latest alpha evidence](docs/alpha-compatibility.md).
 
-### Last performance assessment — September 19, 2026 (#168)
+### Earlier performance assessment — September 19, 2026 (#168)
 
 The [collections/readiness slice](docs/collections-and-capabilities.md) fixes live
 attribute/token/child iteration and false CSSOM capability detection, and avoids
