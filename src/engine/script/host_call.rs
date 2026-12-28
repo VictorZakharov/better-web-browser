@@ -78,6 +78,14 @@ fn log_to_console(args: &[JsValue], state: &mut HostState) -> JsResult<()> {
     Ok(())
 }
 
+/// The host of the document's origin, or nothing for an opaque origin.
+fn document_domain(state: &HostState) -> String {
+    crate::fetch::FetchUrl::parse(&state.document_origin.serialize())
+        .ok()
+        .and_then(|url| url.parsed().map(|parsed| parsed.host.to_ascii_lowercase()))
+        .unwrap_or_default()
+}
+
 /// The user agent, and the URLs and origin that script resolves against.
 fn environment_call(
     operation: &str,
@@ -96,6 +104,14 @@ fn environment_call(
                 .clone(),
         ),
         "documentOrigin" => js_string(state.document_origin.serialize()),
+        "documentDomain" => js_string(document_domain(state)),
+        "mayUseDocumentDomain" => {
+            let requested = argument_string(args, 1)?.to_ascii_lowercase();
+            let domain = document_domain(state);
+            JsValue::from(crate::fetch::is_registrable_suffix_or_equal(
+                &requested, &domain,
+            ))
+        }
         _ => return Ok(None),
     };
     Ok(Some(value))

@@ -145,3 +145,36 @@ fn xml_depth_and_entity_recursion_fail_closed() {
     "#,
     );
 }
+
+#[test]
+fn document_domain_is_the_host_and_accepts_only_registrable_parents() {
+    let dom = crate::engine::dom::parse_with_scripting("<body><script></script></body>", true);
+    let code = r#"
+      const check=(ok,name)=>{if(!ok)throw Error(name)};
+      const refused=(target,value)=>{
+        try{target.domain=value}catch(error){return error.name==='SecurityError'} return false};
+      check(document.domain==='www.example.co.uk','host');
+      document.domain='example.co.uk';
+      check(document.domain==='www.example.co.uk','agent clusters are keyed by origin');
+      for(const value of ['co.uk','','other.co.uk','ample.co.uk'])
+        check(refused(document,value),'refused '+value);
+      const parsed=new DOMParser().parseFromString('<p>','text/html');
+      check(parsed.domain===document.domain && refused(parsed,'example.co.uk'),'no window');
+    "#;
+    let input = ScriptInput {
+        node: dom.elements_named("script").next().unwrap(),
+        source_url: "https://www.example.co.uk/".into(),
+        code: code.into(),
+        kind: ScriptKind::Classic,
+        fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Classic),
+        finish_lifecycle: true,
+    };
+    let mut loader = |_: &str, _: ScriptKind, _: ScriptFetchOptions| Err("unexpected".into());
+    let outcome = execute_with_loader(
+        dom.document.clone(),
+        "https://www.example.co.uk/",
+        &[input],
+        &mut loader,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}

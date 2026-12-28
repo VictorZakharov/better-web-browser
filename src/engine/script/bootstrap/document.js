@@ -264,6 +264,13 @@
         get charset() { return this.characterSet; }
         get inputEncoding() { return this.characterSet; }
         get contentType() { return host('documentContentType', nodeId(this)); }
+        get domain() { return host('documentDomain'); }
+        // Like Chrome, agent clusters are keyed by origin: a valid assignment is accepted but
+        // changes nothing (https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain).
+        set domain(value) {
+            if (!this.defaultView || !host('mayUseDocumentDomain', String(value)))
+                throw new DOMException('The domain is not a suffix of this page\'s domain', 'SecurityError');
+        }
         // Documents without a browsing context are cookie-averse (HTML resource metadata).
         get cookie() { return this.defaultView ? host('cookieGet') : ''; }
         set cookie(value) { if (this.defaultView) host('cookieSet', String(value)); }
