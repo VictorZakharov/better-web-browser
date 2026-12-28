@@ -126,6 +126,7 @@ impl ComputedStyle {
             flex_basis: Length::Auto,
             box_sizing: BoxSizing::ContentBox,
             border_collapse: false,
+            table_layout_fixed: false,
             border_spacing: [const { Length::Px(0.0) }; 2],
             caption_side_bottom: false,
             vertical_align: VerticalAlign::Baseline,

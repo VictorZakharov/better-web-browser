@@ -4,6 +4,9 @@ mod alignment_tests;
 #[cfg(test)]
 mod anonymous_tests;
 mod columns;
+mod fixed;
+#[cfg(test)]
+mod fixed_tests;
 mod grid;
 #[cfg(test)]
 mod grid_tests;
@@ -32,10 +35,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let grid_top = y;
         let grid = grid::Grid::new(node, self.styles);
         let (horizontal_spacing, vertical_spacing) = style.used_border_spacing();
-        let columns = self.table_columns(&grid, width, horizontal_spacing);
         let width_for_tracks =
             (width - columns::spacing_extent(grid.columns, horizontal_spacing)).max(0.0);
-        let widths = columns::used_widths(&columns, width_for_tracks);
+        let widths = if self.has_fixed_columns(node) {
+            let columns = self.specified_columns(node, &grid, width_for_tracks, horizontal_spacing);
+            fixed::used_widths(&columns, width_for_tracks)
+        } else {
+            let columns = self.table_columns(&grid, width, horizontal_spacing);
+            columns::used_widths(&columns, width_for_tracks)
+        };
         let xs = track_offsets(&widths, x, horizontal_spacing);
         let mut heights = grid
             .rows

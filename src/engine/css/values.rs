@@ -344,6 +344,7 @@ pub struct ComputedStyle {
     pub flex_basis: Length,
     pub box_sizing: BoxSizing,
     pub border_collapse: bool,
+    pub table_layout_fixed: bool,
     /// Horizontal and vertical spacing in the separated table border model.
     pub border_spacing: [Length; 2],
     pub caption_side_bottom: bool,

@@ -135,6 +135,17 @@ pub(super) const PROPERTIES: &[Property] = &[
             }
         })
         .accepts(|v| matches!(v.value, "separate" | "collapse")),
+    Property::new(&["table-layout"])
+        .apply(|style, v| style.table_layout_fixed = v.value == "fixed")
+        .copy(|style, source, _| style.table_layout_fixed = source.table_layout_fixed)
+        .css_text(|style, _| {
+            if style.table_layout_fixed {
+                "fixed".into()
+            } else {
+                "auto".into()
+            }
+        })
+        .accepts(|v| matches!(v.value, "auto" | "fixed")),
     Property::new(&["border-spacing"])
         .inherited()
         .apply(|style, v| set(&mut style.border_spacing, table_spacing::parse(v.value)))

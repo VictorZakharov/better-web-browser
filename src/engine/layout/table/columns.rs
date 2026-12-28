@@ -36,12 +36,19 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let horizontal_spacing = self.styles.get(node).used_border_spacing().0;
         let columns = self.table_columns(&grid, basis, horizontal_spacing);
         let gaps = spacing_extent(grid.columns, horizontal_spacing);
+        let minimum = if self.has_fixed_columns(node) {
+            // Percentages follow the table's width, so they do not set a minimum.
+            let specified = self.specified_columns(node, &grid, 0.0, horizontal_spacing);
+            specified.iter().flatten().sum::<f32>()
+        } else {
+            columns.iter().map(|c| c.minimum).sum::<f32>()
+        };
         let mut caption_minimum = 0.0_f32;
         for caption in table_captions(node, self.styles) {
             caption_minimum = caption_minimum.max(self.float_intrinsic_widths(&caption, None).0);
         }
         (
-            (columns.iter().map(|c| c.minimum).sum::<f32>() + gaps).max(caption_minimum),
+            (minimum + gaps).max(caption_minimum),
             (columns.iter().map(|c| c.preferred).sum::<f32>() + gaps).max(caption_minimum),
         )
     }
@@ -61,20 +68,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             // A cell's content width depends on these tracks. Its descendants'
             // cyclic percentages are intrinsic/auto here, definite during layout.
             let (lo, hi) = self.intrinsic_content_widths(&cell.node, None);
-            let length = if style.width != Length::Auto {
-                style.width
-            } else {
-                cell.node
-                    .attr("width")
-                    .and_then(|value| {
-                        value
-                            .strip_suffix('%')
-                            .and_then(|n| n.parse().ok())
-                            .map(Length::Percent)
-                            .or_else(|| value.parse().ok().map(Length::Px))
-                    })
-                    .unwrap_or(Length::Auto)
-            };
+            let length = specified_length(&cell.node, &style);
             let specified = if matches!(length, Length::Percent(_)) {
                 0.0
             } else {
@@ -114,6 +108,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
         columns
     }
+}
+
+/// The width of a cell or column from CSS, or else from its `width` attribute.
+pub(super) fn specified_length(node: &NodeRef, style: &ComputedStyle) -> Length {
+    if style.width != Length::Auto {
+        return style.width.clone();
+    }
+    node.attr("width")
+        .and_then(|value| {
+            value
+                .strip_suffix('%')
+                .and_then(|n| n.parse().ok())
+                .map(Length::Percent)
+                .or_else(|| value.parse().ok().map(Length::Px))
+        })
+        .unwrap_or(Length::Auto)
 }
 
 pub(super) fn used_widths(columns: &[Column], available: f32) -> Vec<f32> {

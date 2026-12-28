@@ -26,6 +26,21 @@ fn unknown_pseudo_invalidates_a_whole_style_rule_selector_list() {
 }
 
 #[test]
+fn excluding_a_state_that_never_matches_excludes_nothing() {
+    let dom = dom::parse(
+        "<style>
+           #hidden:not(:focus):not(:active):not(:focus-within) { color: blue }
+           #mixed:not(:active, .mixed) { color: red }
+           :has(:active), #listed { color: blue }
+         </style>
+         <span id=hidden></span><span id=mixed class=mixed></span><span id=listed></span>",
+    );
+    assert_eq!(color_of(&dom, "hidden"), Color::rgb(0, 0, 255));
+    assert_eq!(color_of(&dom, "mixed"), Color::rgb(0, 0, 0));
+    assert_eq!(color_of(&dom, "listed"), Color::rgb(0, 0, 255));
+}
+
+#[test]
 fn nested_descendant_and_explicit_child_rules_match() {
     let dom = dom::parse(
         "<style>.card { color: red; .title { color: blue } > .direct { color: green } }</style>

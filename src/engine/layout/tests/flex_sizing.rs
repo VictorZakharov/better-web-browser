@@ -225,3 +225,58 @@ fn percentage_width_inside_an_inline_flex_item_does_not_widen_its_content_contri
     assert_eq!((host.x, host.width), (352.0, 48.0), "{host:?}");
     assert_eq!((link.x, link.width), (352.0, 48.0), "{link:?}");
 }
+
+#[test]
+fn a_fixed_width_inside_an_item_limits_what_long_text_asks_for() {
+    let page = Page::parse(
+        "<style>body{margin:0}main{display:flex;width:600px}section{flex:1 1 0;min-width:1px}\
+         aside{display:flex}aside div{width:200px}</style><main><section>content</section>\
+         <aside><div>a description that is much longer than two hundred pixels when it stays on \
+         a single line</div></aside></main>",
+        "https://example.com/",
+    );
+    let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+    let width = |name: &str| {
+        let node = page.dom.elements_named(name).next().unwrap();
+        output.node_bounds[&node.id()].width
+    };
+    assert_eq!((width("section"), width("aside")), (400.0, 200.0));
+}
+
+#[test]
+fn a_percentage_child_does_not_widen_an_item_beyond_its_contents() {
+    let page = Page::parse(
+        "<style>body{margin:0}main{display:flex;width:600px}.full{width:100%}\
+         .row{display:flex}</style><main><section><div class=full>main</div></section>\
+         <aside><div class='full row'><p>main</p></div></aside><b>main</b></main>",
+        "https://example.com/",
+    );
+    let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+    let width = |name: &str| {
+        let node = page.dom.elements_named(name).next().unwrap();
+        output.node_bounds[&node.id()].width
+    };
+    assert_eq!(width("section"), width("b"));
+    assert_eq!(width("aside"), width("b"));
+}
+
+#[test]
+fn an_input_fills_the_height_of_an_automatic_row() {
+    for (style, stretches) in [
+        ("", true),
+        ("align-self:center", false),
+        ("height:20px", false),
+    ] {
+        let page = Page::parse(
+            &format!(
+                "<style>body{{margin:0}}main{{display:flex;min-height:50px}}\
+                 input{{border:0;padding:0;{style}}}</style><main><input value=typed></main>"
+            ),
+            "https://example.com/",
+        );
+        let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+        let node = page.dom.elements_named("input").next().unwrap();
+        let height = output.node_bounds[&node.id()].height;
+        assert_eq!(height == 50.0, stretches, "{style}: {height}");
+    }
+}
