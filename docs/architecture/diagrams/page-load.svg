@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" role="img" aria-labelledby="title desc">
+  <title id="title">From an address to pixels in Breeze</title>
+  <desc id="desc">The browser process fetches the page. The sandboxed renderer parses it, applies styles, lays it out and records a paint list. The browser checks the list and draws it.</desc>
+  <style>
+    /* Palette: the only part that differs between the light and dark files. */
+    :root {
+      --ink: #1f2328;
+      --muted: #57606a;
+      --card: #ffffff;
+      --blue: #0969da;
+      --bluetop: #e6f2ff;
+      --bluebot: #d3e8ff;
+      --blueline: #8cc0f5;
+      --violet: #7c4ddb;
+      --violettop: #f6f0ff;
+      --violetbot: #eadfff;
+      --violetline: #c3a8f2;
+      --teal: #0f7b83;
+      --tealtop: #e4f8f7;
+      --tealbot: #cdefee;
+      --tealline: #86cdcc;
+      --guard: #bc4c00;
+      --guardfill: #fff3e8;
+      --zone: #faf8ff;
+      --cardline: #d8dee4;
+      --page: none;
+    }
+    /* Shared rules. */
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); font-size: 13px; }
+    .name { font-size: 17px; font-weight: 650; } .title { font-size: 14px; font-weight: 600; }
+    .note { fill: var(--muted); } .middle { text-anchor: middle; } .end { text-anchor: end; }
+    .blue-text { fill: var(--blue); } .violet-text { fill: var(--violet); } .teal-text { fill: var(--teal); } .guard-text { fill: var(--guard); }
+    .box { stroke-width: 1.5; } .card { fill: var(--card); stroke: var(--cardline); }
+    .blue-box { fill: url(#blue); stroke: var(--blueline); } .violet-box { fill: url(#violet); stroke: var(--violetline); } .teal-box { fill: url(#teal); stroke: var(--tealline); }
+    .blue-bar { fill: var(--blue); } .violet-bar { fill: var(--violet); } .teal-bar { fill: var(--teal); }
+    .on-bar { fill: var(--card); font-weight: 700; text-anchor: middle; }
+    .zone { fill: var(--zone); stroke: var(--guard); stroke-width: 1.5; stroke-dasharray: 7 5; } .guard { fill: var(--guardfill); stroke: var(--guard); }
+    .page { fill: var(--page); }
+    .flow { fill: none; stroke-width: 2; stroke-linejoin: round; } .icon { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .blue-top { stop-color: var(--bluetop); } .blue-bottom { stop-color: var(--bluebot); } .blue-line { stroke: var(--blue); } .head-blue { fill: var(--blue); }
+    .violet-top { stop-color: var(--violettop); } .violet-bottom { stop-color: var(--violetbot); } .violet-line { stroke: var(--violet); } .head-violet { fill: var(--violet); }
+    .teal-top { stop-color: var(--tealtop); } .teal-bottom { stop-color: var(--tealbot); } .teal-line { stroke: var(--teal); } .head-teal { fill: var(--teal); }
+  </style>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1"><stop class="blue-top"/><stop class="blue-bottom" offset="1"/></linearGradient>
+    <linearGradient id="violet" x2="0" y2="1"><stop class="violet-top"/><stop class="violet-bottom" offset="1"/></linearGradient>
+    <linearGradient id="teal" x2="0" y2="1"><stop class="teal-top"/><stop class="teal-bottom" offset="1"/></linearGradient>
+    <marker id="to-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-blue" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+    <marker id="to-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-violet" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+    <marker id="to-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-teal" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+  </defs>
+  <rect class="page" width="880" height="470" rx="14"/>
+  <!-- Browser process -->
+  <rect class="box blue-box" x="16" y="8" width="848" height="150" rx="14"/>
+  <path class="icon blue-line" transform="translate(34 18)" d="M8 0 16 3v6c0 5-4 8-8 10c-4-2-8-5-8-10V3ZM4.5 9.5l2.5 2.5 5-5"/>
+  <text class="name" x="60" y="34">Browser process</text>
+  <text class="blue-text" x="204" y="34">trusted</text>
+
+  <!-- Page renderer -->
+  <rect class="box violet-box" x="16" y="222" width="848" height="240" rx="14"/>
+  <path class="icon violet-line" transform="translate(34 433)" d="M6 3 0 9l6 6M14 3l6 6-6 6"/>
+  <text class="name" x="64" y="448">Page renderer</text>
+  <text class="violet-text" x="186" y="448">sandboxed</text>
+
+  <!-- Steps -->
+  <rect class="card" x="32" y="50" width="172" height="88" rx="10"/>
+  <circle class="blue-bar" cx="55" cy="73" r="11"/>
+  <text class="on-bar" x="55" y="77.5">1</text>
+  <text class="title" x="75" y="78">Address</text>
+  <text class="note" x="46" y="103">typed, clicked or</text>
+  <text class="note" x="46" y="121">from history</text>
+  <rect class="card" x="236" y="50" width="172" height="88" rx="10"/>
+  <circle class="blue-bar" cx="259" cy="73" r="11"/>
+  <text class="on-bar" x="259" y="77.5">2</text>
+  <text class="title" x="279" y="78">Fetch</text>
+  <text class="note" x="250" y="103">origin, cookie and</text>
+  <text class="note" x="250" y="121">CORS rules, WinHTTP</text>
+  <rect class="card" x="440" y="50" width="172" height="88" rx="10"/>
+  <circle class="blue-bar" cx="463" cy="73" r="11"/>
+  <text class="on-bar" x="463" y="77.5">7</text>
+  <text class="title" x="483" y="78">Check</text>
+  <text class="note" x="454" y="103">sizes, order and the</text>
+  <text class="note" x="454" y="121">document must match</text>
+  <rect class="card" x="644" y="50" width="172" height="88" rx="10"/>
+  <circle class="blue-bar" cx="667" cy="73" r="11"/>
+  <text class="on-bar" x="667" y="77.5">8</text>
+  <text class="title" x="687" y="78">Draw</text>
+  <text class="note" x="658" y="103">GDI or Direct2D,</text>
+  <text class="note" x="658" y="121">plus page controls</text>
+  <rect class="card" x="32" y="240" width="172" height="88" rx="10"/>
+  <circle class="violet-bar" cx="55" cy="263" r="11"/>
+  <text class="on-bar" x="55" y="267.5">3</text>
+  <text class="title" x="75" y="268">Parse</text>
+  <text class="note" x="46" y="293">HTML becomes a DOM</text>
+  <text class="note" x="46" y="311">while bytes arrive</text>
+  <rect class="card" x="236" y="240" width="172" height="88" rx="10"/>
+  <circle class="violet-bar" cx="259" cy="263" r="11"/>
+  <text class="on-bar" x="259" y="267.5">4</text>
+  <text class="title" x="279" y="268">Style</text>
+  <text class="note" x="250" y="293">CSS rules matched</text>
+  <text class="note" x="250" y="311">to elements</text>
+  <rect class="card" x="440" y="240" width="172" height="88" rx="10"/>
+  <circle class="violet-bar" cx="463" cy="263" r="11"/>
+  <text class="on-bar" x="463" y="267.5">5</text>
+  <text class="title" x="483" y="268">Layout</text>
+  <text class="note" x="454" y="293">boxes placed, text</text>
+  <text class="note" x="454" y="311">shaped and measured</text>
+  <rect class="card" x="644" y="240" width="172" height="88" rx="10"/>
+  <circle class="violet-bar" cx="667" cy="263" r="11"/>
+  <text class="on-bar" x="667" y="267.5">6</text>
+  <text class="title" x="687" y="268">Paint list</text>
+  <text class="note" x="658" y="293">everything to draw,</text>
+  <text class="note" x="658" y="311">as plain data</text>
+  <path class="flow blue-line" d="M204 94H231" marker-end="url(#to-blue)"/>
+  <path class="flow blue-line" d="M612 94H639" marker-end="url(#to-blue)"/>
+  <path class="flow violet-line" d="M204 284H231" marker-end="url(#to-violet)"/>
+  <path class="flow violet-line" d="M408 284H435" marker-end="url(#to-violet)"/>
+  <path class="flow violet-line" d="M612 284H639" marker-end="url(#to-violet)"/>
+  <path class="flow blue-line" d="M270 138V190H118V235" marker-end="url(#to-blue)"/>
+  <text class="middle note" x="194" y="181">page, as it arrives</text>
+  <path class="flow violet-line" d="M350 217V143" marker-end="url(#to-violet)" marker-start="url(#to-violet)"/>
+  <text class="note" x="361" y="194">styles, scripts, fonts, images</text>
+  <path class="flow violet-line" d="M730 240V190H570V143" marker-end="url(#to-violet)"/>
+  <text class="middle note" x="650" y="181">new frame</text>
+
+  <!-- Scripts and input -->
+  <rect class="card" x="32" y="362" width="784" height="52" rx="10"/>
+  <rect class="violet-bar" x="32" y="372" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="48" y="393">JavaScript in V8</text>
+  <text class="note" x="172" y="393">Scripts, timers and events change the DOM. Style, layout and paint list are then updated.</text>
+  <path class="flow violet-line" d="M118 362V333" marker-end="url(#to-violet)"/>
+  <path class="flow blue-line" d="M816 94H842V388H821" marker-end="url(#to-blue)"/>
+  <text class="end note" x="833" y="194">your input</text>
+</svg>

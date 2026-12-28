@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 1022" role="img" aria-labelledby="title desc">
+  <title id="title">Breeze processes and the sandbox boundary</title>
+  <desc id="desc">One trusted browser process owns the network, your data and the window. Page renderers, worker renderers, media and capture processes run in Windows sandboxes and exchange checked messages with it.</desc>
+  <style>
+    /* Palette: the only part that differs between the light and dark files. */
+    :root {
+      --ink: #f0f6fc;
+      --muted: #a9b4c0;
+      --card: #0d1420;
+      --blue: #6cb6ff;
+      --bluetop: #13294a;
+      --bluebot: #0f2038;
+      --blueline: #2f5f9e;
+      --violet: #c4a2ff;
+      --violettop: #2a1f4a;
+      --violetbot: #1f1839;
+      --violetline: #6a4fae;
+      --teal: #5fd6d3;
+      --tealtop: #103a3e;
+      --tealbot: #0d2b30;
+      --tealline: #2a7a7d;
+      --guard: #ffa657;
+      --guardfill: #35220f;
+      --zone: #120f20;
+      --cardline: #30394a;
+      --page: #0d1117;
+    }
+    /* Shared rules. */
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: var(--ink); font-size: 13px; }
+    .name { font-size: 17px; font-weight: 650; } .title { font-size: 14px; font-weight: 600; }
+    .note { fill: var(--muted); } .middle { text-anchor: middle; } .end { text-anchor: end; }
+    .blue-text { fill: var(--blue); } .violet-text { fill: var(--violet); } .teal-text { fill: var(--teal); } .guard-text { fill: var(--guard); }
+    .box { stroke-width: 1.5; } .card { fill: var(--card); stroke: var(--cardline); }
+    .blue-box { fill: url(#blue); stroke: var(--blueline); } .violet-box { fill: url(#violet); stroke: var(--violetline); } .teal-box { fill: url(#teal); stroke: var(--tealline); }
+    .blue-bar { fill: var(--blue); } .violet-bar { fill: var(--violet); } .teal-bar { fill: var(--teal); }
+    .on-bar { fill: var(--card); font-weight: 700; text-anchor: middle; }
+    .zone { fill: var(--zone); stroke: var(--guard); stroke-width: 1.5; stroke-dasharray: 7 5; } .guard { fill: var(--guardfill); stroke: var(--guard); }
+    .page { fill: var(--page); }
+    .flow { fill: none; stroke-width: 2; stroke-linejoin: round; } .icon { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .blue-top { stop-color: var(--bluetop); } .blue-bottom { stop-color: var(--bluebot); } .blue-line { stroke: var(--blue); } .head-blue { fill: var(--blue); }
+    .violet-top { stop-color: var(--violettop); } .violet-bottom { stop-color: var(--violetbot); } .violet-line { stroke: var(--violet); } .head-violet { fill: var(--violet); }
+    .teal-top { stop-color: var(--tealtop); } .teal-bottom { stop-color: var(--tealbot); } .teal-line { stroke: var(--teal); } .head-teal { fill: var(--teal); }
+  </style>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1"><stop class="blue-top"/><stop class="blue-bottom" offset="1"/></linearGradient>
+    <linearGradient id="violet" x2="0" y2="1"><stop class="violet-top"/><stop class="violet-bottom" offset="1"/></linearGradient>
+    <linearGradient id="teal" x2="0" y2="1"><stop class="teal-top"/><stop class="teal-bottom" offset="1"/></linearGradient>
+    <marker id="to-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-blue" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+    <marker id="to-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-violet" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+    <marker id="to-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-teal" d="M0 0.5 10 5 0 9.5 2.5 5Z"/></marker>
+  </defs>
+  <rect class="page" width="400" height="1022" rx="14"/>
+  <!-- Outside world -->
+  <rect class="box card" x="16" y="8" width="176" height="34" rx="17"/>
+  <path class="icon blue-line" transform="translate(54 16)" d="M9 0a9 9 0 1 0 0 18a9 9 0 1 0 0-18M0 9h18M9 0c-6 5-6 13 0 18c6-5 6-13 0-18"/>
+  <text class="middle title" x="112" y="30">The web</text>
+  <rect class="box card" x="208" y="8" width="176" height="34" rx="17"/>
+  <path class="icon blue-line" transform="translate(262 17)" d="M0 1h20v12H0ZM6 17h8M10 13v4"/>
+  <text class="middle title" x="306" y="30">You</text>
+  <path class="flow blue-line" d="M104 47V79" marker-end="url(#to-blue)" marker-start="url(#to-blue)"/>
+  <path class="flow blue-line" d="M296 47V79" marker-end="url(#to-blue)" marker-start="url(#to-blue)"/>
+
+  <!-- Trusted browser process -->
+  <rect class="box blue-box" x="16" y="84" width="368" height="234" rx="14"/>
+  <path class="icon blue-line" transform="translate(32 97)" d="M8 0 16 3v6c0 5-4 8-8 10c-4-2-8-5-8-10V3ZM4.5 9.5l2.5 2.5 5-5"/>
+  <text class="name" x="58" y="113">Browser process</text>
+  <rect class="box card" x="296" y="97" width="72" height="22" rx="11"/>
+  <text class="middle blue-text" x="332" y="112.5">trusted</text>
+  <rect class="card" x="32" y="130" width="336" height="52" rx="8"/>
+  <rect class="blue-bar" x="32" y="140" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="152">Network</text>
+  <text class="note" x="47" y="170">CORS, cookies, WinHTTP, sockets</text>
+  <rect class="card" x="32" y="189" width="336" height="52" rx="8"/>
+  <rect class="blue-bar" x="32" y="199" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="211">Your data and devices</text>
+  <text class="note" x="47" y="229">History, storage, permissions, files</text>
+  <rect class="card" x="32" y="248" width="336" height="52" rx="8"/>
+  <rect class="blue-bar" x="32" y="258" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="270">Window</text>
+  <text class="note" x="47" y="288">Checks frames, draws, takes input</text>
+
+  <!-- Sandbox -->
+  <rect class="zone" x="8" y="392" width="384" height="622" rx="14"/>
+
+  <!-- Messages -->
+  <path class="flow violet-line" d="M76 440V323" marker-end="url(#to-violet)"/>
+  <text class="note" x="87" y="424">requests, frames</text>
+  <path class="flow blue-line" d="M222 318V439" marker-end="url(#to-blue)"/>
+  <text class="note" x="233" y="424">data, input</text>
+  <path class="flow violet-line" d="M368 323V888H347" marker-end="url(#to-violet)" marker-start="url(#to-violet)"/>
+  <rect class="box guard" x="16" y="340" width="368" height="30" rx="15"/>
+  <text class="middle title guard-text" x="200" y="360">Every message is typed, limited and checked</text>
+
+  <!-- Page renderer -->
+  <rect class="box violet-box" x="20" y="444" width="322" height="290" rx="14"/>
+  <path class="icon violet-line" transform="translate(34 458)" d="M6 3 0 9l6 6M14 3l6 6-6 6"/>
+  <text class="name" x="64" y="473">Page renderer</text>
+  <rect class="box card" x="238" y="457" width="92" height="22" rx="11"/>
+  <text class="middle violet-text" x="284" y="472.5">one per tab</text>
+  <rect class="card" x="32" y="490" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="32" y="500" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="512">HTML and DOM</text>
+  <text class="note" x="47" y="530">html5ever, own DOM</text>
+  <rect class="card" x="185" y="490" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="185" y="500" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="200" y="512">JavaScript</text>
+  <text class="note" x="200" y="530">V8, workers</text>
+  <rect class="card" x="32" y="549" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="32" y="559" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="571">CSS</text>
+  <text class="note" x="47" y="589">cascade, animation</text>
+  <rect class="card" x="185" y="549" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="185" y="559" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="200" y="571">Layout</text>
+  <text class="note" x="200" y="589">flex, grid, table</text>
+  <rect class="card" x="32" y="608" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="32" y="618" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="630">Text and images</text>
+  <text class="note" x="47" y="648">decoded here</text>
+  <rect class="card" x="185" y="608" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="185" y="618" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="200" y="630">Canvas, WebGL</text>
+  <text class="note" x="200" y="648">ANGLE, Direct3D 11</text>
+  <rect class="card" x="32" y="667" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="32" y="677" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="47" y="689">WebGPU</text>
+  <text class="note" x="47" y="707">wgpu, Direct3D 12</text>
+  <rect class="card" x="185" y="667" width="145" height="52" rx="8"/>
+  <rect class="violet-bar" x="185" y="677" width="3.5" height="32" rx="1.75"/>
+  <text class="title" x="200" y="689">WebRTC</text>
+  <text class="note" x="200" y="707">browser sockets</text>
+
+  <!-- Media process -->
+  <rect class="box teal-box" x="20" y="772" width="322" height="78" rx="14"/>
+  <path class="icon teal-line" transform="translate(34 785)" d="M0 1h20v16H0ZM8 5.5v7l5.5-3.5Z"/>
+  <text class="name" x="64" y="801">Media process</text>
+  <rect class="box card" x="238" y="785" width="92" height="22" rx="11"/>
+  <text class="middle teal-text" x="284" y="800.5">one per tab</text>
+  <text x="34" y="833">Media Foundation decodes, XAudio2 plays</text>
+  <path class="flow violet-line" d="M120 734V767" marker-end="url(#to-violet)"/>
+  <text class="note" x="131" y="757">media</text>
+  <path class="flow teal-line" d="M222 772V739" marker-end="url(#to-teal)"/>
+  <text class="note" x="233" y="757">pictures</text>
+
+  <!-- Worker renderer and capture process -->
+  <rect class="box violet-box" x="20" y="866" width="322" height="44" rx="12"/>
+  <text class="title" x="34" y="893">Worker renderer</text>
+  <text class="end note" x="330" y="893">shared and service workers</text>
+  <rect class="box teal-box" x="20" y="922" width="322" height="44" rx="12"/>
+  <text class="title" x="34" y="949">Capture process</text>
+  <text class="end note" x="330" y="949">one camera or microphone</text>
+  <path class="flow violet-line" d="M342 944H368V888"/>
+  <text class="middle title guard-text" x="200" y="990">Windows sandbox: no network, no access</text>
+  <text class="middle title guard-text" x="200" y="1007">to your files, limited memory</text>
+</svg>
