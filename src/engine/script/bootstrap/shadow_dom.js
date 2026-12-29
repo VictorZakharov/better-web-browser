@@ -5,7 +5,7 @@
     class ShadowRoot extends DocumentFragment {
         constructor(id, type, name, localName, namespaceURI, token) {
             if (token !== shadowRootConstructionToken) throw new TypeError('Illegal constructor');
-            super(id, type, name, localName, namespaceURI);
+            super(id, type, name, localName, namespaceURI, nodeConstructionToken);
         }
         get mode() { return host('shadowMode', nodeId(this)); }
         get delegatesFocus() { return !!host('shadowDelegatesFocus', nodeId(this)); }

@@ -46,7 +46,7 @@
         historyState = snapshot;
         if (!replace) advanceHistoryIndex();
     };
-    windowObject.history = {
+    const historyMembers = {
         get length() { return historyLength; },
         get state() { return historyState; },
         get scrollRestoration() { return scrollRestorationMode; },
@@ -71,6 +71,13 @@
         forward() { host('historyTraverse', 1); },
         go(delta = 0) { host('historyTraverse', (+delta) | 0); }
     };
+    // Libraries take the methods from the interface: `History.prototype.replaceState`.
+    // https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface
+    class History { constructor() { throw new TypeError('Illegal constructor'); } }
+    Object.defineProperties(History.prototype, Object.getOwnPropertyDescriptors(historyMembers));
+    Object.defineProperty(History.prototype, Symbol.toStringTag, { value: 'History', configurable: true });
+    Object.defineProperty(windowObject, 'History', { value: History, configurable: true, writable: true });
+    windowObject.history = Object.create(History.prototype);
     // The shell owns tab-wide history. Seed the new Document before running author scripts.
     windowObject.__setHistoryMetrics = (length, index, serialized = null, restoration = 'auto') => {
         const state = serialized === null ? null : deserializeHistoryState(String(serialized));

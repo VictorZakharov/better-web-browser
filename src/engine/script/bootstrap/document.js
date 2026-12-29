@@ -214,7 +214,7 @@
             if (arguments.length < 2) throw new TypeError('elementsFromPoint requires two coordinates');
             return pointElements(this, x, y);
         }
-        getElementsByTagName(name) { return selectorCollection(this, String(name)); }
+        getElementsByTagName(name) { return tagNameCollection(this, String(name)); }
         getElementsByClassName(name) {
             return selectorCollection(this, '.' + String(name).trim().replace(/\s+/g, '.'));
         }
@@ -379,11 +379,11 @@
         else if (type === 10) node = new DocumentType(id, type, metadata[1], null, null);
         else if (type === 11) node = metadata[4] === 'shadow'
             ? new ShadowRoot(id, type, metadata[1], null, null, shadowRootConstructionToken)
-            : new DocumentFragment(id, type, metadata[1], null, null);
-        else if (type === 4) node = new CDATASection(id, type, metadata[1], null, null);
+            : new DocumentFragment(id, type, metadata[1], null, null, nodeConstructionToken);
+        else if (type === 4) node = new CDATASection(id, type, metadata[1], null, null, nodeConstructionToken);
         else if (type === 7) node = new ProcessingInstruction(id, type, metadata[1], null, null);
-        else if (type === 8) node = new Comment(id, type, metadata[1], null, null);
-        else node = new Text(id, type, metadata[1], null, null);
+        else if (type === 8) node = new Comment(id, type, metadata[1], null, null, nodeConstructionToken);
+        else node = new Text(id, type, metadata[1], null, null, nodeConstructionToken);
         // Only this native-metadata-backed factory may populate the private
         // cache. Public Node construction arguments are not a trusted source.
         nativeNodeMetadata.set(node, {

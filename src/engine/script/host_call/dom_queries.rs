@@ -201,6 +201,38 @@ pub(super) fn tree_relation_call(
     Ok(Some(value))
 }
 
+/// The descendants whose qualified name is `name`. HTML elements of an HTML document are found in
+/// any letter case, all others only by their exact name.
+/// https://dom.spec.whatwg.org/#concept-getelementsbytagname
+fn elements_with_tag_name(state: &HostState, root: &NodeRef, name: &str) -> Vec<NodeRef> {
+    if name == "*" {
+        return query_selector_all(root, name);
+    }
+    // Letter case does not matter for a plain lower-case name, so the type selector finds it.
+    // The selector ignores prefixes, which are part of the qualified name.
+    let plain = name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    if plain {
+        let mut nodes = query_selector_all(root, name);
+        nodes.retain(|node| {
+            node.element()
+                .is_some_and(|element| element.name.prefix.is_none())
+        });
+        return nodes;
+    }
+    let lower_case = name.to_ascii_lowercase();
+    let html_document = state.is_html_document_for(root);
+    let mut nodes = query_selector_all(root, "*");
+    nodes.retain(|node| {
+        let html = html_document && node.namespace_uri() == Some("http://www.w3.org/1999/xhtml");
+        let wanted = if html { &lower_case } else { name };
+        node.qualified_name().as_deref() == Some(wanted)
+    });
+    nodes
+}
+
 pub(super) fn selector_call(
     operation: &str,
     args: &[JsValue],
@@ -217,6 +249,14 @@ pub(super) fn selector_call(
             let nodes = state
                 .node(argument_id(args, 1))
                 .map(|root| query_selector_all(&root, &selector))
+                .unwrap_or_default();
+            js_string(join_node_ids(state, &nodes, false))
+        }
+        "queryTagName" => {
+            let name = argument_string(args, 2)?;
+            let nodes = state
+                .node(argument_id(args, 1))
+                .map(|root| elements_with_tag_name(state, &root, &name))
                 .unwrap_or_default();
             js_string(join_node_ids(state, &nodes, false))
         }

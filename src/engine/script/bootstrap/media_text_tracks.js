@@ -38,6 +38,9 @@
             return index === null || index >= target.length && Reflect.deleteProperty(target, name);
         }
     });
+    // An infinite end means "until the media ends".
+    // https://html.spec.whatwg.org/multipage/media.html#text-track-cue-end-time
+    const isCueEnd = time => Number.isFinite(time) || time === Infinity;
     class TextTrackCue extends EventTarget {
         constructor(startTime, endTime) {
             super();
@@ -58,7 +61,7 @@
     class VTTCue extends TextTrackCue {
         constructor(startTime, endTime, text) {
             super(startTime, endTime);
-            if (!Number.isFinite(this.startTime) || !Number.isFinite(this.endTime))
+            if (!Number.isFinite(this.startTime) || !isCueEnd(this.endTime))
                 throw new TypeError('Cue times must be finite');
             this.text = String(text);
             this.vertical = '';
@@ -131,7 +134,7 @@
         }
         addCue(cue) {
             if (!(cue instanceof TextTrackCue)) throw new TypeError('Expected a TextTrackCue');
-            if (!Number.isFinite(cue.startTime) || !Number.isFinite(cue.endTime) ||
+            if (!Number.isFinite(cue.startTime) || !isCueEnd(cue.endTime) ||
                 cue.startTime > cue.endTime) throw new DOMException('Invalid cue interval', 'InvalidStateError');
             const old = cueOwners.get(cue);
             if (old && old !== this) old.removeCue(cue);

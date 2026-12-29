@@ -224,7 +224,7 @@
         removeAttributeNode(attribute) { return removeAttributeNodeFor(this, attribute); }
         matches(selector) { return host('matches', nodeId(this), String(selector)); }
         closest(selector) { return wrap(host('closest', nodeId(this), String(selector))); }
-        getElementsByTagName(name) { return selectorCollection(this, String(name)); }
+        getElementsByTagName(name) { return tagNameCollection(this, String(name)); }
         getElementsByClassName(name) {
             return selectorCollection(this, '.' + String(name).trim().replace(/\s+/g, '.'));
         }

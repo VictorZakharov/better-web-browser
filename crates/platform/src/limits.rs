@@ -106,7 +106,9 @@ pub const MAX_PRESENTED_GLYPH_BYTES: usize = 48 * 1024 * 1024;
 /// the page resource budget and `MAX_PAGE_CSS_RULES`; this only stops runaway `@import`
 /// fan-out. developer.mozilla.org links 17 component sheets, so 16 dropped its footer.
 pub const MAX_STYLESHEETS: usize = 64;
-pub const MAX_PAGE_SCRIPTS: usize = 64;
+/// Script elements one document may run. `MAX_PAGE_SCRIPT_BYTES` bounds their total source; this
+/// only stops runaway insertion. A vimeo.com video page has 112, so 64 kept it from starting.
+pub const MAX_PAGE_SCRIPTS: usize = 1024;
 
 pub const MAX_CONTROL_PAYLOAD: usize = 256 * 1024;
 /// Complete WebSocket message sent in one bounded control frame.
