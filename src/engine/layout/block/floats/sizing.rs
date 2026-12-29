@@ -97,6 +97,26 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         (minimum.max(0.0) + margin, preferred.max(0.0) + margin)
     }
 
+    /// The border-box width of a box whose contents wrap wherever they can, whatever its own
+    /// `width` says.
+    pub(in crate::engine::layout) fn min_content_outer_width(
+        &mut self,
+        node: &NodeRef,
+        style: &ComputedStyle,
+        insets: f32,
+    ) -> f32 {
+        if node.tag_name() == Some("svg") {
+            // Browsers let a flex item that is an inline SVG shrink to nothing.
+            0.0
+        } else if let Some(width) = self.natural_content_width(node, style, None) {
+            width + insets
+        } else if matches!(style.display, Display::Flex | Display::InlineFlex) {
+            self.flex_container_min_content_width(node, style, None) + insets
+        } else {
+            self.intrinsic_content_widths(node, None).0 + insets
+        }
+    }
+
     fn atomic_float_widths(&mut self, node: &NodeRef, percentage_basis: Option<f32>) -> (f32, f32) {
         let mut atoms = Vec::new();
         self.collect_inline_root(

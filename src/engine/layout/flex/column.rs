@@ -26,6 +26,7 @@ impl ColumnItem {
             auto_bottom: false,
             flexible: FlexibleSize {
                 base: natural,
+                inner_base: natural,
                 minimum: natural,
                 maximum: f32::INFINITY,
                 grow: 0.0,
@@ -187,6 +188,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             .max(minimum);
         FlexibleSize {
             base,
+            inner_base: base,
             minimum,
             maximum,
             grow: item.grow,

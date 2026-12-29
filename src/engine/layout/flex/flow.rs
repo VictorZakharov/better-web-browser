@@ -56,25 +56,35 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         cursor_y
     }
 
-    /// The most an item's margin box may grow to, never below its flex base size.
-    fn flex_row_item_maximum(&self, item: &FlexItem, width: f32) -> f32 {
+    /// An item's margin box while the line is being resolved. Its maximum is never below its
+    /// flex base size.
+    fn row_flexible_size(&self, item: &FlexItem, width: f32) -> FlexibleSize {
+        let mut size = FlexibleSize {
+            base: item.basis,
+            inner_base: item.basis,
+            minimum: item.minimum,
+            maximum: f32::INFINITY,
+            grow: item.grow,
+            shrink: item.shrink,
+        };
         let Some(node) = &item.node else {
-            return f32::INFINITY;
+            return size;
         };
         let style = self.styles.get(node);
-        let border = table::resolved_table_borders(node, style, width);
-        let padding = style.padding.resolve(width, style.font_size);
-        let margin = style.margin.resolve(width, style.font_size);
-        resolve_outer_size(
+        let margin = style.margin.resolve(width, style.font_size).horizontal();
+        let insets = style.padding.resolve(width, style.font_size).horizontal()
+            + table::resolved_table_borders(node, style, width).horizontal();
+        size.inner_base = (item.basis - margin - insets).max(0.0);
+        if let Some(maximum) = resolve_outer_size(
             style.max_width.clone(),
             width,
             style.font_size,
-            border.horizontal() + padding.horizontal(),
+            insets,
             style.box_sizing,
-        )
-        .map_or(f32::INFINITY, |maximum| {
-            (maximum + margin.horizontal()).max(item.basis)
-        })
+        ) {
+            size.maximum = (maximum + margin).max(item.basis);
+        }
+        size
     }
 
     fn layout_flex_row_line(&mut self, items: &[FlexItem], y: f32, row: &FlexRow<'_>) -> f32 {
@@ -193,37 +203,23 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
 
     /// The items' outer widths once they have grown or shrunk to fill the line.
     fn flex_row_sizes(&self, items: &[FlexItem], width: f32, gap_width: f32) -> Vec<f32> {
-        let mut sizes = items.iter().map(|item| item.basis).collect::<Vec<_>>();
-        let basis_sum = sizes.iter().sum::<f32>();
-        let free = width - gap_width - basis_sum;
-        if free > 0.0 && items.iter().any(|item| item.grow > 0.0) {
-            // Growing stops at each item's maximum, and the rest goes to the other items.
-            // https://drafts.csswg.org/css-flexbox-1/#resolve-flexible-lengths
-            let flexible = items
-                .iter()
-                .map(|item| FlexibleSize {
-                    base: item.basis,
-                    minimum: 0.0,
-                    maximum: self.flex_row_item_maximum(item, width),
-                    grow: item.grow,
-                    shrink: item.shrink,
-                })
-                .collect::<Vec<_>>();
-            return flexible_lengths::resolve(&flexible, Some(width - gap_width));
+        let sizes = items.iter().map(FlexItem::hypothetical).collect::<Vec<_>>();
+        let free = width - gap_width - sizes.iter().sum::<f32>();
+        let flexes = if free > 0.0 {
+            items.iter().any(|item| item.grow > 0.0)
+        } else {
+            free < 0.0 && items.iter().any(|item| item.shrink > 0.0)
+        };
+        if !flexes {
+            return sizes;
         }
-        if free < 0.0 {
-            let total_shrink = items
-                .iter()
-                .map(|item| item.shrink * item.basis)
-                .sum::<f32>();
-            if total_shrink > 0.0 {
-                for (size, item) in sizes.iter_mut().zip(items) {
-                    let shrink = -free * item.shrink * item.basis / total_shrink;
-                    *size = (*size - shrink).max(1.0);
-                }
-            }
-        }
-        sizes
+        // An item stops at its minimum or maximum, and the other items share the rest.
+        // https://drafts.csswg.org/css-flexbox-1/#resolve-flexible-lengths
+        let flexible = items
+            .iter()
+            .map(|item| self.row_flexible_size(item, width))
+            .collect::<Vec<_>>();
+        flexible_lengths::resolve(&flexible, Some(width - gap_width))
     }
 }
 
@@ -250,7 +246,7 @@ fn flex_lines(items: &[FlexItem], width: f32, gap: f32, wrap: bool) -> Vec<std::
     let mut line_width = 0.0_f32;
     for (index, item) in items.iter().enumerate() {
         if index > start {
-            let next_width = line_width + gap + item.basis;
+            let next_width = line_width + gap + item.hypothetical();
             if wrap && next_width > width + LINE_FIT_TOLERANCE {
                 lines.push(start..index);
                 start = index;
@@ -259,7 +255,7 @@ fn flex_lines(items: &[FlexItem], width: f32, gap: f32, wrap: bool) -> Vec<std::
                 line_width += gap;
             }
         }
-        line_width += item.basis;
+        line_width += item.hypothetical();
     }
     if start < items.len() {
         lines.push(start..items.len());

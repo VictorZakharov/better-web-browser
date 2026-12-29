@@ -3,6 +3,8 @@
 #[derive(Clone, Copy)]
 pub(super) struct FlexibleSize {
     pub base: f32,
+    /// The part of `base` that is not margin, border or padding.
+    pub inner_base: f32,
     pub minimum: f32,
     pub maximum: f32,
     pub grow: f32,
@@ -58,12 +60,12 @@ impl FlexibleLine<'_> {
         if self.growing { item.grow } else { item.shrink }
     }
 
-    /// An item's share of the free space: shrinking is also proportional to its base size.
+    /// An item's share of the free space: shrinking is also proportional to its inner base size.
     fn weight(&self, item: &FlexibleSize) -> f32 {
         if self.growing {
             item.grow
         } else {
-            item.shrink * item.base
+            item.shrink * item.inner_base
         }
     }
 
@@ -136,6 +138,7 @@ mod tests {
     fn size(base: f32) -> FlexibleSize {
         FlexibleSize {
             base,
+            inner_base: base,
             minimum: 0.0,
             maximum: f32::INFINITY,
             grow: 1.0,
