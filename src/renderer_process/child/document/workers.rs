@@ -45,6 +45,7 @@ pub(super) struct RendererWorkers {
     mailbox_bytes: Arc<AtomicUsize>,
     pending_failures: Vec<(u32, String)>,
     execution_diagnostics: bool,
+    last_event: Option<Instant>,
 }
 
 pub(super) struct WorkerDriveContext<'a> {
@@ -73,7 +74,17 @@ impl RendererWorkers {
             mailbox_bytes: Arc::new(AtomicUsize::new(0)),
             pending_failures: Vec::new(),
             execution_diagnostics,
+            last_event: None,
         }
+    }
+
+    /// When to look for messages again. A worker that has just sent one often sends the next soon,
+    /// and a media player's worker hands over one frame of sound for each answer.
+    pub(super) fn poll_micros(&self) -> u64 {
+        let elapsed = self
+            .last_event
+            .map_or(u64::MAX, |event| event.elapsed().as_micros() as u64);
+        (elapsed / 4).clamp(1_000, 10_000)
     }
 
     pub(super) fn has_work(&self) -> bool {
@@ -109,6 +120,7 @@ impl RendererWorkers {
                 continue;
             }
             delivered = true;
+            self.last_event = Some(Instant::now());
             self.admit_worker_effects(&mut event, connection, document)?;
             if let Some(runtime) = runtime.as_mut() {
                 deliver_worker_event(event, runtime, outcome, document_root);
