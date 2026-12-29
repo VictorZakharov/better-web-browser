@@ -402,6 +402,21 @@ struct WorkerEvent {
     closed: bool,
 }
 
+impl WorkerEvent {
+    /// Whether the page has nothing to learn from it: a worker's timer often only looks around.
+    fn is_empty(&self) -> bool {
+        self.fetch_actions.is_empty()
+            && self.database_actions.is_empty()
+            && self.websocket_actions.is_empty()
+            && self.messages.is_empty()
+            && self.port_events.is_empty()
+            && self.console.is_empty()
+            && self.errors.is_empty()
+            && self.diagnostics.is_empty()
+            && !self.closed
+    }
+}
+
 struct WorkerConfig {
     id: u32,
     url: String,

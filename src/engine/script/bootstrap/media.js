@@ -132,16 +132,14 @@
             value = Number(value);
             if (!Number.isFinite(value) || value === 0)
                 throw new DOMException('Unsupported playback rate', 'NotSupportedError');
-            mediaStateFor(this).defaultPlaybackRate = value;
-            this.dispatchEvent(new Event('ratechange'));
+            setMediaRate(this, 'defaultPlaybackRate', value);
         }
         get playbackRate() { return mediaStateFor(this).playbackRate; }
         set playbackRate(value) {
             value = Number(value);
             if (!Number.isFinite(value) || value === 0)
                 throw new DOMException('Unsupported playback rate', 'NotSupportedError');
-            mediaStateFor(this).playbackRate = value;
-            this.dispatchEvent(new Event('ratechange'));
+            setMediaRate(this, 'playbackRate', value);
         }
         get volume() { return mediaStateFor(this).volume; }
         set volume(value) {
@@ -343,7 +341,7 @@
         const pending = requestId ? pendingMediaRequests.get(requestId) : null;
         if (requestId) pendingMediaRequests.delete(requestId);
         // Script may have paused or played again since it sent the command that is answered here.
-        if (pending?.scriptPause && input.disposition === 'paused') return true;
+        if (pending?.scriptPause && ['paused', 'denied'].includes(input.disposition)) return true;
         if (input.disposition === 'playing' && (requestId ? !pending : state.pausedByScript)) return true;
         if (applyMediaSeekResponse(element, input, pending)) return true;
         if ((input.disposition === 'time' || input.disposition === 'ended')
@@ -418,7 +416,7 @@
                 element.dispatchEvent(markTrusted(new Event('progress')));
                 return true;
             case 'media-error':
-                pending?.reject(new DOMException('Media decode failed', 'NotSupportedError'));
+                pending?.reject?.(new DOMException('Media decode failed', 'NotSupportedError'));
                 rejectDeferredMediaPlayback(element,
                     new DOMException('Media loading failed', 'NotSupportedError'));
                 notifyMediaSourceError(element);
@@ -430,7 +428,7 @@
                 return false;
             case 'not-allowed':
                 refusePlay(element);
-                pending?.reject(new DOMException('Audible playback requires user activation', 'NotAllowedError'));
+                pending?.reject?.(new DOMException('Audible playback requires user activation', 'NotAllowedError'));
                 return false;
             case 'ended':
                 if (waitForMediaSourceData(element, input.currentTime)) return true;
@@ -443,7 +441,7 @@
                 return true;
             default:
                 if (pending?.resolve) refusePlay(element);
-                pending?.reject(new DOMException('Media playback is unavailable', 'NotSupportedError'));
+                pending?.reject?.(new DOMException('Media playback is unavailable', 'NotSupportedError'));
                 return false;
         }
     };

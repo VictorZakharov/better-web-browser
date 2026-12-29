@@ -44,3 +44,11 @@
             request.reject(new DOMException('Playback was interrupted by pause()', 'AbortError'));
         }
     };
+    // Only a new rate is announced. Players set the rate again from their `ratechange` handler.
+    // https://html.spec.whatwg.org/multipage/media.html#event-media-ratechange
+    const setMediaRate = (element, name, value) => {
+        const state = mediaStateFor(element);
+        if (state[name] === value) return;
+        state[name] = value;
+        queueMediaEvent(element, 'ratechange');
+    };

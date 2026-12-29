@@ -260,3 +260,50 @@ fn repeated_headers_are_dropped_and_changed_or_overlapping_data_waits() {
     assert!(batches.iter().all(|count| *count == 1), "{batches:?}");
     assert!(output(&dom).contains("0-1.04;"), "{}", output(&dom));
 }
+
+#[test]
+fn setting_the_same_rate_again_is_not_a_change() {
+    let (dom, _runtime, _) = playing(
+        r#"let events = 0;
+        movie.addEventListener('ratechange', () => {
+            if (++events < 20) movie.playbackRate = movie.playbackRate;
+            report(events + ':' + movie.playbackRate);
+        });
+        movie.playbackRate = 1;
+        movie.defaultPlaybackRate = 1;
+        movie.playbackRate = 1.5;"#,
+        0.0,
+        1.0,
+    );
+    assert_eq!(output(&dom), "1:1.5;");
+}
+
+#[test]
+fn a_pause_the_decoder_refuses_is_not_an_error() {
+    let (dom, mut runtime, actions) = playing(
+        "movie.pause(); movie.addEventListener('error', () => report('error'));",
+        0.0,
+        1.0,
+    );
+    let request_id = actions
+        .iter()
+        .find(|action| {
+            matches!(
+                action.command,
+                ScriptMediaCommand::SetPlayback { playing: false, .. }
+            )
+        })
+        .expect("pause is sent")
+        .request_id;
+    let mut event = media_event(&dom, "denied", 0.0, 1.0);
+    if let UserInputEvent::Media { request_id: id, .. } = &mut event {
+        *id = request_id;
+    }
+    let answered = runtime.dispatch_media_and_tasks(event);
+    assert!(
+        answered.outcome.errors.is_empty(),
+        "{:?}",
+        answered.outcome.errors
+    );
+    assert_eq!(output(&dom), "");
+}

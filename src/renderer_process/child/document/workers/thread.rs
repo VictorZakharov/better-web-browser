@@ -258,7 +258,7 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
         || !outcome.database_actions.is_empty()
         || !outcome.websocket_actions.is_empty()
         || closed;
-    let sent = config.events.send(WorkerEvent {
+    let event = WorkerEvent {
         id: config.id,
         fetch_actions: outcome.fetch_actions,
         database_actions: outcome.database_actions,
@@ -269,8 +269,11 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
         closed,
         errors: outcome.errors,
         diagnostics: outcome.diagnostics,
-    });
-    if sent.is_ok() && work {
+    };
+    if event.is_empty() {
+        return;
+    }
+    if config.events.send(event).is_ok() && work {
         config.wake_host();
     }
 }
