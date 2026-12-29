@@ -14,6 +14,11 @@
         }
     }
 
+    // Browsers join ranges whose gap is shorter than two frames, so that uneven timestamps do not
+    // stop playback. This is two AAC frames.
+    // https://www.w3.org/TR/media-source-2/#track-buffer-ranges
+    const MAX_BRIDGED_GAP_SECONDS = 0.045;
+
     class SourceBuffer extends EventTarget {
         constructor(parent, type) {
             super();
@@ -24,6 +29,8 @@
             this.__reservedBytes = 0;
             this.__hasMediaData = false;
             this.__completeBytes = 0;
+            // Complete bytes whose append was confirmed before the other track let decoding start.
+            this.__acceptedBytes = 0;
             this.__initializationLength = 0;
             this.__initializationBytes = null;
             this.__ranges = [];
@@ -77,13 +84,15 @@
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
             this.updating = false;
-            this.__parent.__release(this.__reservedBytes + this.__bytes);
+            const accepted = this.__materialize().slice(0, this.__acceptedBytes);
+            const parsed = completeMediaSegmentPrefix(accepted);
+            this.__parent.__release(this.__reservedBytes + this.__bytes - accepted.byteLength);
             this.__reservedBytes = 0;
-            this.__chunks = [];
-            this.__bytes = 0;
-            this.__completeBytes = 0;
-            this.__initializationLength = 0;
-            this.__hasMediaData = false;
+            this.__chunks = accepted.byteLength ? [accepted] : [];
+            this.__bytes = accepted.byteLength;
+            this.__completeBytes = parsed.length;
+            this.__initializationLength = parsed.initializationLength;
+            this.__hasMediaData = parsed.hasMediaData;
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
             if (wasUpdating) {
@@ -112,7 +121,7 @@
                 if (!this.__ranges.length) {
                     this.__parent.__release(this.__bytes);
                     this.__chunks = [];
-                    this.__bytes = 0;
+                    this.__bytes = this.__acceptedBytes = 0;
                     this.__hasMediaData = false;
                 }
                 this.__parent.__bufferedChanged();
@@ -184,7 +193,8 @@
             this.__operation++;
             this.updating = this.__awaitingCommit = this.__updatingAppend = false;
             this.__parent.__release(this.__bytes + this.__reservedBytes);
-            this.__bytes = this.__reservedBytes = this.__completeBytes = this.__initializationLength = 0;
+            this.__bytes = this.__reservedBytes = this.__completeBytes = this.__acceptedBytes = 0;
+            this.__initializationLength = 0;
             this.__chunks = [];
             this.__ranges = [];
             this.__initializationBytes = null;
@@ -208,7 +218,7 @@
             this.__parent.__release(ready.byteLength);
             this.__chunks = pending.byteLength ? [pending] : [];
             this.__bytes = pending.byteLength;
-            this.__completeBytes = 0;
+            this.__completeBytes = this.__acceptedBytes = 0;
             this.__initializationLength = 0;
             this.__hasMediaData = false;
             return transfer;
@@ -220,7 +230,8 @@
                 const merged = [];
                 for (const range of [...this.__ranges, [start, end]].sort((a, b) => a[0] - b[0])) {
                     const previous = merged[merged.length - 1];
-                    if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
+                    if (previous && range[0] <= previous[1] + MAX_BRIDGED_GAP_SECONDS)
+                        previous[1] = Math.max(previous[1], range[1]);
                     else merged.push([...range]);
                 }
                 this.__ranges = merged;

@@ -1,15 +1,18 @@
 use super::*;
 use crate::renderer_process::child::connection::MediaOperationCompletion;
+use std::time::Instant;
 
 pub(in crate::renderer_process::child::document) enum PendingMediaAction {
     Decode {
         node: NodeId,
         request_id: u64,
         mime_type: String,
+        started: Instant,
     },
     Append {
         node: NodeId,
         request_id: u64,
+        started: Instant,
     },
 }
 
@@ -18,6 +21,14 @@ impl PendingMediaAction {
         match self {
             Self::Decode { node, .. } | Self::Append { node, .. } => *node,
         }
+    }
+
+    /// When to look for the result again. Players append single audio frames and wait for each one,
+    /// so an operation of a millisecond must not take a whole clock interval.
+    pub(super) fn poll_micros(&self) -> u64 {
+        let (Self::Decode { started, .. } | Self::Append { started, .. }) = self;
+        let elapsed = started.elapsed().as_micros() as u64;
+        (elapsed / 2).clamp(1_000, CLOCK_POLL_MICROS)
     }
 
     fn request_id(&self) -> u64 {

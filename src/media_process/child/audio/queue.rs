@@ -1,0 +1,178 @@
+//! Appended audio in playback order.
+//!
+//! An AAC frame overlaps the one before it, so a decoder that starts at each append leaves a break
+//! in the sound. Some players append single frames. Neighbouring appends therefore share a decoder,
+//! which opens only when playback reaches them and starts with the end of the append before.
+
+use super::super::super::backend::{AudioDecoder, AudioTrackReport, FragmentLayout};
+
+/// How much appended audio one decoder may cover.
+const MAX_RUN_100NS: u64 = 20_000_000;
+/// Two appends are neighbours when they are this close, just under one AAC frame: live streams
+/// restart their timestamps a few milliseconds off although the sound continues.
+const JOIN_TOLERANCE_100NS: u64 = 200_000;
+/// Decoding a longer fragment only for its last frame could make the output wait.
+const MAX_LEAD_IN_BYTES: usize = 32 * 1024;
+
+pub(super) struct AudioDecoderQueue {
+    segments: Vec<AudioSegment>,
+    /// The first segment that no decoder has read yet.
+    next: usize,
+    open: Option<AudioDecoder>,
+    codec: crate::media_protocol::MediaCodecFamily,
+    sample_rate: u32,
+    channels: u16,
+}
+
+struct AudioSegment {
+    bytes: Vec<u8>,
+    layout: Option<FragmentLayout>,
+    samples: u32,
+    start_100ns: u64,
+    end_100ns: u64,
+}
+
+impl AudioSegment {
+    fn initialization(&self) -> Option<&[u8]> {
+        Some(&self.bytes[..self.layout?.initialization_end])
+    }
+
+    /// Whether one decoder can continue from `self` into `next`.
+    fn joins(&self, next: &Self) -> bool {
+        self.initialization().is_some()
+            && self.initialization() == next.initialization()
+            && self.end_100ns.abs_diff(next.start_100ns) <= JOIN_TOLERANCE_100NS
+    }
+
+    fn fragments(&self) -> &[u8] {
+        self.layout
+            .map_or(&[], |layout| &self.bytes[layout.first_fragment..])
+    }
+
+    fn lead_in(&self) -> Option<&[u8]> {
+        self.layout
+            .map(|layout| &self.bytes[layout.last_fragment..])
+            .filter(|bytes| bytes.len() <= MAX_LEAD_IN_BYTES)
+    }
+}
+
+impl AudioDecoderQueue {
+    pub(super) fn new(bytes: Vec<u8>, report: AudioTrackReport) -> Result<Self, String> {
+        let mut queue = Self {
+            segments: Vec::new(),
+            next: 0,
+            open: None,
+            codec: report.audio_codec,
+            sample_rate: report.audio_sample_rate,
+            channels: report.audio_channels,
+        };
+        queue.append(bytes, report)?;
+        queue.open_next()?;
+        Ok(queue)
+    }
+
+    pub(super) fn append(
+        &mut self,
+        bytes: Vec<u8>,
+        report: AudioTrackReport,
+    ) -> Result<(), String> {
+        if report.audio_codec != self.codec
+            || report.audio_sample_rate != self.sample_rate
+            || report.audio_channels != self.channels
+        {
+            return Err("incremental audio format changed".into());
+        }
+        self.segments.push(AudioSegment {
+            layout: FragmentLayout::of(&bytes),
+            bytes,
+            samples: report.audio_samples,
+            start_100ns: report.audio_first_timestamp_100ns.max(0) as u64,
+            end_100ns: report.duration_100ns,
+        });
+        Ok(())
+    }
+
+    pub(super) const fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub(super) const fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    pub(super) fn next_sample(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            if let Some(decoder) = self.open.as_mut() {
+                if let Some(sample) = decoder.next_sample()? {
+                    return Ok(Some(sample));
+                }
+                self.open = None;
+            }
+            if !self.open_next()? {
+                return Ok(None);
+            }
+        }
+    }
+
+    pub(super) fn seek(&mut self, position_100ns: u64) -> Result<(), String> {
+        self.next = self
+            .segments
+            .iter()
+            .position(|segment| (segment.start_100ns..segment.end_100ns).contains(&position_100ns))
+            .unwrap_or_else(|| self.segments.len().saturating_sub(1));
+        self.open = None;
+        self.open_next()?;
+        match self.open.as_mut() {
+            Some(decoder) => decoder.seek(position_100ns),
+            None => Ok(()),
+        }
+    }
+
+    /// Opens a decoder for the next segment and the neighbours that already follow it.
+    fn open_next(&mut self) -> Result<bool, String> {
+        let first = self.next;
+        let Some(segment) = self.segments.get(first) else {
+            return Ok(false);
+        };
+        let mut end = first + 1;
+        while self.segments.get(end).is_some_and(|next| {
+            self.segments[end - 1].joins(next)
+                && next.end_100ns.saturating_sub(segment.start_100ns) <= MAX_RUN_100NS
+        }) {
+            end += 1;
+        }
+        let previous = first
+            .checked_sub(1)
+            .map(|index| &self.segments[index])
+            .filter(|previous| previous.joins(segment));
+        let lead_in = previous.and_then(AudioSegment::lead_in);
+
+        let run = &self.segments[first..end];
+        let mut samples = run.iter().map(|segment| segment.samples).sum::<u32>();
+        let mut decoder = if run.len() == 1 && lead_in.is_none() {
+            self.decoder(&segment.bytes, samples)?
+        } else {
+            samples += previous.map_or(0, |previous| previous.samples);
+            let mut bytes = segment.initialization().unwrap_or_default().to_vec();
+            bytes.extend_from_slice(lead_in.unwrap_or_default());
+            for segment in run {
+                bytes.extend_from_slice(segment.fragments());
+            }
+            self.decoder(&bytes, samples)?
+        };
+        if lead_in.is_some() {
+            decoder.discard_before(segment.start_100ns);
+        }
+        self.open = Some(decoder);
+        self.next = end;
+        Ok(true)
+    }
+
+    fn decoder(&self, bytes: &[u8], samples: u32) -> Result<AudioDecoder, String> {
+        AudioDecoder::open(bytes, self.codec, samples, self.sample_rate, self.channels)
+    }
+}
+
+#[cfg(test)]
+#[path = "queue_tests.rs"]
+mod tests;

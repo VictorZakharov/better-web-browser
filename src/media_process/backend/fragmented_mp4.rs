@@ -10,6 +10,9 @@ use crate::media_protocol::MediaLimits;
 mod boxes;
 mod fragment;
 mod init;
+mod layout;
+
+pub(in crate::media_process) use layout::FragmentLayout;
 
 const TICKS_PER_SECOND: u64 = 10_000_000;
 

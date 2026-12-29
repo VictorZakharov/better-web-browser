@@ -24,6 +24,8 @@ mod source_fallback;
 mod source_replacement;
 #[path = "media/starvation.rs"]
 mod starvation;
+#[path = "media/track_order.rs"]
+mod track_order;
 #[path = "media/video_only.rs"]
 mod video_only;
 #[path = "media/web_audio.rs"]

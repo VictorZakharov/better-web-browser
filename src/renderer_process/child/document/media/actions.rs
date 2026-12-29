@@ -1,5 +1,6 @@
 //! Media commands and their contained-worker acknowledgements.
 use super::*;
+use crate::media_type::media_source_track_kind;
 
 impl DocumentRuntime {
     /// Returns the status to settle the command with, or `None` when it settles later or
@@ -113,9 +114,7 @@ impl DocumentRuntime {
         bytes: &[u8],
         connection: &mut ChildConnection,
     ) -> &'static str {
-        if !supports_media_track(mime_type, "video/mp4", "avc1.")
-            || !mime_type.to_ascii_lowercase().contains("mp4a.40.2")
-        {
+        if media_source_track_kind(mime_type) != "muxed" {
             let failure = format!("unsupported MediaSource type: {mime_type}");
             return self.reject_media(failure.clone(), failure);
         }
@@ -145,8 +144,8 @@ impl DocumentRuntime {
         else {
             unreachable!("only adaptive commits start a track decode");
         };
-        if !supports_media_track(video_mime_type, "video/mp4", "avc1.")
-            || !supports_media_track(audio_mime_type, "audio/mp4", "mp4a.40.2")
+        if media_source_track_kind(video_mime_type) != "video"
+            || media_source_track_kind(audio_mime_type) != "audio"
         {
             let failure = format!(
                 "unsupported adaptive MediaSource types: {video_mime_type} / {audio_mime_type}"
@@ -159,6 +158,7 @@ impl DocumentRuntime {
                     node: action.node,
                     request_id: action.request_id,
                     mime_type: format!("{video_mime_type} + {audio_mime_type}"),
+                    started: std::time::Instant::now(),
                 });
                 None
             }
@@ -189,6 +189,7 @@ impl DocumentRuntime {
                 self.pending_media_action = Some(PendingMediaAction::Append {
                     node: action.node,
                     request_id: action.request_id,
+                    started: std::time::Instant::now(),
                 });
                 None
             }

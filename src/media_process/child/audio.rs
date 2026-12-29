@@ -1,4 +1,3 @@
-use super::super::backend::AudioDecoder;
 use super::super::backend::AudioTrackReport;
 use crate::media_protocol::MediaPlaybackState;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -7,8 +6,10 @@ use std::time::Duration;
 
 pub(super) mod graph;
 mod output;
+mod queue;
 use output::AudioOutput;
 pub(super) use output::set_output_muted;
+use queue::AudioDecoderQueue;
 
 const CLOCK_TICK: Duration = Duration::from_millis(5);
 
@@ -51,7 +52,7 @@ impl AudioPlayback {
         let thread = std::thread::Builder::new()
             .name("breeze-media-audio".into())
             .spawn(move || {
-                let runtime = AudioRuntime::new(source_id, &bytes, report, silent_audio);
+                let runtime = AudioRuntime::new(source_id, bytes, report, silent_audio);
                 match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -147,7 +148,7 @@ struct AudioRuntime {
 impl AudioRuntime {
     fn new(
         source_id: u64,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         report: AudioTrackReport,
         silent_audio: bool,
     ) -> Result<Self, String> {
@@ -212,7 +213,7 @@ impl AudioRuntime {
                     report,
                     reply,
                 } => {
-                    let result = self.decoder.append(&bytes, report).map(|_| {
+                    let result = self.decoder.append(bytes, report).map(|_| {
                         self.duration_100ns = self.duration_100ns.max(report.duration_100ns);
                         self.output.input_appended();
                     });
@@ -261,86 +262,6 @@ fn playback_state(
         duration_100ns,
         playing: output.playing && !ended,
         ended,
-    }
-}
-
-struct AudioDecoderQueue {
-    segments: Vec<AudioDecoderSegment>,
-    current: usize,
-    codec: crate::media_protocol::MediaCodecFamily,
-    sample_rate: u32,
-    channels: u16,
-}
-
-struct AudioDecoderSegment {
-    decoder: AudioDecoder,
-    start_100ns: u64,
-    end_100ns: u64,
-}
-
-impl AudioDecoderQueue {
-    fn new(bytes: &[u8], report: AudioTrackReport) -> Result<Self, String> {
-        let mut queue = Self {
-            segments: Vec::new(),
-            current: 0,
-            codec: report.audio_codec,
-            sample_rate: report.audio_sample_rate,
-            channels: report.audio_channels,
-        };
-        queue.append(bytes, report)?;
-        Ok(queue)
-    }
-
-    fn append(&mut self, bytes: &[u8], report: AudioTrackReport) -> Result<(), String> {
-        if report.audio_codec != self.codec
-            || report.audio_sample_rate != self.sample_rate
-            || report.audio_channels != self.channels
-        {
-            return Err("incremental audio format changed".into());
-        }
-        let decoder = AudioDecoder::open(
-            bytes,
-            report.audio_codec,
-            report.audio_samples,
-            report.audio_sample_rate,
-            report.audio_channels,
-        )?;
-        self.segments.push(AudioDecoderSegment {
-            decoder,
-            start_100ns: report.audio_first_timestamp_100ns.max(0) as u64,
-            end_100ns: report.duration_100ns,
-        });
-        Ok(())
-    }
-
-    const fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    const fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    fn next_sample(&mut self) -> Result<Option<Vec<u8>>, String> {
-        while let Some(segment) = self.segments.get_mut(self.current) {
-            if let Some(sample) = segment.decoder.next_sample()? {
-                return Ok(Some(sample));
-            }
-            self.current += 1;
-        }
-        Ok(None)
-    }
-
-    fn seek(&mut self, position_100ns: u64) -> Result<(), String> {
-        let index = self
-            .segments
-            .iter()
-            .position(|segment| {
-                position_100ns >= segment.start_100ns && position_100ns < segment.end_100ns
-            })
-            .unwrap_or_else(|| self.segments.len().saturating_sub(1));
-        self.current = index;
-        self.segments[index].decoder.seek(position_100ns)
     }
 }
 

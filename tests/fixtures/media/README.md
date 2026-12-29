@@ -35,6 +35,17 @@ The fixture content retains the upstream BSD-3-Clause license in `LICENSE-WPT.md
 | Video track | 12,345 | `f9a4878d6826eb8691299c19a3e188805471dd54ba1cca4b9bd064d14c7a515f` |
 | Audio track | 1,563 | `7448850fd2861adaf9a26bc286ca53d80bca7ad18f4807c3b03e4563192abfdb` |
 
+## Self-authored single-frame AAC fragments
+
+`tone-frame-fragments.mp4.base64` is a generated 440 Hz tone with one AAC frame per movie fragment,
+the way some players append live audio. It checks that joined appends decode to the same samples as
+one stream. Decoded length: 7,634 bytes; SHA-256
+`26b9ce25df11b988f9de5d320464214fd00acc7b3676c48847d55ab0eda70c44`.
+
+```text
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=0.5" -c:a aac -b:a 64k -bitexact -movflags frag_every_frame+empty_moov+default_base_moof+skip_trailer tone.mp4
+```
+
 ## Ordinary video-only MP4
 
 `test-1s-video.mp4.base64` is a nonfragmented stream-copy remux of the same

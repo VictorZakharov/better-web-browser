@@ -274,6 +274,14 @@
             for (const [buffer, operation] of this.__commitBuffers.splice(0))
                 buffer.__finishUpdate(operation, event);
         }
+        // Decoding starts with both tracks. A player may append the second one only after the first
+        // one's `updateend`, so do not hold that back unless the other append is under way.
+        __acceptFirstTrack(buffer) {
+            if (!buffer.__awaitingCommit
+                || [...this.sourceBuffers].some(other => other !== buffer && other.updating)) return;
+            buffer.__acceptedBytes = buffer.__completeBytes;
+            buffer.__finishUpdate(buffer.__operation);
+        }
         __maybeCommit(force = false) {
             if (this.__committing || !this.__element)
                 return this.__committing;
@@ -282,9 +290,13 @@
             const muxed = populated.length === 1 && mediaTrackKind(populated[0].__type) === 'muxed';
             const video = populated.find(buffer => mediaTrackKind(buffer.__type) === 'video');
             const audio = populated.find(buffer => mediaTrackKind(buffer.__type) === 'audio');
-            if (!muxed && !this.__loadedState && !(video && audio)) return false;
+            if (!muxed && !this.__loadedState && !(video && audio)) {
+                this.__acceptFirstTrack(populated[0]);
+                return false;
+            }
             this.__committing = true;
-            this.__commitBuffers = populated.map(buffer => [buffer, buffer.__operation]);
+            this.__commitBuffers = populated.filter(buffer => buffer.__awaitingCommit)
+                .map(buffer => [buffer, buffer.__operation]);
             if (muxed) {
                 if (this.__loadedState) {
                     this.__committing = false;

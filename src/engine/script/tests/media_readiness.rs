@@ -78,3 +78,97 @@ fn media_source_opens_from_the_first_usable_source_child() {
         "open:true:false"
     );
 }
+
+#[test]
+fn media_source_confirms_the_first_track_before_the_second_is_appended() {
+    let (dom, mut runtime, outcome) = execute_media_source(
+        r#"
+        <video></video><output></output><script>
+        const movie = document.querySelector('video'), source = new MediaSource(), seen = [];
+        const media = value => new Uint8Array([0, 0, 0, 9, 109, 100, 97, 116, value]);
+        source.addEventListener('sourceopen', () => {
+            const audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+            const video = source.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+            audio.addEventListener('updateend', () => {
+                seen.push('audio', audio.buffered.length);
+                // Resetting the parser keeps the audio that was already accepted.
+                audio.abort();
+                if (!video.updating) video.appendBuffer(media(2));
+                document.querySelector('output').textContent = seen.join(':');
+            });
+            audio.appendBuffer(media(1));
+        });
+        movie.src = URL.createObjectURL(source);
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let mut actions = outcome.media_actions;
+    let later = runtime.advance_time(std::time::Duration::from_millis(20), 32);
+    assert!(later.errors.is_empty(), "{:?}", later.errors);
+    actions.extend(later.media_actions);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "audio:0"
+    );
+    let committed = actions.iter().find_map(|action| match &action.command {
+        ScriptMediaCommand::CommitAdaptive {
+            video_bytes,
+            audio_bytes,
+            ..
+        } => Some((video_bytes, audio_bytes)),
+        _ => None,
+    });
+    let (video, audio) = committed.expect("both tracks were not committed together");
+    assert_eq!((video.last(), audio.last()), (Some(&2), Some(&1)));
+}
+
+#[test]
+fn media_source_ranges_bridge_only_gaps_shorter_than_two_frames() {
+    let (dom, mut runtime, outcome) = execute_media_source(
+        r#"
+        <video></video><output></output><script>
+        const movie = document.querySelector('video'), source = new MediaSource();
+        let audio;
+        source.addEventListener('sourceopen', () => {
+            source.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+            audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+        });
+        const show = () => document.querySelector('output').textContent =
+            Array.from({ length: audio.buffered.length },
+                (_, index) => audio.buffered.start(index) + '-' + audio.buffered.end(index)).join();
+        movie.src = URL.createObjectURL(source);
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let script = ScriptInput {
+        source_url: "https://example.com/#show".into(),
+        code: "show()".into(),
+        node: dom.elements_named("script").next().unwrap(),
+        kind: ScriptKind::Classic,
+        fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Classic),
+        finish_lifecycle: false,
+    };
+    for (disposition, audio) in [
+        ("loaded", [0.0, 1.0]),
+        ("appended", [1.017, 2.0]),
+        ("appended", [2.2, 3.0]),
+    ] {
+        let result = runtime.dispatch_media_and_tasks(UserInputEvent::Media {
+            target: dom.elements_named("video").next().unwrap(),
+            request_id: 0,
+            disposition,
+            current_time: 0.0,
+            duration: 3.0,
+            width: 320,
+            height: 240,
+            buffered: Some([[0.0, 3.0], audio]),
+        });
+        assert!(result.outcome.errors.is_empty());
+    }
+    let shown = runtime.execute_additional_with_loader(&[script], None);
+    assert!(shown.errors.is_empty(), "{:?}", shown.errors);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "0-2,2.2-3"
+    );
+}

@@ -116,8 +116,8 @@ impl DocumentRuntime {
     }
 
     pub(super) fn media_timer_micros(&self) -> Option<u64> {
-        if self.pending_media_action.is_some() {
-            return Some(CLOCK_POLL_MICROS);
+        if let Some(pending) = &self.pending_media_action {
+            return Some(pending.poll_micros());
         }
         let playback = self.media.as_ref()?;
         if !playback.playing || playback.ended {
@@ -269,13 +269,4 @@ impl DocumentRuntime {
 
 fn frame_end(metadata: crate::media_protocol::MediaVideoFrameMetadata) -> u64 {
     (metadata.timestamp_100ns.max(0) as u64).saturating_add(metadata.duration_100ns)
-}
-
-fn supports_media_track(mime_type: &str, essence: &str, codec: &str) -> bool {
-    let mime_type = mime_type.to_ascii_lowercase();
-    mime_type
-        .split(';')
-        .next()
-        .is_some_and(|value| value.trim() == essence)
-        && mime_type.contains(codec)
 }
