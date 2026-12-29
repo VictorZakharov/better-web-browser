@@ -199,6 +199,11 @@ impl HttpClient {
         })?;
         let connection = self.connection(parsed).map_err(FetchError::network)?;
         let request = open_request(&connection, parsed, method, cache)?;
+        // A range counts the bytes of the encoded form, and a part of that cannot be unpacked.
+        // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
+        if !headers.contains("range") {
+            accept_compressed_response(request.0)?;
+        }
         let body = request_body.map(Body::as_bytes).unwrap_or_default();
         exchange(&request, headers, body, signal)?;
 
@@ -241,9 +246,6 @@ pub(super) fn configure_request(request: HInternet) -> Result<(), FetchError> {
     // yet, so allowing WinHTTP to select ambient credentials would violate CredentialsMode.
     let mut disabled =
         WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
-    let mut decompression = WINHTTP_DECOMPRESSION_FLAG_GZIP
-        | WINHTTP_DECOMPRESSION_FLAG_DEFLATE
-        | WINHTTP_DECOMPRESSION_FLAG_BROTLI;
     check(
         unsafe {
             WinHttpSetOption(
@@ -255,16 +257,26 @@ pub(super) fn configure_request(request: HInternet) -> Result<(), FetchError> {
         },
         "disable automatic redirects, cookies, and authentication",
     )
-    .map_err(FetchError::network)?;
-    unsafe {
-        WinHttpSetOption(
-            request,
-            WINHTTP_OPTION_DECOMPRESSION,
-            (&mut decompression as *mut u32).cast(),
-            size_of::<u32>() as u32,
-        );
-    }
-    Ok(())
+    .map_err(FetchError::network)
+}
+
+/// Sends `Accept-Encoding` and unpacks the response. WinHTTP knows only these two formats and
+/// rejects the whole option when any other flag is set.
+/// https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags
+fn accept_compressed_response(request: HInternet) -> Result<(), FetchError> {
+    let mut formats = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+    check(
+        unsafe {
+            WinHttpSetOption(
+                request,
+                WINHTTP_OPTION_DECOMPRESSION,
+                (&mut formats as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            )
+        },
+        "accept compressed responses",
+    )
+    .map_err(FetchError::network)
 }
 
 fn parse_response_headers(raw: &str) -> Result<HeaderList, FetchError> {

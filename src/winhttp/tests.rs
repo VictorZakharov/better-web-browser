@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 
 mod cache;
+mod compression;
 mod fetch_pipeline;
 mod prefetch;
 mod support;
