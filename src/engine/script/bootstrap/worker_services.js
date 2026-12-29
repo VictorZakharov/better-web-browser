@@ -142,7 +142,8 @@
         get ready() { return readyPromise ??= container.request({type: 'ready'}); }
         async register(url, options = {}) {
             if (!arguments.length) throw new TypeError('register requires a script URL');
-            const script = scriptUrl(url);
+            const script = scriptUrl(
+                trustedText('TrustedScriptURL', url, 'ServiceWorkerContainer register'));
             const scope = options?.scope === undefined ? null : scriptUrl(options.scope);
             const updateViaCache = options?.updateViaCache === undefined ? 'imports' : String(options.updateViaCache);
             if (!['imports', 'all', 'none'].includes(updateViaCache))

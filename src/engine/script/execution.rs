@@ -343,13 +343,7 @@ fn is_allowed(
     outcome: &mut ScriptOutcome,
     script: &ScriptInput,
 ) -> bool {
-    let source = crate::fetch::csp::ScriptSource {
-        nonce: script.node.attr("nonce"),
-        parser_inserted: script
-            .node
-            .element()
-            .is_some_and(|element| element.script_parser_inserted.get()),
-    };
+    let source = crate::fetch::csp::ScriptSource::of(&script.node);
     let external = host.borrow().script_is_external(&script.node);
     let allowed = if external {
         host.borrow()

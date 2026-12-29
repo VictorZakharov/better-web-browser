@@ -128,8 +128,9 @@
         }
         get currentTime() { return animationNow() - this.originTime; }
     }
+    const documentTimeline = new DocumentTimeline();
     class Animation extends EventTarget {
-        constructor(effect = null, timeline = document.timeline) {
+        constructor(effect = null, timeline = documentTimeline) {
             super();
             animationSequence.set(this, ++nextAnimationSequence);
             if (effect !== null && !(effect instanceof KeyframeEffect))
@@ -385,10 +386,15 @@
             for (const [property, value] of values) this.effect.target.style.setProperty(property, value);
         }
     }
-    document.timeline = new DocumentTimeline();
+    // Pages can replace the public accessor, as an animation polyfill does. The browser's own
+    // animations keep using the document's real timeline.
+    // https://drafts.csswg.org/web-animations-1/#extensions-to-the-documentorshadowroot-interface-mixin
+    Object.defineProperty(Document.prototype, 'timeline', {
+        get() { return this === document ? documentTimeline : null; }, configurable: true, enumerable: true
+    });
     Element.prototype.animate = function (keyframes, options = {}) {
         const settings = options !== null && typeof options === 'object' ? options : {};
-        const timeline = 'timeline' in settings ? settings.timeline : document.timeline;
+        const timeline = 'timeline' in settings ? settings.timeline : documentTimeline;
         const animation = new Animation(new KeyframeEffect(this, keyframes, options), timeline);
         animation.id = 'id' in settings ? settings.id : '';
         animation.play();

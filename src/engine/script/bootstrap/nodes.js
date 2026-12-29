@@ -273,6 +273,7 @@
                 throw new DOMException('Shadow roots cannot be cloned directly', 'NotSupportedError');
             const clone = wrap(host('cloneNode', nodeId(this), !!deep));
             transferClonedRegistries(this, clone, clone instanceof Document ? clone : clone.ownerDocument);
+            if (deep || isHtmlScript(clone)) rememberClonedScripts(this, clone);
             upgradeCustomElementTree(clone);
             return clone;
         }
@@ -331,7 +332,22 @@
     }
     installChildNodeMembers(CharacterData.prototype);
 
+    // Text, Comment and DocumentFragment have public constructors. The token marks calls from
+    // `wrap`, which pass the metadata of a native node that already exists.
+    // https://dom.spec.whatwg.org/#dom-text-text
+    const nodeConstructionToken = {};
+    const wrapsNativeNode = metadata => metadata[4] === nodeConstructionToken;
+    const rememberConstructedNode = (node, type) => {
+        nativeNodeMetadata.set(node, { type, localName: null, namespaceURI: null });
+        cache.set(nodeId(node), node);
+    };
     class Text extends CharacterData {
+        constructor(data = '', ...metadata) {
+            const wraps = wrapsNativeNode(metadata);
+            if (wraps) super(data, ...metadata);
+            else super(host('createText', nodeId(document), String(data)), 3, '#text', null, null);
+            if (!wraps) rememberConstructedNode(this, 3);
+        }
         splitText(offset) {
             offset = Number(offset) >>> 0;
             if (offset > this.length)
@@ -346,7 +362,14 @@
         }
     }
     class CDATASection extends Text {}
-    class Comment extends CharacterData {}
+    class Comment extends CharacterData {
+        constructor(data = '', ...metadata) {
+            const wraps = wrapsNativeNode(metadata);
+            if (wraps) super(data, ...metadata);
+            else super(host('createComment', nodeId(document), String(data)), 8, '#comment', null, null);
+            if (!wraps) rememberConstructedNode(this, 8);
+        }
+    }
     class ProcessingInstruction extends CharacterData {
         get target() { return this.nodeName; }
     }
@@ -356,5 +379,12 @@
         get systemId() { return host('documentTypeMetadata', nodeId(this)).split('\u001f')[1] || ''; }
     }
     installChildNodeMembers(DocumentType.prototype);
-    class DocumentFragment extends Node {}
+    class DocumentFragment extends Node {
+        constructor(id, ...metadata) {
+            const wraps = wrapsNativeNode(metadata);
+            if (wraps) super(id, ...metadata);
+            else super(host('createDocumentFragment', nodeId(document)), 11, '#document-fragment', null, null);
+            if (!wraps) rememberConstructedNode(this, 11);
+        }
+    }
     installParentNodeMembers(DocumentFragment.prototype);

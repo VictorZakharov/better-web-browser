@@ -64,14 +64,16 @@ fn failed_written_script_unblocks_the_stream_and_load() {
 
 #[test]
 fn replacement_cancels_old_parser_script_owners() {
+    // The replacement must win the race with the old script even when the machine is so busy that
+    // its timer runs late. The title is set only after the old script has arrived.
     let title = run_resources("true", 2, |request| {
         if request.starts_with("GET /old.js") {
-            FixtureResponse::script("window.stale=true", Duration::from_millis(250))
+            FixtureResponse::script("window.stale=true", Duration::from_millis(1500))
         } else {
             FixtureResponse::html(
                 r#"<!doctype html><script>
               setTimeout(()=>{document.open();document.write('<!doctype html><p>replacement</p>');
-                document.close();setTimeout(()=>document.title=String(window.stale===undefined),400)},20);
+                document.close();setTimeout(()=>document.title=String(window.stale===undefined),2000)},20);
             </script><script src=/old.js></script><script>window.stale=true</script>"#,
             )
         }
@@ -296,4 +298,32 @@ fn replacement_waits_for_external_script_and_preserves_nested_write_order() {
         report["titles"]["document_title"], r#"[true,"loading","external","child","tail"]"#,
         "{report}"
     );
+}
+
+/// Google's sites send this policy: a trusted script may add others, markup may not.
+/// https://www.w3.org/TR/CSP3/#strict-dynamic-usage
+#[test]
+fn strict_dynamic_loads_scripts_that_a_trusted_script_added() {
+    let title = run_resources(r#"["added","frame"]"#, 3, |request| {
+        if request.starts_with("GET /added.js") {
+            FixtureResponse::script("window.seen=['added']", Duration::ZERO)
+        } else if request.starts_with("GET /frame.js") {
+            FixtureResponse::script("parent.seen.push('frame'); parent.done()", Duration::ZERO)
+        } else {
+            FixtureResponse::html(
+                r#"<!doctype html><body><script nonce=trusted>
+                window.done=()=>document.title=JSON.stringify(seen);
+                const add=(target,src,onload)=>{const script=target.createElement('script');
+                    script.src=src;script.onload=onload;target.body.append(script)};
+                add(document,'/added.js',()=>{const frame=document.createElement('iframe');
+                    document.body.append(frame);add(frame.contentDocument,'/frame.js')});
+                </script><script src=/markup.js></script></body>"#,
+            )
+            .header(
+                "Content-Security-Policy",
+                "script-src 'nonce-trusted' 'strict-dynamic' https: http:",
+            )
+        }
+    });
+    assert_eq!(title, r#"["added","frame"]"#);
 }

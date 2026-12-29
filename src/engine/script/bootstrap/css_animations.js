@@ -63,7 +63,7 @@
     class CSSAnimation extends Animation {
         constructor(effect, record, token) {
             if (token !== cssAnimationToken) throw new TypeError('Illegal constructor');
-            super(effect, document.timeline);
+            super(effect, documentTimeline);
             record.originalEffect = effect;
             record.timingOverrides = new Set();
             record.keyframesOverridden = false;

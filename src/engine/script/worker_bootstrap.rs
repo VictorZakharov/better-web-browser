@@ -4,6 +4,7 @@ pub(super) const WORKER_BOOTSTRAP: &str = concat!(
     "(function (__hostCall) {\n'use strict';\n",
     include_str!("bootstrap/dom_exception.js"),
     include_str!("bootstrap/web_url.js"),
+    include_str!("bootstrap/trusted_types.js"),
     include_str!("bootstrap/worker_base.js"),
     include_str!("bootstrap/worker_media_capabilities_begin.js"),
     include_str!("bootstrap/media_capabilities_config.js"),

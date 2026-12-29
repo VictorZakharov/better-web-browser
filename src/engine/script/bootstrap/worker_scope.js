@@ -17,9 +17,12 @@
         const transfers = __cloneTransferList(transfer);
         host('workerPostValue', message, transfers);
     };
+    trustedTypesHooks.report = init => setTimeout(() => target.dispatchEvent(markTrusted(
+        new SecurityPolicyViolationEvent('securitypolicyviolation', init))), 0);
     self.close = () => host('workerClose');
     self.importScripts = (...urls) => {
-        const sources = JSON.parse(String(host('workerImportScripts', JSON.stringify(urls.map(String)))));
+        const sources = JSON.parse(String(host('workerImportScripts', JSON.stringify(
+            urls.map(url => String(trustedText('TrustedScriptURL', url, 'WorkerGlobalScope importScripts')))))));
         for (const source of sources) host('runWorkerScript', source.code, source.url);
     };
     self.__dispatchWorkerMessage = serialized => {

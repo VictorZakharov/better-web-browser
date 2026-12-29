@@ -102,6 +102,21 @@
         }
         return result;
     }
+    // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-write-steps
+    const writeMarkup = (target, parts, sink, end) => {
+        const trusted = parts.every(part => isTrustedText(part, 'TrustedHTML'));
+        let text = parts.map(value => {
+            if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol to a string');
+            return String(value);
+        }).join('');
+        if (!trusted) text = trustedText('TrustedHTML', text, sink);
+        text += end;
+        checkDynamicMarkupTarget(target);
+        if (writeIntoActiveParser(target, text)) return;
+        if (host('ignoreDestructiveWrite')) return;
+        openDocumentStream(target);
+        writeIntoActiveParser(target, text);
+    };
     class Document extends Node {
         constructor(id = 0, ...metadata) {
             super(Number(id) || host('createDocument', '', ''), ...metadata);
@@ -117,6 +132,7 @@
                 throw new DOMException('The element name is invalid', 'InvalidCharacterError');
             const registry = registryForCreationOptions(this, options);
             const element = wrap(host('createElement', nodeId(this), name));
+            rememberCreatedScript(element, name);
             rememberElementRegistry(element, registry);
             return maybeUpgradeCustomElement(element, true);
         }
@@ -126,6 +142,7 @@
             validateElementQualifiedName(namespace, name);
             const registry = registryForCreationOptions(this, options);
             const element = wrap(host('createElementNS', nodeId(this), namespace, name));
+            rememberCreatedScript(element, name);
             rememberElementRegistry(element, registry);
             return maybeUpgradeCustomElement(element, true);
         }
@@ -150,6 +167,7 @@
             const imported = wrap(host('importNode', nodeId(this), nodeId(node), deep));
             if (!imported) throw new DOMException('Documents cannot be imported', 'NotSupportedError');
             transferClonedRegistries(node, imported, this, fallback);
+            rememberClonedScripts(node, imported);
             upgradeCustomElementTree(imported);
             return imported;
         }
@@ -196,7 +214,7 @@
             if (arguments.length < 2) throw new TypeError('elementsFromPoint requires two coordinates');
             return pointElements(this, x, y);
         }
-        getElementsByTagName(name) { return selectorCollection(this, String(name)); }
+        getElementsByTagName(name) { return tagNameCollection(this, String(name)); }
         getElementsByClassName(name) {
             return selectorCollection(this, '.' + String(name).trim().replace(/\s+/g, '.'));
         }
@@ -231,18 +249,8 @@
                 (host('isPrimaryDocument', nodeId(this)) ? windowObject : null);
         }
         get implementation() { return implementationFor(this); }
-        write(...parts) {
-            const text = parts.map(value => {
-                if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol to a string');
-                return String(value);
-            }).join('');
-            checkDynamicMarkupTarget(this);
-            if (writeIntoActiveParser(this, text)) return;
-            if (host('ignoreDestructiveWrite')) return;
-            openDocumentStream(this);
-            writeIntoActiveParser(this, text);
-        }
-        writeln(...parts) { this.write(...parts, '\n'); }
+        write(...parts) { writeMarkup(this, parts, 'Document write', ''); }
+        writeln(...parts) { writeMarkup(this, parts, 'Document writeln', '\n'); }
         open(...args) {
             if (args.length >= 3) {
                 if (!(this instanceof Document)) throw new TypeError('Illegal invocation');
@@ -304,6 +312,7 @@
                     'securitypolicyviolation', { ...init, bubbles: true, composed: true }))]);
         }, 0);
     };
+    trustedTypesHooks.report = init => queuePolicyViolation(document, init);
     globalThis.__queuePolicyViolation = (id, payload) =>
         queuePolicyViolation(wrap(id), JSON.parse(payload));
     // `ids` lists the new elements that need wrappers now (`needs_parser_wrapper`), and `names`
@@ -370,11 +379,11 @@
         else if (type === 10) node = new DocumentType(id, type, metadata[1], null, null);
         else if (type === 11) node = metadata[4] === 'shadow'
             ? new ShadowRoot(id, type, metadata[1], null, null, shadowRootConstructionToken)
-            : new DocumentFragment(id, type, metadata[1], null, null);
-        else if (type === 4) node = new CDATASection(id, type, metadata[1], null, null);
+            : new DocumentFragment(id, type, metadata[1], null, null, nodeConstructionToken);
+        else if (type === 4) node = new CDATASection(id, type, metadata[1], null, null, nodeConstructionToken);
         else if (type === 7) node = new ProcessingInstruction(id, type, metadata[1], null, null);
-        else if (type === 8) node = new Comment(id, type, metadata[1], null, null);
-        else node = new Text(id, type, metadata[1], null, null);
+        else if (type === 8) node = new Comment(id, type, metadata[1], null, null, nodeConstructionToken);
+        else node = new Text(id, type, metadata[1], null, null, nodeConstructionToken);
         // Only this native-metadata-backed factory may populate the private
         // cache. Public Node construction arguments are not a trusted source.
         nativeNodeMetadata.set(node, {

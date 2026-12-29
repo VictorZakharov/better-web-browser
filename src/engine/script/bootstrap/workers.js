@@ -21,7 +21,7 @@
         constructor(url = missingWorkerUrl, options = {}) {
             super();
             if (url === missingWorkerUrl) throw new TypeError('Worker requires a script URL');
-            const input = urlApi.usv(url);
+            const input = urlApi.usv(trustedText('TrustedScriptURL', url, 'Worker constructor'));
             let resolvedUrl;
             try { resolvedUrl = urlApi.resolve(input); }
             catch (_) { throw new DOMException('Invalid Worker URL', 'SyntaxError'); }

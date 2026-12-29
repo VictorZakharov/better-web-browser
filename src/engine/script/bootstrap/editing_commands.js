@@ -86,7 +86,7 @@
         } else if (command === 'inserttext' || command === 'inserthtml') {
             range.deleteContents();
             const fragment = command === 'inserthtml'
-                ? range.createContextualFragment(String(value)) : document.createDocumentFragment();
+                ? range.createContextualFragment(value) : document.createDocumentFragment();
             if (command === 'inserttext') fragment.appendChild(document.createTextNode(String(value)));
             const last = fragment.lastChild;
             if (last) {
@@ -102,6 +102,8 @@
         return true;
     };
     Document.prototype.execCommand = function(command, _showUI = false, value = '') {
+        if (String(command).toLowerCase() === 'inserthtml')
+            value = markTrustedText('TrustedHTML', String(trustedText('TrustedHTML', value, 'Document execCommand')));
         if (this !== document) throw new TypeError('Invalid Document receiver');
         command = commandName(command);
         if (!editingCommands.has(command)) return false;

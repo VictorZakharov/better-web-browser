@@ -24,6 +24,7 @@ mod ports;
 pub(crate) mod runtime;
 mod stack_boundary;
 mod task_profile;
+mod trusted_types;
 mod v8_api;
 mod value;
 pub(crate) mod watchdog;

@@ -1,5 +1,11 @@
     // HTML's force-async state is not the reflected async content attribute.
     // https://html.spec.whatwg.org/multipage/scripting.html#dom-script-async
+    const nativeTextSetter = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').set;
+    const setScriptText = (script, value, property) => {
+        const text = String(trustedText('TrustedScript', value, 'HTMLScriptElement ' + property));
+        if (scriptTexts.has(script)) scriptTexts.set(script, text);
+        applyNative(nativeTextSetter, script, [text]);
+    };
     class HTMLScriptElement extends HTMLElement {
         get async() { return host('scriptForceAsync', nodeId(this)) || this.hasAttribute('async'); }
         set async(value) {
@@ -20,5 +26,9 @@
         get referrerPolicy() { return this.getAttribute('referrerpolicy') || ''; }
         set referrerPolicy(value) { this.setAttribute('referrerpolicy', String(value)); }
         get text() { return this.textContent; }
-        set text(value) { this.textContent = String(value); }
+        set text(value) { setScriptText(this, value, 'text'); }
+        get textContent() { return super.textContent; }
+        set textContent(value) { setScriptText(this, value ?? '', 'textContent'); }
+        get innerText() { return super.innerText; }
+        set innerText(value) { setScriptText(this, value ?? '', 'innerText'); }
     }

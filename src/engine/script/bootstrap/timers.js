@@ -29,8 +29,10 @@
         queueTimer(callback, delay, false, [], 'Web Audio render task',
             delay > 0 ? 'audioTaskSchedule' : 'mediaTaskSchedule');
     windowObject.__webAudioHostCall = (...args) => host(...args);
-    windowObject.setTimeout = (callback, delay, ...args) => queueTimer(callback, delay, false, args);
-    windowObject.setInterval = (callback, delay, ...args) => queueTimer(callback, delay, true, args);
+    windowObject.setTimeout = (callback, delay, ...args) =>
+        queueTimer(timerHandler(callback, 'Window setTimeout'), delay, false, args);
+    windowObject.setInterval = (callback, delay, ...args) =>
+        queueTimer(timerHandler(callback, 'Window setInterval'), delay, true, args);
     windowObject.clearTimeout = windowObject.clearInterval = id => {
         id = Number(id);
         if (timers.get(id)?.cancelable === false) return;

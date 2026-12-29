@@ -131,11 +131,13 @@
         const id = nextTimer++; timers.set(id, { callback, repeat, args, cancelable: operation === 'timerSchedule' });
         host(operation, id, Math.max(0, Number(delay) || 0), repeat); return id;
     };
-    globalThis.setTimeout = (callback, delay, ...args) => queueTimer(callback, delay, false, args);
+    globalThis.setTimeout = (callback, delay, ...args) =>
+        queueTimer(timerHandler(callback, 'WorkerGlobalScope setTimeout'), delay, false, args);
     globalThis.__webGlContextTask = callback => queueTimer(callback, 0, false, [], 'mediaCapabilitiesTaskSchedule');
     globalThis.__webGpuTask = (callback, delay) => queueTimer(callback, delay, false, [], 'webGpuTaskSchedule');
     globalThis.__fontLoadingQueue = callback => queueTimer(callback, 0, false, [], 'fontTaskSchedule');
-    globalThis.setInterval = (callback, delay, ...args) => queueTimer(callback, delay, true, args);
+    globalThis.setInterval = (callback, delay, ...args) =>
+        queueTimer(timerHandler(callback, 'WorkerGlobalScope setInterval'), delay, true, args);
     globalThis.clearTimeout = globalThis.clearInterval = id => {
         id = Number(id); if (timers.get(id)?.cancelable === false) return;
         timers.delete(id); host('timerCancel', id);
@@ -143,7 +145,7 @@
     globalThis.__runTimer = id => {
         const timer = timers.get(Number(id)); if (!timer) return;
         if (!timer.repeat) timers.delete(Number(id));
-        if (typeof timer.callback === 'function') timer.callback(...timer.args); else (0, eval)(String(timer.callback));
+        if (typeof timer.callback === 'function') timer.callback(...timer.args); else (0, eval)(timer.callback);
     };
     let reportingGlobalException = false;
     const reportGlobalException = (error, source) => {

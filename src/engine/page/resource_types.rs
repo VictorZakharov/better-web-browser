@@ -93,3 +93,15 @@ pub struct PageScript {
     pub blocks_first_paint: bool,
     pub executes_after_parsing: bool,
 }
+
+impl crate::fetch::csp::ScriptSource {
+    /// What Content Security Policy has to know about a script element.
+    pub(crate) fn of(script: &crate::engine::dom::NodeRef) -> Self {
+        Self {
+            nonce: script.attr("nonce"),
+            parser_inserted: script
+                .element()
+                .is_some_and(|element| element.script_parser_inserted.get()),
+        }
+    }
+}

@@ -129,6 +129,9 @@ impl Context {
         let mut isolate = v8::Isolate::new(super::stack_boundary::create_params()?);
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_allow_wasm_code_generation_callback(super::policy::allow_wasm);
+        isolate.set_modify_code_generation_from_strings_callback(
+            super::trusted_types::check_generated_code,
+        );
         isolate.set_host_import_module_dynamically_callback(super::dynamic_imports::request);
         let imports = Rc::new(super::dynamic_imports::Imports::default());
         let frames = Rc::new(super::frames::FrameTree::default());

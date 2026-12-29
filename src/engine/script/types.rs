@@ -29,6 +29,8 @@ pub struct DynamicScriptRequest {
     pub kind: ScriptKind,
     pub fetch_options: ScriptFetchOptions,
     pub integrity: String,
+    /// What Content Security Policy needs to know about the element.
+    pub script_source: crate::fetch::csp::ScriptSource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

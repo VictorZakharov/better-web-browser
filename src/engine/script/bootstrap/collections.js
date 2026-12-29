@@ -181,15 +181,16 @@
     // A selector collection resolves its tree again only after the tree changed, as engines
     // cache collections between mutations: Array.prototype.values reads the length and an
     // index per step, so iterating a collection walked the whole tree twice per element.
-    const selectorCollection = (root, selector) => {
+    const selectorCollection = (root, selector, operation = 'queryAll') => {
         let version = null;
         let items = null;
         return liveHtmlCollection(() => {
             const current = host('treeVersion', nodeId(root));
             if (items === null || current !== version) {
-                items = list(host('queryAll', nodeId(root), selector));
+                items = list(host(operation, nodeId(root), selector));
                 version = current;
             }
             return items;
         });
     };
+    const tagNameCollection = (root, name) => selectorCollection(root, name, 'queryTagName');

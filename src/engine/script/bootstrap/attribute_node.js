@@ -41,14 +41,16 @@
         get name() { return attributeStates.get(this).qualifiedName; }
         get value() { return readAttributeValue(this); }
         set value(value) {
-            value = String(value);
+            const state = attributeStates.get(this);
+            value = state.element
+                ? trustedAttributeText(state.element, state.namespace, state.localName, value) : String(value);
             if (!attributeStates.get(this).element) { attributeStates.get(this).value = value; return; }
             setAttachedAttributeValue(this, value);
         }
         get nodeValue() { return this.value; }
-        set nodeValue(value) { this.value = value == null ? '' : String(value); }
+        set nodeValue(value) { this.value = value ?? ''; }
         get textContent() { return this.value; }
-        set textContent(value) { this.value = value == null ? '' : String(value); }
+        set textContent(value) { this.value = value ?? ''; }
         get ownerElement() { return attributeStates.get(this).element; }
         get ownerDocument() { return attributeStates.get(this).document; }
         get specified() { return true; }

@@ -22,6 +22,7 @@ mod image_decode;
 mod operation;
 mod paint;
 mod realm_answers;
+mod trusted_types;
 mod values;
 mod worker;
 pub(super) use values::{value_from_v8, value_to_v8};
@@ -57,6 +58,9 @@ impl HostBridge {
         arguments: &[JsValue],
     ) -> JsResult<JsValue> {
         match operation {
+            "trustedTypesRequired" | "trustedTypeRequirements" | "trustedTypePolicyRefusals" => {
+                self.trusted_types_answer(operation, arguments)
+            }
             "cryptoRandomBytes" => super::crypto::random_bytes(arguments),
             "cryptoSecureContext" => self.has_secure_crypto().map(JsValue::from),
             "webGpuSecureContext" if !cfg!(windows) => Ok(JsValue::from(false)),
@@ -335,7 +339,7 @@ fn host_answer<'s>(
         bridge
             .policy_update_count()
             .is_some_and(|after| after > before)
-    }) && let Some(allowed) = bridge.code_generation_allowed()
+    }) && let Some(allowed) = bridge.compiles_any_string()
     {
         scope
             .get_current_context()
