@@ -120,6 +120,26 @@ fn seeking_into_a_disjoint_seven_minute_segment_decodes_both_tracks() {
     );
 }
 
+#[test]
+fn a_rewindable_live_stream_may_be_many_hours_in() {
+    const HOURS: u64 = 40;
+    let video = fixture(include_str!(
+        "../../../tests/fixtures/media/test-1s-video-fragmented.mp4.base64"
+    ));
+    let audio = fixture(include_str!(
+        "../../../tests/fixtures/media/test-1s-audio-fragmented.mp4.base64"
+    ));
+    let seconds = HOURS * 60 * 60;
+    let video = retime_fragment(video, seconds);
+    let audio = retime_fragment(audio, seconds);
+    let decoded = decode_append(&video, &audio, MediaLimits::default()).unwrap();
+    let start = (seconds * 10_000_000) as i64;
+    assert!(decoded.buffered.video_start_100ns >= start);
+    assert!(decoded.buffered.audio_start_100ns >= start);
+    let frame = decoded.video.unwrap().next_frame().unwrap().unwrap();
+    assert!(frame.timestamp_100ns >= start);
+}
+
 // Retimestamp only the checked-in, licensed one-fragment fixture; no new media asset.
 fn retime_fragment(mut bytes: Vec<u8>, seconds: u64) -> Vec<u8> {
     let mdhd = bytes.windows(4).position(|tag| tag == b"mdhd").unwrap();
