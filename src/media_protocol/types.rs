@@ -1,9 +1,8 @@
 use super::{ContainmentReport, MediaBufferedExtent, MediaDecodeReport, MediaProtocolError, Nonce};
 use crate::limits::{
-    MAX_MEDIA_CONTROL_PAYLOAD, MAX_MEDIA_DECODED_FRAME_BYTES, MAX_MEDIA_DECODED_FRAMES,
-    MAX_MEDIA_DECODER_CANDIDATES, MAX_MEDIA_DIMENSION, MAX_MEDIA_DURATION_100NS,
-    MAX_MEDIA_ENCODED_BYTES, MAX_MEDIA_ENCODED_QUEUE_BYTES, MAX_MEDIA_TRACKS,
-    MEDIA_COMMAND_TIMEOUT,
+    MAX_MEDIA_APPEND_BYTES, MAX_MEDIA_CONTROL_PAYLOAD, MAX_MEDIA_DECODED_FRAME_BYTES,
+    MAX_MEDIA_DECODED_FRAMES, MAX_MEDIA_DECODER_CANDIDATES, MAX_MEDIA_DIMENSION,
+    MAX_MEDIA_DURATION_100NS, MAX_MEDIA_ENCODED_BYTES, MAX_MEDIA_TRACKS, MEDIA_COMMAND_TIMEOUT,
 };
 
 mod graph;
@@ -51,7 +50,7 @@ impl Default for MediaLimits {
             max_tracks: MAX_MEDIA_TRACKS as u16,
             max_dimension: MAX_MEDIA_DIMENSION,
             max_encoded_bytes: MAX_MEDIA_ENCODED_BYTES as u64,
-            max_encoded_queue_bytes: MAX_MEDIA_ENCODED_QUEUE_BYTES as u64,
+            max_encoded_queue_bytes: MAX_MEDIA_APPEND_BYTES as u64,
             max_decoded_frame_bytes: MAX_MEDIA_DECODED_FRAME_BYTES as u64,
             max_decoded_frames: MAX_MEDIA_DECODED_FRAMES as u16,
             max_decoder_candidates: MAX_MEDIA_DECODER_CANDIDATES as u16,
@@ -76,7 +75,7 @@ impl MediaLimits {
         )?;
         require_bounded(
             self.max_encoded_queue_bytes,
-            MAX_MEDIA_ENCODED_QUEUE_BYTES as u64,
+            MAX_MEDIA_APPEND_BYTES as u64,
             "encoded queue bytes",
         )?;
         require_bounded(

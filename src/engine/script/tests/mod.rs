@@ -196,6 +196,7 @@ mod media_queries_idl;
 mod media_readiness;
 mod media_source_initial;
 mod media_source_live;
+mod media_source_replacement;
 mod media_source_segments;
 mod media_source_tracks;
 mod media_track_indexed;

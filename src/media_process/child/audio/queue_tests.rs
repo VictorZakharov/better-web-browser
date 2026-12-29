@@ -126,3 +126,22 @@ fn played_audio_is_released_and_the_rest_still_plays() {
     }
     assert!(largest_difference(&output, &whole()) <= 32);
 }
+
+#[test]
+fn repeated_sound_replaces_the_queued_copy() {
+    let frames = single_frames(&tone());
+    let mut queue = AudioDecoderQueue::new(frames[0].clone(), report(&frames[0])).unwrap();
+    // The later frames arrive first, and all of them twice.
+    for frame in frames[1..].iter().rev() {
+        assert_eq!(queue.append(frame.clone(), report(frame)).unwrap(), 0);
+    }
+    for frame in &frames[1..] {
+        let replaced = queue.append(frame.clone(), report(frame)).unwrap();
+        assert_eq!(replaced, frame.len() as u64);
+    }
+    // Frames that were already decoded do not play again.
+    let mut output = queue.next_sample().unwrap().unwrap();
+    queue.append(frames[0].clone(), report(&frames[0])).unwrap();
+    output.extend(drain(&mut queue));
+    assert!(largest_difference(&output, &whole()) <= 32);
+}

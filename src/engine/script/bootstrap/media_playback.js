@@ -1,3 +1,14 @@
+    // A stream can change its picture size, for example when a player changes the quality.
+    // https://html.spec.whatwg.org/multipage/media.html#concept-video-intrinsic-width
+    const updateVideoSize = (element, input) => {
+        const state = mediaStateFor(element), width = Number(input.width), height = Number(input.height);
+        if (!state.videoWidth || !width || !height
+            || (width === state.videoWidth && height === state.videoHeight)) return;
+        state.videoWidth = width;
+        state.videoHeight = height;
+        queueMediaEvent(element, 'resize');
+    };
+
     // Playback state that script sees while the decoder's answers are on their way.
     const updateMediaCanPlay = element => {
         const state = mediaStateFor(element);

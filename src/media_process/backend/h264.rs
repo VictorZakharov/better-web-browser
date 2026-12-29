@@ -102,6 +102,16 @@ impl TransformVideoDecoder {
         Ok(())
     }
 
+    /// Leaves out the frames from this time on that the transform has not received yet.
+    pub(super) fn stop_before(&mut self, position_100ns: u64) {
+        let mut index = 0;
+        let received = self.next_input;
+        self.samples.retain(|sample| {
+            index += 1;
+            index <= received || (sample.timestamp_100ns.max(0) as u64) < position_100ns
+        });
+    }
+
     pub(super) fn next_frame(&mut self) -> Result<Option<DecodedVideoSample>, String> {
         loop {
             match self.pull()? {

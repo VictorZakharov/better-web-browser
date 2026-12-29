@@ -40,25 +40,6 @@
         }
         return scales;
     };
-    // Applies `timestampOffset` to whole fragments, in place.
-    // https://www.w3.org/TR/media-source-2/#dom-sourcebuffer-timestampoffset
-    const offsetFragments = (initialization, bytes, seconds) => {
-        const scales = mediaTimescales(initialization), view = mediaDataView(bytes);
-        for (const fragment of mediaBoxes(view, 0, bytes.byteLength)) {
-            if (fragment.kind !== 'moof') continue;
-            for (const track of mediaBoxes(view, fragment.start, fragment.end)) {
-                const header = track.kind === 'traf' && mediaBox(view, track, 'tfhd');
-                const time = track.kind === 'traf' && mediaBox(view, track, 'tfdt');
-                const scale = header && scales.get(view.getUint32(header.start + 4));
-                if (!time || !scale) continue;
-                const offset = Math.round(seconds * scale), start = time.start + 4;
-                if (view.getUint8(time.start) === 1) {
-                    const shifted = view.getBigUint64(start) + BigInt(offset);
-                    view.setBigUint64(start, shifted > 0n ? shifted : 0n);
-                } else view.setUint32(start, Math.min(0xffffffff, Math.max(0, view.getUint32(start) + offset)));
-            }
-        }
-    };
     const trackRunDuration = (view, run, sampleDuration) => {
         const flags = view.getUint32(run.start) & 0xffffff, count = view.getUint32(run.start + 4);
         if (!(flags & 0x100)) return count * sampleDuration;

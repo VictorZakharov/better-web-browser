@@ -3,7 +3,7 @@ use super::media_source_segments::{MediaTaskTestRuntime, execute_media_source};
 use super::*;
 
 /// Opens a source that holds `buffered` seconds and plays at `current_time`, then runs `script`.
-fn playing(
+pub(super) fn playing(
     script: &str,
     current_time: f64,
     buffered: f64,
@@ -57,7 +57,7 @@ fn playing(
     (dom, runtime, loaded.outcome.media_actions)
 }
 
-fn media_event(
+pub(super) fn media_event(
     dom: &super::super::super::dom::Dom,
     disposition: &'static str,
     current_time: f64,
@@ -75,7 +75,7 @@ fn media_event(
     }
 }
 
-fn output(dom: &super::super::super::dom::Dom) -> String {
+pub(super) fn output(dom: &super::super::super::dom::Dom) -> String {
     dom.elements_named("output").next().unwrap().text_content()
 }
 

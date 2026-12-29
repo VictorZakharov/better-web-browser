@@ -95,6 +95,13 @@ queues, decoded-frame bytes/count, decoder candidates, startup/probe/shutdown ti
 and the worker Job Object. Future protocols must validate limits before allocation and must carry
 document plus media-session generations before accepting page-owned work.
 
+One append may hold 24 MiB. Players send a segment in one piece that cannot be divided, and ten
+seconds of 1080p video take 10 MiB or more. The worker checks the declared length before it
+allocates, receives the bytes in chunks of 256 KiB, and still holds at most 64 MiB of a stream. At
+worst it has the stream, a second copy of the segment being decoded, and the new append with its
+parsed samples: about 136 MiB of encoded media, below the 512 MiB that its Job Object allows.
+Complete audio files and recordings keep their limit of 8 MiB.
+
 Each worker has one process and no child-process, network, console, ambient handle, or broad
 environment authority. Malformed IPC, stale sessions, timeouts, decoder faults, access violations,
 and out-of-memory termination kill only that worker Job Object. Browser state may replace the failed

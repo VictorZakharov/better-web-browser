@@ -84,7 +84,7 @@ fn commit(args: &[JsValue]) -> Option<ScriptMediaCommand> {
     let bytes = args.get(5).and_then(JsValue::as_bytes)?;
     if mime_type.len() > 256
         || bytes.is_empty()
-        || bytes.len() > crate::limits::MAX_MEDIA_ENCODED_QUEUE_BYTES
+        || bytes.len() > crate::limits::MAX_MEDIA_APPEND_BYTES
     {
         return None;
     }
@@ -111,7 +111,7 @@ fn adaptive(operation: &str, args: &[JsValue]) -> Option<ScriptMediaCommand> {
         .iter()
         .any(|mime_type| mime_type.len() > 256)
         || lacks_data
-        || encoded_bytes.is_none_or(|bytes| bytes > crate::limits::MAX_MEDIA_ENCODED_QUEUE_BYTES)
+        || encoded_bytes.is_none_or(|bytes| bytes > crate::limits::MAX_MEDIA_APPEND_BYTES)
     {
         return None;
     }

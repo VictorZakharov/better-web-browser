@@ -209,6 +209,9 @@ pub const MAX_MEDIA_DECODED_FRAME_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES: usize = 1024 * 1024;
 pub const MAX_MEDIA_DECODED_AUDIO_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MEDIA_ENCODED_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+/// One append to a stream. A player sends a whole segment at once, and ten seconds of 1080p video
+/// take 10 MiB or more. See ADR 0007 for the memory that this can use.
+pub const MAX_MEDIA_APPEND_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_MEDIA_DECODED_FRAMES: usize = 4;
 /// Decoded samples are consumed immediately, but cumulative counters are still bounded so hostile
 /// inputs cannot keep a worker decoding an effectively infinite timeline.

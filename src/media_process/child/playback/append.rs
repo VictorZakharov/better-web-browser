@@ -29,17 +29,22 @@ impl Playback {
         let Some((_, active_video)) = self.active.as_mut() else {
             return Err("active video retired during adaptive append".into());
         };
+        let mut replaced = 0;
         if let Some(video) = decoded.video {
-            active_video.append(video)?;
+            replaced += active_video.append(video)?;
         }
         let Some((_, active_audio)) = self.audio.as_ref() else {
             return Err("active audio retired during adaptive append".into());
         };
         if let Some(audio) = decoded.audio {
-            active_audio.append(audio_bytes, audio)?;
+            replaced += active_audio.append(audio_bytes, audio)?;
         }
-        self.encoded_bytes = total_bytes;
-        Ok((total_bytes, decoded.buffered.end_100ns(), decoded.buffered))
+        self.encoded_bytes = total_bytes.saturating_sub(replaced);
+        Ok((
+            self.encoded_bytes,
+            decoded.buffered.end_100ns(),
+            decoded.buffered,
+        ))
     }
 
     /// Frees played segments that the page has removed from its buffers.

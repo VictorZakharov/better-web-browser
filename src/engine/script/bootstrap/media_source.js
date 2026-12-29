@@ -1,7 +1,8 @@
     // A deliberately bounded Media Source implementation. It supports the two SourceBuffer
     // configurations required by MSE: one muxed buffer, or separate video and audio buffers.
     // Complete encoded media segments cross the contained-media boundary as bounded batches.
-    const MAX_MEDIA_SOURCE_BYTES = 8 * 1024 * 1024;
+    // `MAX_MEDIA_APPEND_BYTES` of the decoder process: one whole segment of high-quality video.
+    const MAX_MEDIA_SOURCE_BYTES = 24 * 1024 * 1024;
     // The decoder process holds at most 64 MiB of a stream. Played media is dropped before that,
     // except for what a viewer is likely to go back to.
     const MAX_DECODER_BYTES = 60 * 1024 * 1024;

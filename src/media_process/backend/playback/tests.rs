@@ -77,12 +77,11 @@ use crate::media_process::backend::fragmented_mp4::VideoSample;
 fn queued_segments_retain_encoded_tracks_not_native_decoders() {
     // Metadata-only tracks deliberately have no decodable bitstream: enqueueing must not
     // activate a native transform. The parser validates real tracks before this boundary.
-    let track = track_at(0);
     let limits = MediaLimits::default();
-    let mut playback = VideoDecoder::open_fragmented(track.clone(), limits).unwrap();
-    for _ in 0..127 {
+    let mut playback = VideoDecoder::open_fragmented(track_at(0), limits).unwrap();
+    for index in 1..128 {
         playback
-            .append(VideoDecoder::open_fragmented(track.clone(), limits).unwrap())
+            .append(VideoDecoder::open_fragmented(track_at(index * 333_333), limits).unwrap())
             .unwrap();
     }
     let Decoder::Transform(playback) = playback.inner else {
@@ -133,4 +132,83 @@ fn only_played_segments_are_released() {
     assert_eq!((playback.current, playback.samples), (0, 2));
     assert!(playback.segments[0].contains(20_000_000));
     assert!(!playback.segments[0].contains(5));
+}
+
+/// One key frame each second.
+fn seconds(range: std::ops::Range<i64>, width: u32) -> VideoTrack {
+    let mut track = track_at(0);
+    track.width = width;
+    track.samples = range
+        .map(|second| VideoSample {
+            timestamp_100ns: second * 10_000_000,
+            duration_100ns: 10_000_000,
+            ..track.samples[0].clone()
+        })
+        .collect();
+    track
+}
+
+/// The width and the seconds of every queued segment.
+fn queued(video: &VideoDecoder) -> Vec<(u32, Vec<i64>)> {
+    let Decoder::Transform(playback) = &video.inner else {
+        panic!("fragmented backend")
+    };
+    playback
+        .segments
+        .iter()
+        .map(|segment| {
+            let seconds = segment
+                .samples
+                .iter()
+                .map(|sample| sample.timestamp_100ns / 10_000_000);
+            (segment.width, seconds.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn appended_video_replaces_what_is_queued_for_the_same_time() {
+    let limits = MediaLimits::default();
+    let append = |video: &mut VideoDecoder, track| {
+        video
+            .append(VideoDecoder::open_fragmented(track, limits).unwrap())
+            .unwrap()
+    };
+    let mut video = VideoDecoder::open_fragmented(seconds(0..2, 720), limits).unwrap();
+    append(&mut video, seconds(2..4, 720));
+    append(&mut video, seconds(4..6, 720));
+    assert_eq!(append(&mut video, seconds(2..4, 1080)), 100);
+    assert_eq!(
+        queued(&video),
+        [(720, vec![0, 1]), (1080, vec![2, 3]), (720, vec![4, 5])]
+    );
+    // An append in the middle leaves both ends of the old one.
+    assert_eq!(append(&mut video, seconds(5..6, 1080)), 0);
+    assert_eq!(append(&mut video, seconds(1..3, 480)), 0);
+    assert_eq!(
+        queued(&video),
+        [
+            (720, vec![0]),
+            (480, vec![1, 2]),
+            (1080, vec![3]),
+            (720, vec![4]),
+            (1080, vec![5])
+        ]
+    );
+}
+
+#[test]
+fn video_for_a_time_that_has_passed_is_kept_for_seeking() {
+    let limits = MediaLimits::default();
+    let mut video = VideoDecoder::open_fragmented(seconds(4..6, 720), limits).unwrap();
+    let Decoder::Transform(playback) = &mut video.inner else {
+        panic!("fragmented backend")
+    };
+    playback.current = 1;
+    playback.position_100ns = Some(50_000_000);
+    playback.place(seconds(0..2, 720));
+    assert_eq!((playback.current, playback.segments.len()), (2, 2));
+    playback.place(seconds(6..8, 720));
+    assert_eq!((playback.current, playback.segments.len()), (2, 3));
+    assert_eq!(playback.segments[2].start_100ns(), 60_000_000);
 }

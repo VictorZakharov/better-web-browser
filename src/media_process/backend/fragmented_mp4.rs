@@ -49,6 +49,14 @@ impl VideoTrack {
             .unwrap_or(0)
     }
 
+    pub(super) fn start_100ns(&self) -> u64 {
+        self.samples
+            .iter()
+            .map(|sample| sample.timestamp_100ns.max(0) as u64)
+            .min()
+            .unwrap_or(0)
+    }
+
     pub(super) fn contains(&self, position_100ns: u64) -> bool {
         self.duration_100ns() > position_100ns
             && self

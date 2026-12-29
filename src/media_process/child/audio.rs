@@ -14,7 +14,7 @@ use queue::AudioDecoderQueue;
 const CLOCK_TICK: Duration = Duration::from_millis(5);
 
 type StateReply = SyncSender<Result<MediaPlaybackState, String>>;
-type AppendReply = SyncSender<Result<(), String>>;
+type AppendReply = SyncSender<Result<u64, String>>;
 
 enum AudioCommand {
     SetPlayback {
@@ -104,7 +104,8 @@ impl AudioPlayback {
         })
     }
 
-    pub(super) fn append(&self, bytes: Vec<u8>, report: AudioTrackReport) -> Result<(), String> {
+    /// Returns the encoded size of the queued sound that the append replaced.
+    pub(super) fn append(&self, bytes: Vec<u8>, report: AudioTrackReport) -> Result<u64, String> {
         let (reply, result) = mpsc::sync_channel(1);
         self.commands
             .send(AudioCommand::Append {
@@ -232,7 +233,7 @@ impl AudioRuntime {
                     report,
                     reply,
                 } => {
-                    let result = self.decoder.append(bytes, report).map(|_| {
+                    let result = self.decoder.append(bytes, report).inspect(|_| {
                         self.duration_100ns = self.duration_100ns.max(report.duration_100ns);
                         self.output.input_appended();
                     });

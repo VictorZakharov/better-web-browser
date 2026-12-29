@@ -243,8 +243,8 @@ impl DocumentRuntime {
                 }
                 .into(),
                 encoded_queue_bytes: playback.encoded_bytes,
-                // The worker retains committed segments for seeking. The 8 MiB
-                // queue limit applies to each IPC batch; this cumulative value
+                // The worker retains committed segments for seeking. The
+                // append limit applies to each IPC batch; this cumulative value
                 // is governed by the total encoded-media limit.
                 encoded_queue_limit_bytes: crate::limits::MAX_MEDIA_ENCODED_BYTES as u64,
                 // Frames cross the contained boundary one at a time and are acknowledged before

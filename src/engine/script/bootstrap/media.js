@@ -343,6 +343,7 @@
         // Script may have paused or played again since it sent the command that is answered here.
         if (pending?.scriptPause && ['paused', 'denied'].includes(input.disposition)) return true;
         if (input.disposition === 'playing' && (requestId ? !pending : state.pausedByScript)) return true;
+        updateVideoSize(element, input);
         if (applyMediaSeekResponse(element, input, pending)) return true;
         if ((input.disposition === 'time' || input.disposition === 'ended')
             && monitorMediaSourcePlayback(element, input.currentTime)) return true;

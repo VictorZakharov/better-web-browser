@@ -11,6 +11,8 @@ const MAX_RUN_100NS: u64 = 20_000_000;
 /// Two appends are neighbours when they are this close, just under one AAC frame: live streams
 /// restart their timestamps a few milliseconds off although the sound continues.
 const JOIN_TOLERANCE_100NS: u64 = 200_000;
+/// Neighbouring appends may overlap this much through rounding.
+const ROUNDING_100NS: u64 = 10_000;
 /// Decoding a longer fragment only for its last frame could make the output wait.
 const MAX_LEAD_IN_BYTES: usize = 32 * 1024;
 
@@ -21,6 +23,8 @@ pub(super) struct AudioDecoderQueue {
     /// The first segment that no decoder has read yet.
     next: usize,
     open: Option<AudioDecoder>,
+    /// The end of the sound that has had a decoder since the last seek.
+    decoded_100ns: u64,
     codec: crate::media_protocol::MediaCodecFamily,
     sample_rate: u32,
     channels: u16,
@@ -65,6 +69,7 @@ impl AudioDecoderQueue {
             current: 0,
             next: 0,
             open: None,
+            decoded_100ns: 0,
             codec: report.audio_codec,
             sample_rate: report.audio_sample_rate,
             channels: report.audio_channels,
@@ -74,25 +79,48 @@ impl AudioDecoderQueue {
         Ok(queue)
     }
 
+    /// Adds sound in playback order. It replaces the segments for the same time that no decoder has
+    /// read yet; returns their size.
     pub(super) fn append(
         &mut self,
         bytes: Vec<u8>,
         report: AudioTrackReport,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         if report.audio_codec != self.codec
             || report.audio_sample_rate != self.sample_rate
             || report.audio_channels != self.channels
         {
             return Err("incremental audio format changed".into());
         }
-        self.segments.push(AudioSegment {
+        let segment = AudioSegment {
             layout: FragmentLayout::of(&bytes),
             bytes,
             samples: report.audio_samples,
             start_100ns: report.audio_first_timestamp_100ns.max(0) as u64,
             end_100ns: report.duration_100ns,
+        };
+        Ok(self.place(segment))
+    }
+
+    fn place(&mut self, segment: AudioSegment) -> u64 {
+        let pending = self.segments.split_off(self.next);
+        let (replaced, pending): (Vec<_>, Vec<_>) = pending.into_iter().partition(|old| {
+            segment.start_100ns <= old.start_100ns.saturating_add(ROUNDING_100NS)
+                && old.end_100ns <= segment.end_100ns.saturating_add(ROUNDING_100NS)
         });
-        Ok(())
+        self.segments.extend(pending);
+        let index = self
+            .segments
+            .partition_point(|old| old.start_100ns <= segment.start_100ns);
+        if segment.end_100ns > self.decoded_100ns.saturating_add(ROUNDING_100NS) {
+            self.segments.insert(index.max(self.next), segment);
+        } else {
+            // Sound for a time that has passed is only for seeking back.
+            self.segments.insert(index.min(self.current), segment);
+            self.current += 1;
+            self.next += 1;
+        }
+        replaced.iter().map(|old| old.bytes.len() as u64).sum()
     }
 
     /// Drops the segments that were played and end before `position_100ns`. Returns their size.
@@ -138,6 +166,7 @@ impl AudioDecoderQueue {
             .position(|segment| (segment.start_100ns..segment.end_100ns).contains(&position_100ns))
             .unwrap_or_else(|| self.segments.len().saturating_sub(1));
         self.open = None;
+        self.decoded_100ns = 0;
         self.open_next()?;
         match self.open.as_mut() {
             Some(decoder) => decoder.seek(position_100ns),
@@ -147,6 +176,12 @@ impl AudioDecoderQueue {
 
     /// Opens a decoder for the next segment and the neighbours that already follow it.
     fn open_next(&mut self) -> Result<bool, String> {
+        // An older append can hold sound beyond the end of the one that replaced its beginning.
+        while self.segments.get(self.next).is_some_and(|segment| {
+            segment.end_100ns <= self.decoded_100ns.saturating_add(ROUNDING_100NS)
+        }) {
+            self.next += 1;
+        }
         let first = self.next;
         let Some(segment) = self.segments.get(first) else {
             return Ok(false);
@@ -177,9 +212,17 @@ impl AudioDecoderQueue {
             }
             self.decoder(&bytes, samples)?
         };
-        if lead_in.is_some() {
+        let repeated =
+            segment.start_100ns.saturating_add(JOIN_TOLERANCE_100NS) < self.decoded_100ns;
+        if repeated {
+            decoder.discard_before(self.decoded_100ns);
+        } else if lead_in.is_some() {
             decoder.discard_before(segment.start_100ns);
         }
+        self.decoded_100ns = run
+            .last()
+            .map_or(0, |last| last.end_100ns)
+            .max(self.decoded_100ns);
         self.open = Some(decoder);
         self.current = first;
         self.next = end;

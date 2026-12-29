@@ -42,7 +42,8 @@
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
             this.updating = false;
-            this.mode = 'segments';
+            this.__mode = 'segments';
+            this.__sequence = new FragmentSequence();
             this.__timestampOffset = 0;
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
@@ -52,6 +53,16 @@
             return new TimeRanges(timeRangesConstructionToken,
                 mergeMediaRanges([...this.__ranges, ...this.__earlyRanges]));
         }
+        get mode() { return this.__mode; }
+        set mode(value) {
+            value = String(value);
+            if (value !== 'segments' && value !== 'sequence') return;
+            this.__requireAttached();
+            if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
+            if (this.__parent.readyState === 'ended') this.__parent.__reopen();
+            if (value === 'sequence') this.__sequence.continueFromEnd();
+            this.__mode = value;
+        }
         get timestampOffset() { return this.__timestampOffset; }
         set timestampOffset(value) {
             value = Number(value);
@@ -59,6 +70,7 @@
             this.__requireAttached();
             if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
             this.__timestampOffset = value;
+            if (this.__mode === 'sequence') this.__sequence.start = value;
         }
         appendBuffer(value) {
             this.__prepareUpdate();
@@ -84,7 +96,7 @@
                 this.__completeBytes = parsed.length;
                 this.__initializationLength = parsed.initializationLength;
                 this.__hasMediaData = parsed.hasMediaData;
-                if (this.__timestampOffset) this.__offsetFrom(known);
+                this.__placeFrom(known);
             }, appended);
         }
         abort() {
@@ -114,6 +126,7 @@
             this.__hasMediaData = parsed.hasMediaData;
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
+            if (this.__mode === 'sequence') this.__sequence.continueFromEnd();
             if (wasUpdating) {
                 queueMediaEvent(this, 'abort');
                 queueMediaEvent(this, 'updateend');
@@ -202,8 +215,9 @@
             }
             const range = audioFragmentRange(
                 this.__initializationLength ? this.__materialize() : this.__initializationBytes, bytes);
-            return Boolean(range)
-                && range[0] + this.__timestampOffset < this.__acceptedEnd - OVERLAP_TOLERANCE_SECONDS;
+            const start = this.__mode === 'sequence' && this.__sequence.start !== null
+                ? this.__sequence.start : range && range[0] + this.__timestampOffset;
+            return Boolean(range) && start < this.__acceptedEnd - OVERLAP_TOLERANCE_SECONDS;
         }
         __startsInitialization(bytes) {
             return this.__acceptedBytes > 0 && this.__bytes === this.__completeBytes
@@ -255,10 +269,17 @@
                 throw new DOMException('The MediaSource is closed', 'InvalidStateError');
             if (this.__parent.readyState === 'ended') this.__parent.__reopen();
         }
-        __offsetFrom(start) {
+        // Moves the fragments behind `start` to their place on the timeline.
+        __placeFrom(start) {
+            const sequence = this.__mode === 'sequence';
+            if (start === this.__completeBytes) return;
             const bytes = this.__materialize();
-            offsetFragments(this.__initializationLength ? bytes : this.__initializationBytes || bytes,
-                bytes.subarray(start, this.__completeBytes), this.__timestampOffset);
+            moveFragments(this.__initializationLength ? bytes : this.__initializationBytes || bytes,
+                bytes.subarray(start, this.__completeBytes), fragment => {
+                    const offset = this.__sequence.place(fragment, this.__timestampOffset, sequence);
+                    if (sequence) this.__timestampOffset = offset;
+                    return offset;
+                });
             this.__chunks = [bytes];
         }
         __materialize() { return concatMediaBytes(this.__chunks); }
