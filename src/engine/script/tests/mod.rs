@@ -365,3 +365,4 @@ mod websocket;
 mod window_named_access;
 mod workers;
 mod xhr_reuse;
+mod xpath;
