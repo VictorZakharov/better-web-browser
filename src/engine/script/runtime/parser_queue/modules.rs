@@ -121,7 +121,9 @@ impl ModuleGraphs {
                     url: url.clone(),
                     kind: ScriptKind::Module,
                     fetch_options: script.fetch_options,
-                    script_source: crate::fetch::csp::ScriptSource::default(),
+                    // Dependencies are fetched with their script's nonce and parser metadata.
+                    // https://html.spec.whatwg.org/multipage/webappapis.html#descendant-script-fetch-options
+                    script_source: crate::fetch::csp::ScriptSource::of(&script.node),
                 };
                 if !self.requested.contains(&resource) && self.requested.len() >= MAX_MODULES {
                     return Err("module graph exceeds the dependency-count limit".into());

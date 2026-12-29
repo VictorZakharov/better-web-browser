@@ -12,13 +12,7 @@ pub(in crate::engine::script) fn queue_script_violation(
     let (violations, node_id, document_url) = {
         let state = host.borrow();
         let violations = if external {
-            let source = crate::fetch::csp::ScriptSource {
-                nonce: script.node.attr("nonce"),
-                parser_inserted: script
-                    .node
-                    .element()
-                    .is_some_and(|element| element.script_parser_inserted.get()),
-            };
+            let source = crate::fetch::csp::ScriptSource::of(&script.node);
             state
                 .policy
                 .script_url_violations("script-src-elem", &script.source_url, 0, &source)

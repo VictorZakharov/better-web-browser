@@ -87,6 +87,9 @@
         // This is also the specified fallback when an element is not being rendered.
         get innerText() { return this.textContent || ''; }
         set innerText(value) { this.textContent = value == null ? '' : String(value); }
+        // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#dom-noncedelement-nonce
+        get nonce() { return this.getAttribute('nonce') ?? ''; }
+        set nonce(value) { this.setAttribute('nonce', String(value)); }
     }
     installEventHandlerAttributes(HTMLElement.prototype);
     class HTMLBodyElement extends HTMLElement {}

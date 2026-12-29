@@ -33,7 +33,7 @@ impl DocumentRuntime {
                 url: script.source_url,
                 kind: script.kind,
                 fetch_options: script.fetch_options,
-                script_source: crate::fetch::csp::ScriptSource::default(),
+                script_source: script.script_source,
             };
             // Share in-flight bytes without conflating each element's execution or events.
             let owners = self

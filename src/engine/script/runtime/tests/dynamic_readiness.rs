@@ -261,3 +261,19 @@ fn zero_task_budget_does_not_execute_ready_scripts() {
     tick(&mut runtime);
     assert!(log(&dom).starts_with("ready|"));
 }
+
+#[test]
+fn requests_carry_the_nonce_and_say_that_no_parser_inserted_the_script() {
+    let (_, mut runtime) = start("add('plain'); add('nonce').nonce = 'secret';");
+    let sources: Vec<_> = runtime
+        .take_dynamic_script_requests()
+        .into_iter()
+        .map(|request| {
+            (
+                request.script_source.nonce,
+                request.script_source.parser_inserted,
+            )
+        })
+        .collect();
+    assert_eq!(sources, [(None, false), (Some("secret".into()), false)]);
+}

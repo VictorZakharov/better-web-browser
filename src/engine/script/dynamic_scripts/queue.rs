@@ -70,6 +70,7 @@ impl ScriptQueue {
                 kind: ScriptKind::Classic,
                 fetch_options: script.fetch_options,
                 integrity: script.node.attr("integrity").unwrap_or_default(),
+                script_source: crate::fetch::csp::ScriptSource::of(&script.node),
             })
             .collect()
     }

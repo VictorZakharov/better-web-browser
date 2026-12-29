@@ -2,7 +2,7 @@
 use super::resources::{ScriptOwner, queue_fetch};
 use super::*;
 use crate::engine::page::PageResource;
-use crate::fetch::{FetchError, FetchRequest, RequestDestination};
+use crate::fetch::{FetchError, FetchRequest, RequestDestination, csp::ScriptSource};
 
 type Job = (NodeId, PageResource, ScriptOwner);
 
@@ -10,12 +10,13 @@ fn module_or_script(
     url: String,
     kind: ScriptKind,
     fetch_options: ScriptFetchOptions,
+    script_source: ScriptSource,
 ) -> PageResource {
     PageResource::Script {
         url,
         kind,
         fetch_options,
-        script_source: crate::fetch::csp::ScriptSource::default(),
+        script_source,
     }
 }
 
@@ -66,14 +67,24 @@ impl ChildRuntimes {
             for request in child.take_dynamic_script_requests() {
                 jobs.push((
                     *id,
-                    module_or_script(request.source_url, request.kind, request.fetch_options),
+                    module_or_script(
+                        request.source_url,
+                        request.kind,
+                        request.fetch_options,
+                        request.script_source,
+                    ),
                     ScriptOwner::Dynamic(request.node, request.integrity),
                 ));
             }
             for (url, fetch_options) in child.take_module_requests() {
                 jobs.push((
                     *id,
-                    module_or_script(url.clone(), ScriptKind::Module, fetch_options),
+                    module_or_script(
+                        url.clone(),
+                        ScriptKind::Module,
+                        fetch_options,
+                        ScriptSource::default(),
+                    ),
                     ScriptOwner::Module(url),
                 ));
             }
