@@ -406,3 +406,27 @@ fn a_target_outside_the_document_shows_its_current_value_once_it_is_back() {
     let body = dom.elements_named("body").next().unwrap();
     assert_eq!(body.attr("data-result").as_deref(), Some("pass"));
 }
+
+#[test]
+fn a_page_that_replaces_the_timeline_does_not_break_other_animations() {
+    // The web-animations-js polyfill installs its own timeline and `AnimationTimeline`.
+    let (dom, outcome) = execute_html(
+        r#"<style>@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+        .on { animation: fade 1s }</style><body><div id=target></div><script>
+        const original = document.timeline;
+        Object.defineProperty(document, 'timeline', { get: () => ({ currentTime: 0 }), configurable: true });
+        const target = document.getElementById('target');
+        const scripted = target.animate([{ opacity: 0 }, { opacity: 1 }], 1000);
+        target.className = 'on';
+        target.setAttribute('data-result', [scripted.timeline === original,
+            new Animation().timeline === original, target.getAnimations().length,
+            document.timeline !== original].join('|'));
+        </script></body>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let target = dom.elements_named("div").next().unwrap();
+    assert_eq!(
+        target.attr("data-result").as_deref(),
+        Some("true|true|2|true")
+    );
+}
