@@ -26,7 +26,7 @@ const STREAMING_HTML: &str = r#"<!doctype html>
       };
       request.onerror = reject;
       request.onload = () => {
-        if (loaded.length < 2 || request.responseText.length !== 16384)
+        if (loaded.length < 2 || request.responseText.length !== 262144)
           reject(new Error('stream did not produce incremental progress'));
         else
           resolve();
@@ -46,7 +46,7 @@ const STREAMING_HTML: &str = r#"<!doctype html>
     }).then(() => fetch('/retry'))
       .then(response => response.arrayBuffer())
       .then(body => {
-        if (body.byteLength !== 16384) throw new Error('retry body mismatch');
+        if (body.byteLength !== 262144) throw new Error('retry body mismatch');
       });
   }
 
@@ -129,7 +129,8 @@ fn eight_streams_report_progress_and_an_abort_can_retry_without_blocking() {
             } else if request.contains("GET /stream/") || request.contains("GET /retry ") {
                 FixtureResponse::streamed(
                     "application/octet-stream",
-                    chunks(2, 8 * 1024),
+                    // WinHTTP holds back a smaller body until all of it has arrived.
+                    chunks(2, 128 * 1024),
                     Duration::from_millis(75),
                 )
             } else {
