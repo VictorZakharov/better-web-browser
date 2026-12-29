@@ -35,3 +35,22 @@ fn a_range_request_does_not_accept_compression() {
     let body = fetch(|request| request.headers.append("Range", "bytes=0-9").unwrap());
     assert_eq!(body, "not accepted");
 }
+
+/// A page does work for every chunk, so a large body must not arrive in 8 KiB pieces.
+#[test]
+fn a_large_body_arrives_in_large_chunks() {
+    if !crate::winhttp::client::receive::receives_whole_chunks() {
+        return;
+    }
+    let server = LoopbackServer::start(|_| TestResponse::new(200, vec![b'x'; 4 << 20]));
+    let client = HttpClient::with_access_type(WINHTTP_ACCESS_TYPE_NO_PROXY).unwrap();
+    let request = FetchRequest::navigation(&server.url("/")).unwrap();
+    let mut response = client.fetch_stream(request).unwrap();
+    let (mut bytes, mut chunks) = (0, 0);
+    while let Some(chunk) = response.next_chunk().unwrap() {
+        bytes += chunk.len();
+        chunks += 1;
+    }
+    assert_eq!(bytes, 4 << 20);
+    assert!(chunks < 256, "{chunks} chunks");
+}

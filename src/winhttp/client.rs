@@ -3,6 +3,7 @@
 mod hints;
 #[cfg(test)]
 mod protocol_tests;
+pub(super) mod receive;
 
 use super::cookies::CookieStore;
 use super::ffi::*;
@@ -44,35 +45,12 @@ impl TransportBodyStream {
             return Ok(None);
         }
         self.signal.check()?;
-        // Query first so ReadData consumes available bytes instead of filling our chunk budget.
-        let mut available = 0_u32;
-        check(
-            unsafe { WinHttpQueryDataAvailable(self.request.0, &mut available) },
-            "query available response data",
-        )
-        .map_err(FetchError::network)?;
-        // ReadData, not a zero availability query, is the authoritative EOF signal.
-        let read_capacity = (available.max(1) as usize).min(MAX_FETCH_STREAM_CHUNK_BYTES);
-        let mut buffer = vec![0_u8; read_capacity];
-        let mut bytes_read = 0_u32;
-        check(
-            unsafe {
-                WinHttpReadData(
-                    self.request.0,
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len() as u32,
-                    &mut bytes_read,
-                )
-            },
-            "read response",
-        )
-        .map_err(FetchError::network)?;
+        let buffer = receive::receive(self.request.0).map_err(FetchError::network)?;
         self.signal.check()?;
-        if bytes_read == 0 {
+        if buffer.is_empty() {
             self.finished = true;
             return Ok(None);
         }
-        buffer.truncate(bytes_read as usize);
         self.received = self
             .received
             .checked_add(buffer.len())
