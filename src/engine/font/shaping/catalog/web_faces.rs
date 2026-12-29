@@ -15,6 +15,8 @@ struct Candidate {
     face: WebFontFace,
     ranges: UnicodeRanges,
     info: FontInfo,
+    /// What to apply to the file for a requested style; see [`synthesis_source`].
+    synthesis: FontInfo,
     font: QueryFont,
     features: crate::engine::css::FontFeatures,
 }
@@ -50,6 +52,7 @@ impl WebFaces {
             for (family, infos) in groups {
                 for info in infos {
                     result.faces.push(Candidate {
+                        synthesis: synthesis_source(&info, &blob, font),
                         face: WebFontFace {
                             family: font.family.clone(),
                             weight: font.weight,
@@ -129,7 +132,7 @@ impl WebFaces {
             })
             .map(|candidate| {
                 let mut font = candidate.font.clone();
-                font.synthesis = candidate.info.synthesis(
+                font.synthesis = candidate.synthesis.synthesis(
                     FontWidth::NORMAL,
                     if spec.italic {
                         FontStyle::Italic
@@ -142,6 +145,45 @@ impl WebFaces {
             });
         Some(selected)
     }
+}
+
+/// The font description that decides which axis values and synthetic styles a face needs.
+///
+/// Fontique leaves an axis alone when the registered attribute equals the requested one. That is
+/// right for a file that really has this attribute, but an `@font-face` descriptor only claims it:
+/// a variable file stays at its default weight until `wght` is set. So a variable file gets
+/// attributes that no request equals.
+/// https://drafts.csswg.org/css-fonts-4/#apply-font-matching-variations
+fn synthesis_source(info: &FontInfo, blob: &Blob<u8>, font: &WebFont) -> FontInfo {
+    let slanted = font.italic && (info.has_italic_axis() || info.has_slant_axis());
+    if !info.has_weight_axis() && !slanted {
+        return info.clone();
+    }
+    let mut scratch = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: false,
+    });
+    scratch
+        .register_fonts(
+            blob.clone(),
+            Some(FontInfoOverride {
+                weight: Some(if info.has_weight_axis() {
+                    FontWeight::new(0.0)
+                } else {
+                    info.weight()
+                }),
+                style: Some(if slanted {
+                    FontStyle::Normal
+                } else {
+                    info.style()
+                }),
+                ..FontInfoOverride::default()
+            }),
+        )
+        .into_iter()
+        .flat_map(|(_, infos)| infos)
+        .find(|candidate| candidate.index() == info.index())
+        .unwrap_or_else(|| info.clone())
 }
 
 #[cfg(test)]
