@@ -35,7 +35,7 @@ Both browsers ran hidden on the same PC. html5test mostly checks that a feature 
 ### What to expect
 
 - **Chrome is still faster**, and Breeze is not ready to be your everyday browser.
-- **Some sites do not work yet.** GitHub opens and reads well, but a few details are missing, such as the counts on a pull request's tabs. DRM video does not play. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
+- **Some sites do not work yet.** GitHub opens and reads well, but a few details are missing, such as the counts on a pull request's tabs. YouTube opens, but playback is not reliable yet. DRM video does not play. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
 - **There is no download yet.** You [build it from source](#run-it) on Windows 10 or 11.
 
 ### What is inside
