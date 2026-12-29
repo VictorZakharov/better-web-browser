@@ -65,7 +65,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 style.box_sizing,
             )
         };
-        let minimum = resolve(&style.min_width).unwrap_or_else(|| {
+        let specified = self.outer_minimum_width(node, style, width, insets);
+        let minimum = specified.unwrap_or_else(|| {
             if style.overflow_axes().0.scrollable() {
                 return insets;
             }

@@ -47,7 +47,11 @@ pub(crate) fn length(value: &Length, scale: f32) -> Length {
             .map_lengths(&|value| length(value, scale))
             .into_length(),
         // em is evaluated using the already zoomed font; percentages use physical CB space.
-        Length::Auto | Length::Percent(_) | Length::Em(_) => value.clone(),
+        Length::Auto
+        | Length::MinContent
+        | Length::MaxContent
+        | Length::Percent(_)
+        | Length::Em(_) => value.clone(),
         Length::Rem(value) => Length::Px(16.0 * value * scale),
         Length::Vw(value) => Length::Vw(value * scale),
         Length::Vh(value) => Length::Vh(value * scale),

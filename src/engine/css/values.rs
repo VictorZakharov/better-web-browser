@@ -49,6 +49,9 @@ pub(crate) mod svg_paint;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Length {
     Auto,
+    /// Only `min-width` accepts this and `MaxContent` so far.
+    MinContent,
+    MaxContent,
     Px(f32),
     Percent(f32),
     Em(f32),

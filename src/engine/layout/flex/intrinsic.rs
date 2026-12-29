@@ -228,13 +228,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             Some(width) if definite => width,
             preferred => intrinsic.max(preferred.unwrap_or(0.0)),
         });
-        if let Some(minimum) = resolve_outer_size(
-            style.min_width.clone(),
-            available_width,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        ) {
+        if let Some(minimum) = self.outer_minimum_width(node, style, available_width, insets) {
             contribution = contribution.max(minimum);
         }
         let maximum_width = if percentage_basis.is_none() && style.max_width.has_percentage() {

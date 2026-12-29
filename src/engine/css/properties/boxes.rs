@@ -11,6 +11,15 @@ fn is_length(candidate: &Candidate<'_>) -> bool {
     parse_length(candidate.value).is_some()
 }
 
+/// https://drafts.csswg.org/css-sizing-3/#min-size-properties
+fn minimum_width(value: &str) -> Option<Length> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "min-content" => Some(Length::MinContent),
+        "max-content" => Some(Length::MaxContent),
+        _ => parse_length(value),
+    }
+}
+
 fn is_padding(candidate: &Candidate<'_>) -> bool {
     is_length(candidate) && shorthands::padding_length(candidate.value).is_some()
 }
@@ -198,9 +207,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         .css_text(|style, _| length_text(style, &style.height))
         .accepts(is_length),
     Property::new(&["min-width"])
-        .apply(|style, v| assign_length(&mut style.min_width, v.value))
+        .apply(|style, v| {
+            if let Some(width) = minimum_width(v.value) {
+                style.min_width = width;
+            }
+        })
         .copy(|style, source, _| style.min_width = source.min_width.clone())
-        .accepts(is_length),
+        .accepts(|candidate| minimum_width(candidate.value).is_some()),
     Property::new(&["max-width"])
         .apply(|style, v| assign_length(&mut style.max_width, v.value))
         .copy(|style, source, _| style.max_width = source.max_width.clone())

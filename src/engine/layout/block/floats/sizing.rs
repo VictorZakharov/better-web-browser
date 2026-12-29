@@ -83,7 +83,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             minimum = minimum.min(maximum);
             preferred = preferred.min(maximum);
         }
-        if let Some(lower) = resolve(&style.min_width, Length::Px(0.0)) {
+        let lower = self
+            .content_minimum_width(node, style, insets)
+            .or_else(|| resolve(&style.min_width, Length::Px(0.0)));
+        if let Some(lower) = lower {
             minimum = minimum.max(lower);
             preferred = preferred.max(lower);
         }

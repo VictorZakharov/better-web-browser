@@ -172,7 +172,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     }
 
     fn space_beside_floats(
-        &self,
+        &mut self,
         flow: &BlockFlow<'_>,
         y: f32,
         child: &NodeRef,
@@ -186,18 +186,15 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             resolve_used_border_box_width(style, width, insets, margins, automatic_width, None)
                 + margins.horizontal()
         };
+        let content_minimum = self
+            .content_minimum_width(child, style, insets)
+            .map_or(0.0, |minimum| minimum + margins.horizontal());
         let needed = if style.width == Length::Auto {
-            resolve_outer_size(
-                style.min_width.clone(),
-                width,
-                style.font_size,
-                insets,
-                style.box_sizing,
-            )
-            .unwrap_or(0.0)
+            self.outer_minimum_width(child, style, width, insets)
+                .unwrap_or(0.0)
                 + margins.horizontal()
         } else {
-            outer_width(width)
+            outer_width(width).max(content_minimum)
         };
         let (x, y, available) = self.floats.fit(flow.x, y, width, needed.max(0.01), 0.01);
         let sized =
@@ -207,7 +204,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             y,
             width: available,
             used: sized.then(|| UsedInlineSize {
-                outer: outer_width((available - margins.horizontal()).max(0.0)),
+                outer: outer_width((available - margins.horizontal()).max(0.0))
+                    .max(content_minimum),
                 percentage_basis: width,
             }),
         }

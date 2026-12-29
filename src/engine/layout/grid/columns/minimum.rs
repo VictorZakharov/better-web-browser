@@ -22,6 +22,9 @@ pub(super) fn contribution(
     // track to shrink below an overflowing descendant's min-content width.
     // Explicit min-content track sizing is deliberately handled separately.
     // https://www.w3.org/TR/css-grid-1/#min-size-auto
+    if style.min_width == Length::MinContent {
+        return min_content;
+    }
     if style.min_width != Length::Auto {
         return resolve_outer_size(
             // Its percentage basis is the as-yet unsized grid area, not the

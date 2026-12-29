@@ -3,7 +3,7 @@ use super::Length;
 impl Length {
     pub fn resolve(&self, basis: f32, font_size: f32) -> Option<f32> {
         match self {
-            Self::Auto => None,
+            Self::Auto | Self::MinContent | Self::MaxContent => None,
             Self::Math(value) => value.resolve(Some(basis), font_size),
             Self::Px(value) => Some(*value),
             Self::Percent(value) => Some(basis * value / 100.0),

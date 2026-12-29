@@ -188,13 +188,22 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
 
         let mut border_box_width = specified_width.unwrap_or(children_width + horizontal_insets);
-        if let Some(minimum) = resolve_outer_size(
-            style.min_width.clone(),
-            containing_width,
-            style.font_size,
-            horizontal_insets,
-            style.box_sizing,
-        ) {
+        let minimum = match style.min_width {
+            Length::MinContent => {
+                Some(self.float_inline_widths(children, None, 0.0).0 + horizontal_insets)
+            }
+            Length::MaxContent => {
+                Some(self.float_inline_widths(children, None, 0.0).1 + horizontal_insets)
+            }
+            _ => resolve_outer_size(
+                style.min_width.clone(),
+                containing_width,
+                style.font_size,
+                horizontal_insets,
+                style.box_sizing,
+            ),
+        };
+        if let Some(minimum) = minimum {
             border_box_width = border_box_width.max(minimum);
         }
         if let Some(maximum) = resolve_outer_size(

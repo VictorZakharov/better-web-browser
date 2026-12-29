@@ -79,7 +79,7 @@ pub(super) fn resolve_height_value(
         Length::Math(value) => value
             .map_lengths(&|length| viewport.resolve_units(length.clone()))
             .resolve(percentage_basis, font_size),
-        Length::Auto => None,
+        Length::Auto | Length::MinContent | Length::MaxContent => None,
         Length::Percent(value) => percentage_basis.map(|basis| basis * value / 100.0),
         Length::Px(value) => Some(value),
         Length::Em(value) => Some(value * font_size),

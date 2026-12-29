@@ -202,6 +202,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             self.automatic_block_width(frame, caption_width),
             frame.used_inline_size,
         );
+        let width = if frame.used_inline_size.is_none() {
+            self.content_minimum_width(frame.node, frame.style, frame.horizontal_insets())
+                .map_or(width, |minimum| width.max(minimum))
+        } else {
+            width
+        };
         let width = if frame.style.display.is_table() {
             self.table_used_width(
                 frame.node,
