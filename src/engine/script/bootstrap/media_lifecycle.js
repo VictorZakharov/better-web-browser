@@ -120,6 +120,17 @@
         if (positionChanged) queueMediaEvent(element, 'timeupdate');
         return resetRequestId;
     };
+    // The address the element loads: its own, or that of its first usable `source` child.
+    // https://html.spec.whatwg.org/multipage/media.html#concept-media-load-algorithm
+    const selectedMediaUrl = element => {
+        if (element.hasAttribute('src')) return element.getAttribute('src');
+        for (const child of element.children) {
+            if (child.localName !== 'source' || !child.getAttribute('src')) continue;
+            const type = child.getAttribute('type');
+            if (!type || element.canPlayType(type)) return child.getAttribute('src');
+        }
+        return null;
+    };
     const selectMediaSource = element => {
         const state = mediaStateFor(element);
         if (state.srcObject) {
@@ -129,7 +140,7 @@
             globalThis.__attachCaptureStream?.(element, nodeId(element));
             return;
         }
-        const value = element.getAttribute('src');
+        const value = selectedMediaUrl(element);
         const source = objectUrlValue(value);
         if (!(source instanceof MediaSource)) {
             beginOrdinaryMediaLoad(element);
@@ -149,7 +160,7 @@
     };
     const restartMediaLoad = element => {
         if (!mediaStateFor(element).srcObject
-            && !(objectUrlValue(element.getAttribute('src')) instanceof MediaSource))
+            && !(objectUrlValue(selectedMediaUrl(element)) instanceof MediaSource))
             mediaCommand(element, 0, 'reload');
         selectMediaSource(element);
     };

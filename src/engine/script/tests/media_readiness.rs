@@ -49,3 +49,32 @@ fn media_readiness_tracks_contiguous_buffer_and_queues_transition_events_once() 
         );
     }
 }
+
+#[test]
+fn media_source_opens_from_the_first_usable_source_child() {
+    let (dom, mut runtime, outcome) = execute_media_source(
+        r#"
+        <video></video><output></output><script>
+        const movie = document.querySelector('video'), source = new MediaSource();
+        const add = (src, type) => {
+            const child = document.createElement('source');
+            child.src = src; child.type = type; movie.append(child);
+        };
+        const url = URL.createObjectURL(source);
+        add('/movie.xyz', 'video/unknown');
+        add(url, '');
+        source.addEventListener('sourceopen', () => {
+            document.querySelector('output').textContent =
+                [source.readyState, movie.currentSrc === url, movie.hasAttribute('src')].join(':');
+        });
+        movie.load();
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let outcome = runtime.advance_time(std::time::Duration::from_millis(20), 16);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "open:true:false"
+    );
+}
