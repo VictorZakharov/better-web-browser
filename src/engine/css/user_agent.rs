@@ -1,6 +1,6 @@
 //! HTML user-agent defaults and rendering-state rules.
 
-use super::values::LineHeight;
+use super::values::{LineHeight, LineStyle};
 use super::*;
 
 pub(crate) fn user_agent_display(tag: &str) -> Display {
@@ -92,6 +92,7 @@ fn popover_defaults(node: &NodeRef, tag: &str, style: &mut ComputedStyle) {
         style.margin = uniform_edges(Length::Auto);
         style.background_color = Color::WHITE;
         style.border_width = uniform_edges(Length::Px(2.0));
+        style.border_styles = [LineStyle::Solid; 4];
         style.border_colors = [Some(Color::BLACK); 4];
         style.padding = uniform_edges(Length::Em(0.25));
     } else if !(tag == "dialog" && node.attr("open").is_some()) {
@@ -173,6 +174,7 @@ fn tag_defaults(node: &NodeRef, tag: &str, style: &mut ComputedStyle) {
         }
         "hr" => {
             style.border_width.top = Length::Px(1.0);
+            style.border_styles[0] = LineStyle::Solid;
             vertical_margins(style, 0.5);
         }
         _ => {}
@@ -210,6 +212,7 @@ fn control_defaults(node: &NodeRef, tag: &str, style: &mut ComputedStyle) {
     }
     style.background_color = Color::WHITE;
     style.border_width = uniform_edges(Length::Px(2.0));
+    style.border_styles = [LineStyle::Solid; 4];
     style.border_colors = [Some(Color::rgb(118, 118, 118)); 4];
     if tag == "input"
         && node.attr("type").is_some_and(|kind| {

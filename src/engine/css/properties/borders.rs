@@ -1,10 +1,9 @@
 //! Border widths, colors, radius and the table border model.
 
 use super::cssom::serialize_color;
-use super::values::{border_widths, borders};
+use super::values::{LineStyle, border_styles, border_widths, borders};
 use super::*;
 
-/// Border styles are not kept: the engine draws every visible border as a solid line.
 fn is_border(candidate: &Candidate<'_>) -> bool {
     borders::shorthand_valid(candidate.value, candidate.keep_incomplete)
 }
@@ -15,6 +14,17 @@ fn is_width(candidate: &Candidate<'_>) -> bool {
 
 fn width_text(style: &ComputedStyle, width: &Length) -> String {
     super::cssom::lengths::serialize_computed_length(width.clone(), style.font_size)
+}
+
+fn styles_text(styles: &[LineStyle; 4]) -> String {
+    let [top, right, bottom, left] = styles.map(LineStyle::as_css);
+    let shown = match () {
+        () if left != right => 4,
+        () if bottom != top => 3,
+        () if right != top => 2,
+        () => 1,
+    };
+    [top, right, bottom, left][..shown].join(" ")
 }
 
 fn apply_width(style: &mut ComputedStyle, declared: &Declared<'_>) {
@@ -29,6 +39,14 @@ fn apply_color(style: &mut ComputedStyle, declared: &Declared<'_>) {
     style.apply_border_color(declared.name, declared.value);
 }
 
+/// Shared by the side shorthands, whose names `color_side` knows.
+fn copy_side_paint(style: &mut ComputedStyle, source: &ComputedStyle, name: &str) {
+    copy_side_color(style, source, name);
+    if let Some(side) = borders::color_side(name) {
+        style.border_styles[side] = source.border_styles[side];
+    }
+}
+
 fn copy_side_color(style: &mut ComputedStyle, source: &ComputedStyle, name: &str) {
     if let Some(side) = borders::color_side(name) {
         style.border_colors[side] = source.border_colors[side];
@@ -41,34 +59,35 @@ pub(super) const PROPERTIES: &[Property] = &[
         .copy(|style, source, _| {
             style.border_width = source.border_width.clone();
             style.border_colors = source.border_colors;
+            style.border_styles = source.border_styles;
         })
         .accepts(is_border),
     Property::new(&["border-top"])
         .apply(apply_border)
         .copy(|style, source, name| {
             style.border_width.top = source.border_width.top.clone();
-            copy_side_color(style, source, name);
+            copy_side_paint(style, source, name);
         })
         .accepts(is_border),
     Property::new(&["border-right"])
         .apply(apply_border)
         .copy(|style, source, name| {
             style.border_width.right = source.border_width.right.clone();
-            copy_side_color(style, source, name);
+            copy_side_paint(style, source, name);
         })
         .accepts(is_border),
     Property::new(&["border-bottom"])
         .apply(apply_border)
         .copy(|style, source, name| {
             style.border_width.bottom = source.border_width.bottom.clone();
-            copy_side_color(style, source, name);
+            copy_side_paint(style, source, name);
         })
         .accepts(is_border),
     Property::new(&["border-left"])
         .apply(apply_border)
         .copy(|style, source, name| {
             style.border_width.left = source.border_width.left.clone();
-            copy_side_color(style, source, name);
+            copy_side_paint(style, source, name);
         })
         .accepts(is_border),
     Property::new(&["border-width"])
@@ -95,6 +114,38 @@ pub(super) const PROPERTIES: &[Property] = &[
         .copy(|style, source, _| style.border_width.left = source.border_width.left.clone())
         .css_text(|style, _| width_text(style, &style.border_width.left))
         .accepts(is_width),
+    Property::new(&["border-style"])
+        .apply(|style, v| set(&mut style.border_styles, border_styles::sides(v.value)))
+        .copy(|style, source, _| style.border_styles = source.border_styles)
+        .css_text(|style, _| styles_text(&style.border_styles))
+        .accepts(|v| {
+            border_styles::sides(v.value).is_some_and(|sides| {
+                v.keep_incomplete || sides.into_iter().all(LineStyle::is_exact)
+            })
+        }),
+    Property::new(&[
+        "border-top-style",
+        "border-right-style",
+        "border-bottom-style",
+        "border-left-style",
+    ])
+    .apply(|style, v| {
+        let side = border_styles::side(v.name);
+        set(&mut style.border_styles[side], LineStyle::parse(v.value));
+    })
+    .copy(|style, source, name| {
+        let side = border_styles::side(name);
+        style.border_styles[side] = source.border_styles[side];
+    })
+    .css_text(|style, name| {
+        style.border_styles[border_styles::side(name)]
+            .as_css()
+            .into()
+    })
+    .css_text_for_aliases()
+    .accepts(|v| {
+        LineStyle::parse(v.value).is_some_and(|style| v.keep_incomplete || style.is_exact())
+    }),
     Property::new(&["border-color"])
         .apply(apply_color)
         .copy(|style, source, _| style.border_colors = source.border_colors)

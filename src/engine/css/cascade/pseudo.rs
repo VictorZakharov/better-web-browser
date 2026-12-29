@@ -225,6 +225,7 @@ impl StyleSet {
         // originating element's inline style.
         // https://drafts.csswg.org/css-pseudo/#treelike
         let mut style = ComputedStyle::inherit_from(Some(origin_style));
+        style.reset_borders();
         style.root_font_size = origin_style.root_font_size;
         // UA placeholder color is separate from the entered text; author declarations
         // (including currentColor and custom properties) still participate in the cascade.

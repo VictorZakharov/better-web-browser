@@ -102,17 +102,40 @@ fn longhands(name: &str) -> Vec<&str> {
             "border-bottom-width",
             "border-left-width",
         ],
+        "border-style" => vec![
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ],
         "border-color" => vec![
             "border-top-color",
             "border-right-color",
             "border-bottom-color",
             "border-left-color",
         ],
-        "border" => [longhands("border-width"), longhands("border-color")].concat(),
-        "border-top" => vec!["border-top-width", "border-top-color"],
-        "border-right" => vec!["border-right-width", "border-right-color"],
-        "border-bottom" => vec!["border-bottom-width", "border-bottom-color"],
-        "border-left" => vec!["border-left-width", "border-left-color"],
+        "border" => [
+            longhands("border-width"),
+            longhands("border-style"),
+            longhands("border-color"),
+        ]
+        .concat(),
+        "border-top" => vec!["border-top-width", "border-top-style", "border-top-color"],
+        "border-right" => vec![
+            "border-right-width",
+            "border-right-style",
+            "border-right-color",
+        ],
+        "border-bottom" => vec![
+            "border-bottom-width",
+            "border-bottom-style",
+            "border-bottom-color",
+        ],
+        "border-left" => vec![
+            "border-left-width",
+            "border-left-style",
+            "border-left-color",
+        ],
         "background" => vec!["background-color"],
         "font" => vec![
             "font-size",

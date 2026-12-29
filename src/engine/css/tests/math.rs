@@ -139,7 +139,7 @@ fn shorthand_tokenization_ignores_comment_parentheses_and_accepts_css_escapes() 
 #[test]
 fn comparison_border_widths_enforce_length_only_grammar_and_computed_range() {
     let dom = dom::parse(
-        r#"<div id=range style="border-width:4px;border-top-width:calc(1px - 2px);border-right-width:clamp(-3px,-2px,-1px);border-bottom-width:thin;border-left-width:max(1px,3px)"></div><div id=invalid style="border-width:3px;border-width:min(0%);border-left-width:calc(10% - 10%)"></div>"#,
+        r#"<div id=range style="border-style:solid;border-width:4px;border-top-width:calc(1px - 2px);border-right-width:clamp(-3px,-2px,-1px);border-bottom-width:thin;border-left-width:max(1px,3px)"></div><div id=invalid style="border-style:solid;border-width:3px;border-width:min(0%);border-left-width:calc(10% - 10%)"></div>"#,
     );
     let styles = StyleSet::from_dom(&dom, &[], 800.0);
     let range = dom.elements_named("div").next().unwrap();
