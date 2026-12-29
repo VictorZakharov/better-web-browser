@@ -25,7 +25,9 @@
             return pointElements(this, x, y);
         }
         get innerHTML() { return host('innerHtmlGet', nodeId(this)); }
-        set innerHTML(value) { replaceElementInnerHtml(this, value); }
+        set innerHTML(value) {
+            replaceElementInnerHtml(this, trustedText('TrustedHTML', value ?? '', 'ShadowRoot innerHTML'));
+        }
     }
     Object.defineProperty(ShadowRoot.prototype, Symbol.toStringTag,
         { value: 'ShadowRoot', configurable: true });

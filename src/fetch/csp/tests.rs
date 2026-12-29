@@ -101,10 +101,7 @@ fn connect_src_self_matches_secure_websocket_but_not_foreign_or_downgraded_hosts
 }
 #[test]
 fn known_unsupported_enforcement_directives_refuse_policy_instead_of_bypassing_it() {
-    for value in [
-        "require-trusted-types-for 'script'",
-        "sandbox allow-scripts",
-    ] {
+    for value in ["sandbox allow-scripts"] {
         let mut headers = HeaderList::new();
         headers.append("content-security-policy", value).unwrap();
         assert!(

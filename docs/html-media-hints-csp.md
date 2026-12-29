@@ -112,6 +112,17 @@ upgraded only on the page's own host. Loopback addresses stay on `http`, as in
 Chrome. A worker whose response has its own policy without the directive gets
 the page's upgrade in the browser process, not in its own policy checks.
 
+[Trusted Types](https://w3c.github.io/trusted-types/dist/spec/) follow
+`require-trusted-types-for` and `trusted-types`. Where the first applies, HTML
+setters and parsers, `document.write`, event handler attributes, script text and
+URLs, string timers, `eval` and worker URLs take only values from a policy, or
+strings that the page's default policy accepts. Everything else throws and sends
+a violation event. The brand of a value is private native state, so script
+cannot forge it, and same-origin frames recognize each other's values. Not
+supported: `new Function` with trusted scripts, which V8's Rust binding cannot
+mark as code and which is therefore refused, `javascript:` navigations, which
+Breeze does not run at all, and the report-only form of the rule.
+
 The implementation intentionally fails closed for *known security-sensitive*
 directives it cannot enforce. Unknown directives and invalid individual
 source expressions do not discard otherwise valid policy siblings. Inline

@@ -8,6 +8,7 @@ mod inline;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod trusted_types;
 mod upgrade;
 use super::{FetchError, FetchErrorKind, HeaderList, RequestDestination};
 pub use inline::InlineScriptViolation;
@@ -74,6 +75,8 @@ fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, 
             // Reporting does not affect enforcement. Until reporting is implemented,
             // preserve the remaining directives in this policy.
             continue;
+        } else if matches!(name.as_str(), "require-trusted-types-for" | "trusted-types") {
+            // Their values are not source expressions, so all of them are kept.
         } else if !matches!(
             name.as_str(),
             "default-src"
@@ -96,14 +99,7 @@ fn parse_policy(url: &str, serialized: &str, from_meta: bool) -> Result<Policy, 
                 | "form-action"
                 | "frame-ancestors"
         ) {
-            if matches!(
-                name.as_str(),
-                "sandbox"
-                    | "require-trusted-types-for"
-                    | "trusted-types"
-                    | "navigate-to"
-                    | "webrtc"
-            ) {
+            if matches!(name.as_str(), "sandbox" | "navigate-to" | "webrtc") {
                 return Err(unsupported(&name));
             }
             // CSP3 §2.2.1 ignores unknown directive names for forward compatibility.

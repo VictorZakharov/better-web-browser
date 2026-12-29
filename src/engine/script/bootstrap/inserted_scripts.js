@@ -16,10 +16,44 @@
         return nativeNodeType(node) === 1 && nativeNodeNamespace(node) === htmlNamespace &&
             nativeNodeLocalName(node) === 'script';
     };
+    // The text that each script made by script last got through a checked setter. A change by any
+    // other way, such as appending a text node, has to pass the check before the script runs.
+    // Scripts from the parser have no entry until something changes their children.
+    // https://w3c.github.io/trusted-types/dist/spec/#prepare-script-text
+    const scriptTexts = new WeakMap();
+    const rememberCreatedScript = (element, name) => {
+        if (name.length >= 6 && isHtmlScript(element)) scriptTexts.set(element, '');
+    };
+    const rememberClonedScripts = (source, clone) => {
+        if (!host('trustedTypesRequired')) {
+            if (scriptTexts.has(source)) scriptTexts.set(clone, scriptTexts.get(source));
+            return;
+        }
+        const originals = inclusiveElementDescendants(source).filter(isHtmlScript);
+        const copies = inclusiveElementDescendants(clone).filter(isHtmlScript);
+        copies.forEach((copy, index) => {
+            if (scriptTexts.has(originals[index])) scriptTexts.set(copy, scriptTexts.get(originals[index]));
+        });
+    };
+    function hasTrustedText(script) {
+        if (!scriptTexts.has(script) || !script.isConnected || script.hasAttribute('src') ||
+            !host('trustedTypesRequired')) return true;
+        const text = script.textContent;
+        if (!text || text === scriptTexts.get(script)) return true;
+        let trusted;
+        try { trusted = String(trustedText('TrustedScript', text, 'HTMLScriptElement text')); }
+        catch (_) { return false; }
+        scriptTexts.set(script, trusted);
+        if (trusted === text) return true;
+        // Replacing the text prepares the script again, now with text that is trusted.
+        applyNative(nativeTextSetter, script, [trusted]);
+        return false;
+    }
     function prepareInsertedScript(node) {
-        if (!isHtmlScript(node)) return;
+        if (!isHtmlScript(node) || !hasTrustedText(node)) return;
         const prepared = host('prepareInsertedScript', nodeId(node));
         if (!prepared) return;
+        scriptTexts.delete(node);
         const previous = document._currentScript;
         const root = host('rootNode', nodeId(node), false);
         document._currentScript = root && host('shadowHost', root) ? null : node;
@@ -55,6 +89,7 @@
     }
     function scriptChildrenChanged(parent) {
         if (!isHtmlScript(parent)) return;
+        if (!scriptTexts.has(parent)) scriptTexts.set(parent, '');
         if (scriptMutationBatch) scriptMutationBatch.push(() => prepareInsertedScript(parent));
         else prepareInsertedScript(parent);
     }

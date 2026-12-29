@@ -109,7 +109,7 @@ pub(super) fn create<'s>(
     };
     // Install code-generation restrictions after trusted bootstrap initialization.
     context.set_allow_generation_from_strings(
-        !sandbox.scripts_blocked && host.borrow().policy.allows_eval(),
+        context.get_slot::<HostBridge>()?.compiles_any_string()?,
     );
     Some(ChildRealm {
         element: node.clone(),

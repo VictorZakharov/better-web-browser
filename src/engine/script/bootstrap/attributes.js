@@ -326,6 +326,8 @@
             throw new DOMException('The attribute is already in use', 'InUseAttributeError');
         const oldAttribute = getAttributeNodeNsFor(element, attribute.namespaceURI, attribute.localName);
         if (oldAttribute === attribute) return attribute;
+        const text = trustedAttributeText(element, attribute.namespaceURI, attribute.localName, attribute.value);
+        if (text !== attribute.value) attribute.value = text;
         validateCanvasAttributeSet(element, attribute.namespaceURI, attribute.localName);
         const oldValue = oldAttribute?.value ?? null;
         host('attrReplaceNs', nodeId(element), attribute.namespaceURI || '', attribute.prefix || '',

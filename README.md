@@ -191,7 +191,7 @@ Most features work in part. "Missing" lists the main gaps, and the linked pages 
 | [Fetch and XHR](docs/progressive-fetch.md) | Streaming responses, CORS, cancellation, [keepalive](docs/fetch-keepalive.md) | Streaming uploads |
 | Live connections | [WebSocket](docs/html5test-websocket-indexeddb-forms.md), [EventSource](docs/html5test-eventsource-scroll.md), [WebRTC](docs/webrtc.md) calls (H.264, Opus) and data channels | WebSocket compression; VP8, VP9 and AV1 calls; TURN over TCP |
 | Storage | Cookies, [Web Storage](docs/web-storage.md), IndexedDB, [CacheStorage](docs/cache-storage.md) | Partitioned storage, a page for clearing site data, `storage.persist()` |
-| [Content security policy](docs/html-media-hints-csp.md) | Script, resource and worker rules | Report-only mode, style hashes, Trusted Types |
+| [Content security policy](docs/html-media-hints-csp.md) | Script, resource and worker rules, Trusted Types | Report-only mode, style hashes |
 | [Web Crypto](docs/html5test-indexes-crypto-media.md) | Hashes, HMAC, AES, ECDH, ECDSA, RSA | Other algorithms |
 
 ### Graphics and media

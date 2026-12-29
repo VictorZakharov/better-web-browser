@@ -31,7 +31,7 @@
         if (!timer) return false;
         if (!timer.repeat) timers.delete(Number(id));
         if (typeof timer.callback === 'function') timer.callback(...timer.args);
-        else (0, eval)(String(timer.callback));
+        else (0, eval)(timer.callback);
         return true;
     };
 

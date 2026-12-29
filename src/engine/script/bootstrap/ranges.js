@@ -205,6 +205,7 @@
                 compareBoundaries(parent, index, this.endContainer, this.endOffset) < 0;
         }
         createContextualFragment(markup) {
+            markup = trustedText('TrustedHTML', markup, 'Range createContextualFragment');
             const context = this.startContainer.nodeType === 1
                 ? this.startContainer : this.startContainer.parentElement;
             return parseContextualHtml(context, markup);

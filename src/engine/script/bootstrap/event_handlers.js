@@ -31,6 +31,8 @@
     })[type] || type;
     const contentHandlerTypes = new Set(eventHandlerTypes.filter(type =>
         !['readystatechange', 'freeze', 'resume', 'unload', 'visibilitychange', 'message'].includes(type)));
+    trustedTypesHooks.isHandlerAttribute = type =>
+        contentHandlerTypes.has(type) || reflectedBodyHandlerTypes.has(type);
     const isBodyEventTarget = target => target instanceof HTMLElement &&
         (target.localName === 'body' || target.localName === 'frameset');
     const eventHandlerTarget = (target, type) => {

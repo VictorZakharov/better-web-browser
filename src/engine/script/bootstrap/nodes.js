@@ -273,6 +273,7 @@
                 throw new DOMException('Shadow roots cannot be cloned directly', 'NotSupportedError');
             const clone = wrap(host('cloneNode', nodeId(this), !!deep));
             transferClonedRegistries(this, clone, clone instanceof Document ? clone : clone.ownerDocument);
+            if (deep || isHtmlScript(clone)) rememberClonedScripts(this, clone);
             upgradeCustomElementTree(clone);
             return clone;
         }

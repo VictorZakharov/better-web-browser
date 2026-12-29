@@ -255,6 +255,7 @@ mod text_encoding;
 mod text_tracks;
 mod timer_diagnostics;
 mod traversal;
+mod trusted_types;
 mod video_frames;
 mod web_animations;
 mod web_animations_easing;

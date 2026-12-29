@@ -8,7 +8,7 @@
             if (arguments.length < 2) throw new TypeError('parseFromString requires two arguments');
             if (typeof input === 'symbol' || typeof type === 'symbol')
                 throw new TypeError('Cannot convert a Symbol to a string');
-            input = String(input);
+            input = String(trustedText('TrustedHTML', input, 'DOMParser parseFromString'));
             type = String(type);
             if (!['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
                 throw new TypeError('Unsupported DOMParser content type');
@@ -26,7 +26,7 @@
             if (typeof input === 'symbol') throw new TypeError('Cannot convert a Symbol to a string');
             // Web IDL converts arguments left-to-right: input's DOMString
             // conversion precedes any observable options-dictionary getter.
-            input = String(input);
+            input = String(trustedText('TrustedHTML', input, 'Document parseHTMLUnsafe'));
             if (options != null) {
                 if (typeof options !== 'object' && typeof options !== 'function')
                     throw new TypeError('parseHTMLUnsafe options must be a dictionary');

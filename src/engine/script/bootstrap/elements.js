@@ -128,9 +128,12 @@
         get shadowRoot() { return wrap(host('shadowRoot', nodeId(this))); }
         get customElementRegistry() { return elementRegistryFor(this); }
         get innerHTML() { return host('innerHtmlGet', nodeId(this)); }
-        set innerHTML(value) { replaceElementInnerHtml(this, value); }
+        set innerHTML(value) {
+            replaceElementInnerHtml(this, trustedText('TrustedHTML', value ?? '', 'Element innerHTML'));
+        }
         get outerHTML() { return host('outerHtmlGet', nodeId(this)); }
         set outerHTML(value) {
+            value = trustedText('TrustedHTML', value ?? '', 'Element outerHTML');
             const parent = this.parentNode;
             if (!parent) return;
             if (parent instanceof Document)
@@ -147,11 +150,11 @@
         }
         setAttribute(name, value) {
             name = normalizedQualifiedName(this, validateAttributeLocalName(String(name)));
-            setAttributeValueInternal(this, name, String(value));
+            setAttributeValueInternal(this, name, trustedAttributeText(this, null, name, value));
         }
         setAttributeNS(namespace, qualifiedName, value) {
             const extracted = validateAndExtractAttributeName(namespace, qualifiedName);
-            value = String(value);
+            value = trustedAttributeText(this, extracted.namespace, extracted.localName, value);
             validateCanvasAttributeSet(this, extracted.namespace, extracted.localName);
             const transitionBefore = extracted.namespace === null ?
                 transitionBeforeAttributeChange(this, extracted.localName, value) : null;
@@ -226,6 +229,7 @@
             return selectorCollection(this, '.' + String(name).trim().replace(/\s+/g, '.'));
         }
         insertAdjacentHTML(position, html) {
+            html = trustedText('TrustedHTML', html, 'Element insertAdjacentHTML');
             position = String(position).replace(/[A-Z]/g, c => c.toLowerCase());
             if (!['beforebegin', 'afterbegin', 'beforeend', 'afterend'].includes(position))
                 throw new DOMException('Invalid adjacent insertion position', 'SyntaxError');

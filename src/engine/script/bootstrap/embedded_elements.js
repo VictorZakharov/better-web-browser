@@ -1,6 +1,6 @@
     class HTMLIFrameElement extends HTMLElement {
         get srcdoc() { return this.getAttribute('srcdoc') || ''; }
-        set srcdoc(value) { this.setAttribute('srcdoc', String(value)); }
+        set srcdoc(value) { this.setAttribute('srcdoc', value); }
         get sandbox() { return this.__sandbox ||= new DOMTokenList(this, 'sandbox'); }
         // sandbox is readonly in Web IDL, but [PutForwards=value] makes assignment update the
         // same reflected token list instead of replacing it.

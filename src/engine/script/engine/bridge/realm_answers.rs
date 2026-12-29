@@ -2,7 +2,7 @@
 //! converts their arguments nor routes them to the document or worker host.
 use super::super::{
     binary_clone, control_validation, event_handlers, frames, node_wrappers, parser_scripts,
-    worker_packets,
+    trusted_types, worker_packets,
 };
 use super::*;
 
@@ -66,6 +66,7 @@ fn realm_answer(operation: &str) -> Option<RealmAnswer> {
         "runParserScript" => {
             |scope, _, arguments, output| parser_scripts::run(scope, arguments, output)
         }
+        "trustedValueBrand" | "trustedValueText" | "trustedEvalHook" => trusted_types::dispatch,
         "runWorkerScript" => {
             |scope, _, arguments, _| parser_scripts::run_imported(scope, arguments)
         }

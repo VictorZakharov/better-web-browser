@@ -37,7 +37,7 @@ impl Context {
                 let context = v8::Local::new(scope, &self.context);
                 let allowed = context
                     .get_slot::<super::super::bridge::HostBridge>()
-                    .and_then(|bridge| bridge.code_generation_allowed())
+                    .and_then(|bridge| bridge.compiles_any_string())
                     .unwrap_or(false);
                 context.set_allow_generation_from_strings(allowed);
                 Ok(())
