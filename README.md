@@ -8,6 +8,10 @@
 
 *[Last Stand](https://last-stand.cc/), a 3D browser game, running on WebGPU in Breeze.*
 
+![Big Buck Bunny, an animated film, playing on Vimeo in Breeze](https://github.com/user-attachments/assets/cf2044a9-7209-452c-b800-630c6ebf41ce)
+
+*[Big Buck Bunny](https://player.vimeo.com/video/1084537) playing on Vimeo in Breeze. © 2008 [Blender Foundation](https://www.bigbuckbunny.org/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+
 ### Real pages, next to Chrome
 
 | | Breeze | Chrome |
