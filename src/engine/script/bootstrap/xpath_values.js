@@ -77,7 +77,11 @@
             const text = String(Object.is(value, -0) ? 0 : value);
             // XPath never writes an exponent.
             if (!text.includes('e')) return text;
-            return Math.abs(value) >= 1 ? BigInt(value).toString() : value.toFixed(100).replace(/\.?0+$/, '');
+            const [number, exponent] = String(Math.abs(value)).split('e');
+            const digits = number.replace('.', '');
+            const unsigned = exponent > 0 ? digits.padEnd(Number(exponent) + 1, '0')
+                : '0.' + '0'.repeat(-exponent - 1) + digits;
+            return (value < 0 ? '-' : '') + unsigned;
         };
         const string = value => {
             if (Array.isArray(value)) return value.length ? stringOf(value[0]) : '';

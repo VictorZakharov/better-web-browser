@@ -109,7 +109,7 @@ fn resize_updates_window_and_layout_viewports_before_dispatch() {
                 innerWidth, innerHeight,
                 document.documentElement.clientWidth,
                 document.documentElement.clientHeight,
-                event.isTrusted
+                event.isTrusted, outerWidth === innerWidth, outerHeight === innerHeight
             ].join(',')));
         </script></body></html>"#,
         true,
@@ -134,7 +134,7 @@ fn resize_updates_window_and_layout_viewports_before_dispatch() {
     );
     assert_eq!(
         body.attr("data-result").as_deref(),
-        Some("1200,801,1185,780,true")
+        Some("1200,801,1185,780,true,true,true")
     );
 }
 

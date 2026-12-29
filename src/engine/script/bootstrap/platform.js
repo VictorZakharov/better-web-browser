@@ -166,6 +166,14 @@
     };
     windowObject.innerWidth = exposedViewportWidth;
     windowObject.innerHeight = exposedViewportHeight;
+    // Pages do not learn the size of the browser's own frame: the window is its viewport.
+    for (const [outer, inner] of [['outerWidth', 'innerWidth'], ['outerHeight', 'innerHeight']])
+        Object.defineProperty(windowObject, outer, {
+            get: () => windowObject[inner], enumerable: true, configurable: true,
+            set: value => Object.defineProperty(windowObject, outer, {
+                value, writable: true, enumerable: true, configurable: true
+            })
+        });
     windowObject.devicePixelRatio = initialDeviceScale;
 
     const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

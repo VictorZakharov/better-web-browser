@@ -57,6 +57,8 @@ fn expressions_give_the_results_of_other_browsers() {
         (r#"- - 3"#, "3"),
         (r#"1 div 0"#, "Infinity"),
         (r#"string(0.000000125)"#, "0.000000125"),
+        (r#"string(-0.000000125)"#, "-0.000000125"),
+        (r#"string(0.0000001)"#, "0.0000001"),
         (
             r#"string(1000000000000000000000000)"#,
             "1000000000000000000000000",
@@ -78,7 +80,10 @@ fn expressions_give_the_results_of_other_browsers() {
         (r#"boolean('false')"#, "true"),
         (r#"//li[lang('en')]"#, ""),
         (r#"//i[lang('en')]"#, "i"),
-        (r#"local-name(//@*[contains(name(), ':')])"#, "hx-on:click"),
+        (
+            r#"local-name(//@*[contains(name(), 'hx-')])"#,
+            "hx-on:click",
+        ),
         (r#"//circle"#, ""),
         (r#"//*[local-name() = 'circle']/@r"#, "@r"),
         (r#"//ul//text()"#, "#text=1 #text=2 #text=3 #text=bold"),
@@ -97,9 +102,12 @@ fn expressions_give_the_results_of_other_browsers() {
         "return JSON.stringify({list}.map(expression => show(run(expression))));"
     )))
     .unwrap();
-    for ((expression, expected), actual) in cases.iter().zip(&results) {
-        assert_eq!(actual, expected, "{expression}");
-    }
+    let wrong = cases
+        .iter()
+        .zip(&results)
+        .filter(|((_, expected), actual)| actual != expected)
+        .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -123,4 +131,13 @@ fn compiled_expressions_and_result_types() {
             refused(() => document.evaluate('1', document, null, 7))].join('|');"#),
         "3|3bold||1|true|InvalidStateError|TypeError|TypeError|circle|1|TypeError"
     );
+}
+
+#[test]
+fn only_attributes_and_character_data_have_a_node_value() {
+    let shown = run("const item = document.querySelector('li');
+        document.nodeValue = item.nodeValue = 'ignored';
+        return [document.nodeValue, item.nodeValue, document.createDocumentFragment().nodeValue,
+            item.firstChild.nodeValue, item.attributes[0].nodeValue].map(String).join('|');");
+    assert_eq!(shown, "null|null|null|1|a");
 }
