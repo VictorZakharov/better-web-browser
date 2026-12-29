@@ -86,6 +86,7 @@
         // resource must not change the replacement's clock, ranges, or promises.
         state.requestFloor = nextMediaRequest;
         cancelMediaSourceSeek(element);
+        state.playEventDue = false;
         for (const [id, request] of pendingMediaRequests) {
             if (request.element !== element) continue;
             pendingMediaRequests.delete(id);

@@ -206,3 +206,62 @@ fn playback_resumes_after_half_a_second_of_data_or_a_second_of_waiting() {
         );
     }
 }
+
+#[test]
+fn a_refused_play_leaves_the_element_paused() {
+    let (dom, mut runtime, outcome) = execute_media_source(
+        r#"<video id="movie"></video><output></output><script>
+        const source = new MediaSource();
+        source.addEventListener('sourceopen', () => {
+            source.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+            source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+        });
+        movie.src = URL.createObjectURL(source);
+        movie.addEventListener('loadeddata', () => {
+            movie.currentTime = 1;
+            movie.play().catch(error => document.querySelector('output').textContent =
+                error.name + ':' + movie.paused);
+        });
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let target = dom.elements_named("video").next().unwrap();
+    let mut send = |disposition, request_id, current_time| {
+        runtime
+            .dispatch_media_and_tasks(UserInputEvent::Media {
+                target: target.clone(),
+                request_id,
+                disposition,
+                current_time,
+                duration: 10.0,
+                width: 320,
+                height: 240,
+                buffered: Some([[0.0, 10.0]; 2]),
+            })
+            .outcome
+    };
+    let request = |outcome: &ScriptOutcome, wanted: fn(&ScriptMediaCommand) -> bool| {
+        outcome
+            .media_actions
+            .iter()
+            .find(|action| wanted(&action.command))
+            .map(|action| action.request_id)
+            .unwrap()
+    };
+    let loaded = send("loaded", 0, 0.0);
+    let seek = request(&loaded, |command| {
+        matches!(command, ScriptMediaCommand::Seek { .. })
+    });
+    let sought = send("seeked", seek, 1.0);
+    let play = request(&sought, |command| {
+        matches!(
+            command,
+            ScriptMediaCommand::SetPlayback { playing: true, .. }
+        )
+    });
+    send("not-allowed", play, 1.0);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "NotAllowedError:true"
+    );
+}

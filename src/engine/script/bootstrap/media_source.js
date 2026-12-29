@@ -265,6 +265,7 @@
                 if (range[1] > range[0]) buffer.__setBuffered(range[0], range[1]);
             }
         }
+        __cancelPlayback() { this.__pendingPlayback = []; }
         __requestPlayback(requestId, volumeMillis) {
             if (deferSeekingPlayback(this.__element, requestId)) return;
             if (this.__loadedState) {

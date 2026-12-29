@@ -223,6 +223,12 @@
             // HTML restarts a completed resource before resuming playback. Keep the seek
             // ahead of the playback command so the worker can repaint the first frame.
             if (state.ended && !mediaSourceForElement.has(this)) this.currentTime = 0;
+            state.pausedByScript = false;
+            if (state.paused) {
+                // `play()` clears `paused` at once. The event waits until playing is allowed.
+                state.paused = false;
+                state.playEventDue = true;
+            }
             const requestId = nextMediaRequest++;
             return new Promise((resolve, reject) => {
                 const pending = { element: this, resolve, reject };
@@ -251,11 +257,16 @@
             rejectSeekingPlayback(this);
             rejectDeferredMediaPlayback(this,
                 new DOMException('Playback was interrupted by pause()', 'AbortError'));
+            rejectPendingPlayback(this);
+            state.pausedByScript = true;
             if (!state.paused) {
                 state.paused = true;
+                announcePlay(this);
                 queueMediaEvent(this, 'pause');
             }
-            mediaCommand(this, 0, 'playback', false, effectiveVolumeMillis(state));
+            const requestId = nextMediaRequest++;
+            pendingMediaRequests.set(requestId, { scriptPause: true });
+            mediaCommand(this, requestId, 'playback', false, effectiveVolumeMillis(state));
         }
         fastSeek(time) { this.currentTime = time; }
         canPlayType(type) {
@@ -307,30 +318,6 @@
 
     reflectString(HTMLSourceElement.prototype, 'type');
 
-    const updateMediaCanPlay = element => {
-        const state = mediaStateFor(element);
-        if (state.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || waitsForMediaData(element)) return;
-        let next = HTMLMediaElement.HAVE_CURRENT_DATA;
-        for (let index = 0; index < state.buffered.length; index++) {
-            if (state.buffered.start(index) <= state.currentTime
-                && state.buffered.end(index) > state.currentTime) {
-                // MSE SourceBuffer Monitoring permits a UA buffering threshold. Use three
-                // seconds of contiguous active-track data, or the complete remaining resource.
-                // https://www.w3.org/TR/media-source-2/#sourcebuffer-monitoring
-                const end = state.buffered.end(index);
-                next = end - state.currentTime >= 3 || end >= state.duration
-                    ? HTMLMediaElement.HAVE_ENOUGH_DATA : HTMLMediaElement.HAVE_FUTURE_DATA;
-                break;
-            }
-        }
-        const previous = state.readyState;
-        state.readyState = next;
-        if (previous < HTMLMediaElement.HAVE_FUTURE_DATA && next >= HTMLMediaElement.HAVE_FUTURE_DATA)
-            queueMediaEvent(element, 'canplay');
-        if (previous < HTMLMediaElement.HAVE_ENOUGH_DATA && next === HTMLMediaElement.HAVE_ENOUGH_DATA)
-            queueMediaEvent(element, 'canplaythrough');
-    };
-
     const applyMediaResponse = input => {
         const element = wrap(Number(input.target) || 0);
         if (!(element instanceof HTMLMediaElement)) return false;
@@ -355,6 +342,9 @@
             && (input.disposition === 'time' || input.disposition === 'ended')) return true;
         const pending = requestId ? pendingMediaRequests.get(requestId) : null;
         if (requestId) pendingMediaRequests.delete(requestId);
+        // Script may have paused or played again since it sent the command that is answered here.
+        if (pending?.scriptPause && input.disposition === 'paused') return true;
+        if (input.disposition === 'playing' && (requestId ? !pending : state.pausedByScript)) return true;
         if (applyMediaSeekResponse(element, input, pending)) return true;
         if ((input.disposition === 'time' || input.disposition === 'ended')
             && monitorMediaSourcePlayback(element, input.currentTime)) return true;
@@ -386,11 +376,12 @@
                 if (element.autoplay && !resumedPendingPlay) element.play().catch(() => {});
                 return true;
             case 'playing':
-                const wasPaused = state.paused;
+                if (state.paused) state.playEventDue = true;
                 state.paused = false;
                 state.ended = false;
                 pending?.resolve();
-                if (wasPaused) element.dispatchEvent(markTrusted(new Event('play')));
+                if (state.playEventDue) element.dispatchEvent(markTrusted(new Event('play')));
+                state.playEventDue = false;
                 element.dispatchEvent(markTrusted(new Event('playing')));
                 return true;
             case 'paused':
@@ -438,6 +429,7 @@
                 }
                 return false;
             case 'not-allowed':
+                refusePlay(element);
                 pending?.reject(new DOMException('Audible playback requires user activation', 'NotAllowedError'));
                 return false;
             case 'ended':
@@ -450,6 +442,7 @@
                 element.dispatchEvent(markTrusted(new Event('ended')));
                 return true;
             default:
+                if (pending?.resolve) refusePlay(element);
                 pending?.reject(new DOMException('Media playback is unavailable', 'NotSupportedError'));
                 return false;
         }

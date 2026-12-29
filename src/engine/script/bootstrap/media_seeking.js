@@ -100,11 +100,7 @@
     const deferSeekingPlayback = (element, requestId) => {
         const seek = pendingMediaSeeks.get(element);
         if (!seek) return false;
-        const state = mediaStateFor(element);
-        if (state.paused) {
-            state.paused = false;
-            queueMediaEvent(element, 'play');
-        }
+        announcePlay(element);
         seek.playback.push(requestId);
         return true;
     };
