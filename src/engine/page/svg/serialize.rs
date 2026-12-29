@@ -21,6 +21,7 @@ pub(super) fn source_with_index(
         output: String::new(),
         nodes: 0,
         references: &references,
+        host: styles.and_then(|styles| styles.styles.get(&node.id()).map(|style| &**style)),
     };
     writer.node(node, true, styles, 0)?;
     let output = writer.output;
@@ -43,6 +44,8 @@ struct Writer<'a> {
     output: String,
     nodes: usize,
     references: &'a References,
+    /// The style of the drawing. Definitions from elsewhere inherit custom properties from it.
+    host: Option<&'a ComputedStyle>,
 }
 
 impl Writer<'_> {
@@ -109,7 +112,7 @@ impl Writer<'_> {
         }
         let style = styles.and_then(|styles| styles.styles.get(&node.id()));
         self.push_all(&["<", tag])?;
-        self.attributes(node, element, root, style.is_some())?;
+        self.attributes(node, element, root, style.map(|style| &**style))?;
         if let Some(style) = style {
             self.style_attribute(node, tag, root, style)?;
         }
@@ -123,7 +126,7 @@ impl Writer<'_> {
         node: &NodeRef,
         element: &ElementData,
         root: bool,
-        styled: bool,
+        style: Option<&ComputedStyle>,
     ) -> Result<(), String> {
         if root {
             self.push(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"")?;
@@ -133,18 +136,30 @@ impl Writer<'_> {
                 return Err("inline SVG attribute exceeds source byte budget".into());
             }
             let local = attribute.name.local.as_ref();
-            if (styled && local == "style")
+            if (style.is_some() && local == "style")
                 || (root && declares_namespace(attribute))
                 || (local == "id" && !self.references.retain_id(&attribute.value, node.id()))
             {
                 continue;
             }
-            self.attribute(attribute)?;
+            // The decoder does not know custom properties. `currentColor` stays, because a
+            // definition takes it from where it is used.
+            match style
+                .or(self.host)
+                .filter(|_| attribute.value.contains("var("))
+            {
+                Some(style) => {
+                    if let Some(value) = style.resolve_variables(&attribute.value) {
+                        self.attribute(attribute, &value)?;
+                    }
+                }
+                None => self.attribute(attribute, &attribute.value)?,
+            }
         }
         Ok(())
     }
 
-    fn attribute(&mut self, attribute: &Attribute) -> Result<(), String> {
+    fn attribute(&mut self, attribute: &Attribute, value: &str) -> Result<(), String> {
         let local = attribute.name.local.as_ref();
         self.push(" ")?;
         if let Some(prefix) = &attribute.name.prefix {
@@ -152,11 +167,11 @@ impl Writer<'_> {
         }
         self.push_all(&[local, "=\""])?;
         if local == "href" {
-            self.escape(&super::urls::href(&attribute.value))?;
+            self.escape(&super::urls::href(value))?;
         } else if super::urls::is_paint_attribute(local) {
-            self.escape(&super::urls::paint(&attribute.value)?)?;
+            self.escape(&super::urls::paint(value)?)?;
         } else {
-            self.escape(&attribute.value)?;
+            self.escape(value)?;
         }
         self.push("\"")
     }
