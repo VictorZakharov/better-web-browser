@@ -70,3 +70,31 @@ fn forged_arraybuffer_prototypes_do_not_fabricate_clone_storage() {
     );
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
 }
+
+#[test]
+fn class_instances_become_plain_objects_and_platform_objects_are_refused() {
+    let (_, outcome) = execute_html(
+        r#"<script>
+        class Base { constructor() { this.inherited = 1; } get computed() { return 2; } }
+        class Settings extends Base { #hidden = 3; constructor() { super(); this.level = 4; } }
+        const copy = structuredClone({ settings: new Settings(), odd: Object.create({ far: 1 }) });
+        if (Object.getPrototypeOf(copy.settings) !== Object.prototype
+            || JSON.stringify(copy) !== '{"settings":{"inherited":1,"level":4},"odd":{}}')
+            throw Error('class instance: ' + JSON.stringify(copy));
+        class Bus extends EventTarget {}
+        const refused = {
+            node: document.body, event: new Event('x'), promise: Promise.resolve(),
+            weak: new WeakMap(), generator: (function* () {})(), iterator: [][Symbol.iterator](),
+            bus: new Bus(), format: new Intl.NumberFormat(), window, location,
+            headers: new Headers(), callback: { run() {} }
+        };
+        for (const [name, value] of Object.entries(refused)) {
+            let error = '';
+            try { structuredClone(value); } catch (caught) { error = caught.name; }
+            if (error !== 'DataCloneError') throw Error(name + ' was cloned: ' + error);
+        }
+        if ('__cloneInterfacePrototypes' in window) throw Error('the collection is exposed');
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+}

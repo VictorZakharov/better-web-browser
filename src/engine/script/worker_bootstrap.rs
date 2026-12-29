@@ -144,6 +144,7 @@ pub(super) const WORKER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/service_worker_scope.js"),
     include_str!("bootstrap/url_cleanup.js"),
     include_str!("bootstrap/module_promise.js"),
+    include_str!("bootstrap/structured_clone_interfaces.js"),
     r#"
     if (!delete globalThis.__hostCall)
         throw new Error('Could not remove the native browser bridge from Worker');
