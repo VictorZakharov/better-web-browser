@@ -43,9 +43,9 @@ fn audio_appended_first_as_video_mp4_plays_once_the_video_arrives() {
         )
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut console = Vec::new();
+    let mut console: Vec<String> = Vec::new();
     let mut pixels = false;
-    while Instant::now() < deadline && !(pixels && console.iter().any(is_playing)) {
+    while Instant::now() < deadline && !(pixels && console.iter().any(|line| is_playing(line))) {
         let runtime = match session.wait_for_event(Duration::from_secs(3)).unwrap() {
             RendererEvent::Presentation(presentation) => {
                 session
@@ -75,11 +75,11 @@ fn audio_appended_first_as_video_mp4_plays_once_the_video_arrives() {
     }
     session.shutdown().unwrap();
     assert!(
-        pixels && console.iter().any(is_playing),
+        pixels && console.iter().any(|line| is_playing(line)),
         "pixels={pixels}: {console:?}"
     );
 }
 
-fn is_playing(line: &String) -> bool {
+fn is_playing(line: &str) -> bool {
     line.contains("playing:320")
 }
