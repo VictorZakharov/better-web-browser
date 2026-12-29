@@ -83,7 +83,7 @@ impl MediaClient {
         writer
             .send_browser(&BrowserMediaMessage::Hello { nonce, limits })
             .map_err(|error| format!("send media hello: {error}"))?;
-        let ready = receive_from(&control_incoming, "startup", startup_timeout)?;
+        let ready = receive_from(&control_incoming, "startup", 0, startup_timeout)?;
         let WorkerMediaMessage::Ready {
             nonce: actual,
             containment,
@@ -217,7 +217,14 @@ impl MediaClient {
             source_id,
             frame_id,
         })?;
-        let metadata = match self.receive("request frame")? {
+        let answer = loop {
+            // A failure names the frame here, not a request, so only other late answers are skipped.
+            match receive_from(&self.control_incoming, "request frame", 0, self.timeout)? {
+                WorkerMediaMessage::Decoded { .. } | WorkerMediaMessage::Appended { .. } => {}
+                answer => break answer,
+            }
+        };
+        let metadata = match answer {
             WorkerMediaMessage::FrameReady { frame }
                 if frame.source_id == source_id && frame.frame_id == frame_id =>
             {
@@ -308,10 +315,18 @@ impl MediaClient {
         &mut self,
         metadata: MediaVideoFrameMetadata,
     ) -> Result<DecodedMediaFrame, String> {
-        let packet = self
-            .frame_incoming
-            .recv_timeout(self.timeout)
-            .map_err(|error| format!("decoded media frame timed out or disconnected: {error}"))??;
+        let packet = loop {
+            let packet = self
+                .frame_incoming
+                .recv_timeout(self.timeout)
+                .map_err(|error| {
+                    format!("decoded media frame timed out or disconnected: {error}")
+                })??;
+            // The picture of a decode that timed out can still arrive.
+            if packet.metadata.frame_id >= metadata.frame_id {
+                break packet;
+            }
+        };
         if packet.metadata != metadata {
             return Err("media frame metadata disagreed with control response".into());
         }
@@ -332,7 +347,12 @@ impl MediaClient {
     }
 
     fn receive(&self, operation: &str) -> Result<WorkerMediaMessage, String> {
-        receive_from(&self.control_incoming, operation, self.timeout)
+        receive_from(
+            &self.control_incoming,
+            operation,
+            self.latest_request(),
+            self.timeout,
+        )
     }
 
     fn receive_with_progress(
@@ -340,7 +360,13 @@ impl MediaClient {
         operation: &str,
         progress: &mut impl FnMut() -> Result<(), String>,
     ) -> Result<WorkerMediaMessage, String> {
-        receive_from_with_progress(&self.control_incoming, operation, self.timeout, progress)
+        receive_from_with_progress(
+            &self.control_incoming,
+            operation,
+            self.latest_request(),
+            self.timeout,
+            progress,
+        )
     }
 
     /// Reserves the video source identity and the audio one after it.
@@ -349,6 +375,10 @@ impl MediaClient {
         let audio = checked_next(video, "media source identity")?;
         self.next_source = checked_next(audio, "media source identity")?;
         Ok((video, audio))
+    }
+
+    fn latest_request(&self) -> u64 {
+        self.next_request - 1
     }
 
     fn allocate_request(&mut self) -> Result<u64, String> {

@@ -16,20 +16,42 @@ pub(super) fn checked_next(value: u64, label: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{label} exhausted"))
 }
 
+/// Whether this answers a request older than `request`. One that timed out can still be answered
+/// later, and that answer must not be taken for the one to the next request.
+fn is_late(message: &WorkerMediaMessage, request: u64) -> bool {
+    match message {
+        WorkerMediaMessage::Capability { request_id, .. }
+        | WorkerMediaMessage::Decoded { request_id, .. }
+        | WorkerMediaMessage::Appended { request_id, .. }
+        | WorkerMediaMessage::DecodeFailed { request_id, .. }
+        | WorkerMediaMessage::GraphPcmStatus { request_id, .. } => *request_id < request,
+        _ => false,
+    }
+}
+
+/// Receives the next message that is not a late answer to a request before `request`.
 pub(super) fn receive_from(
     incoming: &ControlIncoming,
     operation: &str,
+    request: u64,
     timeout: Duration,
 ) -> Result<WorkerMediaMessage, String> {
-    incoming
-        .recv_timeout(timeout)
-        .map_err(|error| format!("media {operation} timed out or disconnected: {error}"))?
-        .map_err(|error| format!("media {operation} protocol failed: {error}"))
+    let started = Instant::now();
+    loop {
+        let message = incoming
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .map_err(|error| format!("media {operation} timed out or disconnected: {error}"))?
+            .map_err(|error| format!("media {operation} protocol failed: {error}"))?;
+        if !is_late(&message, request) {
+            return Ok(message);
+        }
+    }
 }
 
 pub(super) fn receive_from_with_progress(
     incoming: &ControlIncoming,
     operation: &str,
+    request: u64,
     timeout: Duration,
     mut progress: impl FnMut() -> Result<(), String>,
 ) -> Result<WorkerMediaMessage, String> {
@@ -37,6 +59,7 @@ pub(super) fn receive_from_with_progress(
     loop {
         let remaining = timeout.saturating_sub(started.elapsed());
         match incoming.recv_timeout(remaining.min(MEDIA_PROGRESS_POLL)) {
+            Ok(Ok(message)) if is_late(&message, request) => {}
             Ok(message) => {
                 return message
                     .map_err(|error| format!("media {operation} protocol failed: {error}"));
