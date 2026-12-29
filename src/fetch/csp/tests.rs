@@ -101,14 +101,13 @@ fn connect_src_self_matches_secure_websocket_but_not_foreign_or_downgraded_hosts
 }
 #[test]
 fn known_unsupported_enforcement_directives_refuse_policy_instead_of_bypassing_it() {
-    for value in ["sandbox allow-scripts"] {
-        let mut headers = HeaderList::new();
-        headers.append("content-security-policy", value).unwrap();
-        assert!(
-            PolicyContainer::from_headers("https://example.test/", &headers).is_err(),
-            "{value}"
-        );
-    }
+    let value = "sandbox allow-scripts";
+    let mut headers = HeaderList::new();
+    headers.append("content-security-policy", value).unwrap();
+    assert!(
+        PolicyContainer::from_headers("https://example.test/", &headers).is_err(),
+        "{value}"
+    );
 }
 
 #[test]
