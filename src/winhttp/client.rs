@@ -290,8 +290,6 @@ fn open_request(
 ) -> Result<InternetHandle, FetchError> {
     let verb = wide(method);
     let object = wide(&parsed.path_and_query);
-    let accept = wide(ACCEPT_TYPES);
-    let accept_types = [accept.as_ptr(), null()];
     let mut flags = if parsed.scheme == "https" {
         WINHTTP_FLAG_SECURE
     } else {
@@ -307,7 +305,8 @@ fn open_request(
             object.as_ptr(),
             null(),
             null(),
-            accept_types.as_ptr(),
+            // The headers of the request carry `Accept`.
+            null(),
             flags,
         )
     })

@@ -132,7 +132,7 @@ impl HttpClient {
         policy: &PolicyContainer,
         protocols: &[String],
     ) -> Result<WebSocketOpenResult, String> {
-        let url = SocketUrl::parse(raw_url)?;
+        let url = SocketUrl::parse(&policy.upgraded_string(raw_url))?;
         if !valid_protocols(protocols) {
             return Err("Invalid WebSocket subprotocol list".into());
         }

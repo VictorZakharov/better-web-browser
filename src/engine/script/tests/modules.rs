@@ -297,3 +297,36 @@ fn pending_additional_module_load_is_not_replayed_as_error_on_late_rejection() {
         "loaded-1"
     );
 }
+
+#[test]
+fn every_importer_of_a_module_that_threw_reports_its_error() {
+    let dom = crate::engine::dom::parse_with_scripting(
+        "<body><script type=module></script><script type=module></script></body>",
+        true,
+    );
+    let inputs = dom
+        .elements_named("script")
+        .enumerate()
+        .map(|(index, node)| ScriptInput {
+            node,
+            source_url: format!("https://example.com/{index}.js"),
+            code: "import './core.js'; document.body.textContent = 'ran';".into(),
+            kind: ScriptKind::Module,
+            fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Module),
+            finish_lifecycle: true,
+        })
+        .collect::<Vec<_>>();
+    let mut loader = |_: &str, _: ScriptKind, _: ScriptFetchOptions| {
+        Ok("throw new Error('core failed');".to_string())
+    };
+    let outcome = execute_with_loader(
+        dom.document.clone(),
+        "https://example.com/",
+        &inputs,
+        &mut loader,
+    );
+    assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+    for error in &outcome.errors {
+        assert!(error.contains("core failed"), "{error}");
+    }
+}

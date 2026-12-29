@@ -2,7 +2,7 @@ use super::*;
 use crate::branding::{USER_AGENT, UserAgentMode};
 use crate::navigation::ParsedUrl;
 use crate::winhttp::cookies::{cookie_matches, parse_cookie};
-use crate::winhttp::ffi::{ACCEPT_TYPES, WINHTTP_ACCESS_TYPE_NO_PROXY};
+use crate::winhttp::ffi::WINHTTP_ACCESS_TYPE_NO_PROXY;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -121,7 +121,7 @@ fn sends_javascript_cookies_on_the_next_http_request() {
         "{request}"
     );
     assert!(
-        request.contains(&format!("Accept: {ACCEPT_TYPES}\r\n")),
+        request.contains("Accept: text/html,application/xhtml+xml,"),
         "{request}"
     );
     assert!(

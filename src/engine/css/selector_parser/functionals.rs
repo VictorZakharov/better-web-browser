@@ -86,8 +86,10 @@ fn parse_selector_list_pseudo(
         .iter()
         .filter(|part| !part.is_empty())
         .map(|part| {
+            // A member that can never match, such as `:active`, still counts in `:not()`: it
+            // excludes nothing. Elsewhere it contributes nothing and is left out.
             parse_selector_with_depth(part, depth + 1, parent, parent_specificity, inside_has)
-                .filter(selector_is_supported)
+                .filter(|selector| !forgiving || selector_is_supported(selector))
         })
         .collect::<Vec<_>>();
     if !forgiving
@@ -167,8 +169,7 @@ fn parse_relative_selector(
     } else {
         format!(":scope {part}")
     };
-    let selector = parse_selector_with_depth(&source, depth + 1, parent, parent_specificity, true)
-        .filter(selector_is_supported)?;
+    let selector = parse_selector_with_depth(&source, depth + 1, parent, parent_specificity, true)?;
     let mut specificity = selector.specificity;
     if explicit_scope.is_none() {
         specificity.classes = specificity.classes.saturating_sub(1);

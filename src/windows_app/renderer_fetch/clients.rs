@@ -1,6 +1,6 @@
 //! The browser assigns child origins from final response heads, before body streaming.
 use super::*;
-use better_web_browser::fetch::{Origin, RequestClient};
+use better_web_browser::fetch::{Origin, RequestClient, csp::PolicyContainer};
 use better_web_browser::renderer_protocol::FetchRequestHead;
 use std::collections::{HashMap, HashSet};
 mod hints;
@@ -11,13 +11,15 @@ pub(super) struct Clients {
     document: Option<DocumentId>,
     root: Option<Client>,
     records: HashMap<u64, Option<Client>>,
+    /// The policy of whoever created each reserved client, until its response arrives.
+    creators: HashMap<u64, Arc<PolicyContainer>>,
     admitted_hint_origins: HashSet<String>,
     admitted_prefetches: Vec<prefetch::PrefetchKey>,
 }
 
 #[derive(Clone)]
 pub(in crate::windows_app) struct Client {
-    pub policy: Arc<better_web_browser::fetch::csp::PolicyContainer>,
+    pub policy: Arc<PolicyContainer>,
     pub url: String,
     pub origin: Origin,
     pub screen_wake_lock_allowed: bool,
@@ -49,6 +51,7 @@ impl Clients {
             self.document = Some(document);
             self.root = None;
             self.records.clear();
+            self.creators.clear();
             self.admitted_hint_origins.clear();
             self.admitted_prefetches.clear();
         }
@@ -58,7 +61,7 @@ impl Clients {
         &mut self,
         document: DocumentId,
         url: &str,
-        policy: Arc<better_web_browser::fetch::csp::PolicyContainer>,
+        policy: Arc<PolicyContainer>,
         screen_wake_lock_allowed: bool,
     ) -> Result<(), FetchError> {
         self.activate(document);
@@ -102,6 +105,23 @@ impl Clients {
         Ok(client)
     }
 
+    fn policy_of(&self, client: RequestClient) -> Option<Arc<PolicyContainer>> {
+        let client = if client.id == 0 {
+            self.root.as_ref()
+        } else {
+            self.records.get(&client.id).and_then(Option::as_ref)
+        };
+        client.map(|client| Arc::clone(&client.policy))
+    }
+
+    /// Where a link or script of the current page leads once its policy had its say.
+    pub fn page_navigation_url(&self, target: &str) -> String {
+        self.root.as_ref().map_or_else(
+            || target.to_owned(),
+            |page| page.policy.upgraded_page_navigation(&page.url, target),
+        )
+    }
+
     pub fn committed_root(&self, document: DocumentId) -> Result<Client, FetchError> {
         self.check_document(document)?;
         self.root
@@ -140,6 +160,14 @@ impl Clients {
                 "child navigation client quota exhausted; reload the top-level page",
             ));
         }
+        let creator = if worker_entry {
+            head.client
+        } else {
+            head.embedding_client
+        };
+        if let Some(policy) = self.policy_of(creator) {
+            self.creators.insert(id, policy);
+        }
         self.records.insert(id, None);
         Ok(())
     }
@@ -158,13 +186,12 @@ impl Clients {
             .filter(|slot| slot.is_none())
             .ok_or_else(|| invalid("child navigation client was not reserved"))?;
         let url = FetchUrl::parse(url)?;
+        let mut policy = PolicyContainer::from_headers(url.as_str(), headers)?;
+        if let Some(creator) = self.creators.remove(&target.id) {
+            policy.inherit_upgrade(&creator);
+        }
         *slot = Some(Client {
-            policy: Arc::new(
-                better_web_browser::fetch::csp::PolicyContainer::from_headers(
-                    url.as_str(),
-                    headers,
-                )?,
-            ),
+            policy: Arc::new(policy),
             url: url.as_str().into(),
             origin: if target.opaque {
                 Origin::opaque()
@@ -251,6 +278,42 @@ mod tests {
                     &Default::default()
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn frames_inherit_the_upgrade_of_insecure_requests_from_their_page() {
+        let document = DocumentId::new(1).unwrap();
+        let mut clients = Clients::default();
+        let mut page = PolicyContainer::default();
+        page.append_meta("https://page.test/", "upgrade-insecure-requests")
+            .unwrap();
+        clients
+            .install_root(document, "https://page.test/", Arc::new(page), false)
+            .unwrap();
+        // The second frame is inside the first; neither response has a policy of its own.
+        for (id, parent) in [(1, 0), (2, 1)] {
+            let mut head = navigation(document, id);
+            head.embedding_client.id = parent;
+            clients.reserve(document, &head).unwrap();
+            clients
+                .commit(
+                    document,
+                    head.resulting_client,
+                    "https://frame.test/",
+                    &Default::default(),
+                )
+                .unwrap();
+            let policy = clients.policy_of(head.resulting_client).unwrap();
+            assert_eq!(policy.upgraded_string("http://a.test/"), "https://a.test/");
+        }
+        assert_eq!(
+            clients.page_navigation_url("http://page.test/next"),
+            "https://page.test/next"
+        );
+        assert_eq!(
+            clients.page_navigation_url("http://other.test/"),
+            "http://other.test/"
         );
     }
 

@@ -369,3 +369,27 @@ fn applies_script_cache_and_referrer_policy_to_wire_headers() {
         format!("max-age=0||{document_url}").as_bytes()
     );
 }
+
+#[test]
+fn accept_is_what_the_author_set_or_the_default_of_the_destination() {
+    let server = LoopbackServer::start(|request| {
+        TestResponse::new(
+            200,
+            request.headers.get("accept").cloned().unwrap_or_default(),
+        )
+    });
+    let url = server.url("/data");
+    let accept = |destination, author: Option<&str>| {
+        let mut request = FetchRequest::subresource(&url, &url, destination).unwrap();
+        if let Some(value) = author {
+            request.headers.append("accept", value).unwrap();
+        }
+        String::from_utf8(client().fetch(request).unwrap().body.as_bytes().to_vec()).unwrap()
+    };
+    let json = Some("application/json");
+    assert_eq!(accept(RequestDestination::Fetch, json), "application/json");
+    assert_eq!(accept(RequestDestination::Fetch, None), "*/*");
+    assert_eq!(accept(RequestDestination::Script, None), "*/*");
+    assert!(accept(RequestDestination::Style, None).starts_with("text/css"));
+    assert!(accept(RequestDestination::Image, None).starts_with("image/"));
+}

@@ -255,6 +255,13 @@ impl FetchRequest {
         self.headers.set_script(name, value)
     }
 
+    /// Loads an `http:` URL over `https:` when the client's policy asks for it. Every check of
+    /// the request has to see the upgraded URL.
+    pub fn upgrade_insecure_url(&mut self) -> Result<(), FetchError> {
+        self.url = self.policy.upgraded_url(&self.url)?;
+        Ok(())
+    }
+
     pub fn with_signal(mut self, signal: FetchSignal) -> Self {
         self.signal = signal;
         self

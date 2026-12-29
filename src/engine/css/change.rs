@@ -186,6 +186,7 @@ impl ComputedStyle {
                 flex_basis,
                 box_sizing,
                 border_collapse,
+                table_layout_fixed,
                 border_spacing,
                 object_fit,
                 object_position,

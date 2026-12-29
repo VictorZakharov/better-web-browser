@@ -282,6 +282,7 @@ impl BrowserState {
         disposition: NavigationDisposition,
         cause: NavigationCause,
     ) {
+        let url = self.renderer_fetches.page_navigation_url(&url);
         match disposition {
             NavigationDisposition::CurrentTab if cause == NavigationCause::UserActivation => {
                 self.begin_document_navigation(url, browser_navigation::HistoryMode::Push)

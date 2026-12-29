@@ -24,6 +24,11 @@ impl Graph<'_, '_> {
         while let Some(url) = queue.pop_front() {
             self.inherit_origin(&url);
             let module = self.module(tc, &url)?;
+            // A module that already threw keeps its error, which evaluating the root rethrows.
+            // Its imports are loaded, and V8 no longer gives its script ID.
+            if module.get_status() == v8::ModuleStatus::Errored {
+                continue;
+            }
             let script_id = module
                 .script_id()
                 .ok_or_else(|| type_error("compiled source-text module has no script ID"))?;

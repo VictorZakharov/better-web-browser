@@ -26,6 +26,13 @@ impl RendererFetchRegistry {
             .map_err(|error| error.to_string())
     }
 
+    pub(in crate::windows_app) fn page_navigation_url(&self, target: &str) -> String {
+        self.clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .page_navigation_url(target)
+    }
+
     pub(in crate::windows_app) fn append_meta_policy(
         &self,
         mutation: PolicyMutation,

@@ -100,6 +100,8 @@ fn navigate_with_request(args: &[JsValue], state: &mut HostState) -> JsResult<Js
 /// when policy blocks the submission.
 fn plan_form_navigation(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
     let (resolved, mut options) = read_request(args, state, false)?;
+    // Unlike links, form submissions upgrade for every host.
+    let resolved = state.policy.upgraded_string(&resolved);
     if !state.policy.allows_url("form-action", &resolved, 0) {
         state.diagnose("form navigation blocked by Content Security Policy".into());
         return Ok(JsValue::from(0u32));

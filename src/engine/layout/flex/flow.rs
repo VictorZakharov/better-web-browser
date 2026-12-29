@@ -88,6 +88,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             .sum::<usize>();
         let spacing = MainSpacing::new(style, unused, automatic_margin_count, items.len());
 
+        let control_line = self.control_line_height(items, &sizes, y, row);
+
         let mut cursor_x = row.x + spacing.offset;
         let mut painted = Vec::with_capacity(items.len());
         let mut row_height = 0.0_f32;
@@ -102,7 +104,8 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 y,
                 item_width.max(1.0),
                 width,
-                row.containing_height,
+                row.containing_height
+                    .or(control_line.filter(|_| self.is_automatic_control(item))),
                 style,
                 None,
             );
@@ -135,6 +138,44 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
         }
         y + cross_size
+    }
+
+    /// The cross size of an automatic-height line that has controls to stretch. Controls are
+    /// atomic, so their height must be known before they are laid out.
+    /// https://drafts.csswg.org/css-flexbox-1/#algo-stretch
+    fn control_line_height(
+        &mut self,
+        items: &[FlexItem],
+        sizes: &[f32],
+        y: f32,
+        row: &FlexRow<'_>,
+    ) -> Option<f32> {
+        if row.containing_height.is_some()
+            || !items.iter().any(|item| self.is_automatic_control(item))
+        {
+            return None;
+        }
+        let output = std::mem::take(&mut self.output);
+        let emit_paint = std::mem::replace(&mut self.emit_paint, false);
+        let retain_fragments = std::mem::replace(&mut self.retain_fragments, false);
+        let mut height = 0.0_f32;
+        for (item, size) in items.iter().zip(sizes) {
+            let size = size.max(1.0);
+            let metrics =
+                self.layout_flex_item(item, row.x, y, size, row.width, None, row.style, None);
+            height = height.max(metrics.bottom - y);
+        }
+        self.output = output;
+        self.emit_paint = emit_paint;
+        self.retain_fragments = retain_fragments;
+        Some(row.cross.clamp(height))
+    }
+
+    fn is_automatic_control(&self, item: &FlexItem) -> bool {
+        item.node.as_ref().is_some_and(|node| {
+            matches!(node.tag_name(), Some("input" | "textarea"))
+                && self.styles.get(node).height == Length::Auto
+        })
     }
 
     /// How far an item moves down in a line with `free` space below it.

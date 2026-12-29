@@ -46,6 +46,8 @@ fn forgiving_lists_ignore_unsupported_members_but_not_is_unforgiving() {
     assert!(parse_selector("p:unsupported").is_none());
     assert!(parse_selector("p:unsupported()").is_none());
     assert!(parse_selector("p:focus-visible").is_some());
+    assert!(parse_selector("p:not(:focus-visible)").is_some());
+    assert!(parse_selector("p:has(:active)").is_some());
 }
 
 #[test]

@@ -82,6 +82,9 @@ impl HttpClient {
             }
             _ => {}
         }
+        if !headers.contains("accept") {
+            headers.append("accept", request.default_accept())?;
+        }
         if !headers.contains("accept-language") {
             headers.append("accept-language", "en-CA,en;q=0.9")?;
         }

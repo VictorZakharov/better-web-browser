@@ -133,11 +133,12 @@ impl ScriptRuntime {
                 .check_request(navigation.destination(), url.as_str(), redirects)
                 .map_err(|error| error.to_string())?;
         }
-        let policy = crate::fetch::csp::PolicyContainer::from_headers(
+        let mut policy = crate::fetch::csp::PolicyContainer::from_headers(
             head.final_url().as_str(),
             &head.headers,
         )
         .map_err(|error| error.to_string())?;
+        policy.inherit_upgrade(&navigation.embedding_policy);
         let ancestors = self
             .context
             .as_ref()

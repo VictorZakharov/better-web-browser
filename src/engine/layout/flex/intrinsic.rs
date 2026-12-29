@@ -72,6 +72,11 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             width: percentage_basis.unwrap_or(0.0),
             height: None,
         };
+        // Block children resolve percentages against this box, whose width is the result being
+        // computed unless it has a definite width of its own (css-sizing-3 §5.2.1).
+        let child_basis = node
+            .element()
+            .and_then(|_| own_content_width(self.styles.get(node), percentage_basis));
         let mut run = block::floats::FloatRun::default();
         let mut inline_atoms = Vec::new();
         let mut pending_space = None;
@@ -83,8 +88,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let in_flow_element = child.element().is_some()
                 && !matches!(style.position, Position::Absolute | Position::Fixed);
             if in_flow_element && style.float != Float::None {
-                let width =
-                    self.flex_item_max_content_contribution(&child, style, percentage_basis);
+                let width = self.flex_item_max_content_contribution(&child, style, child_basis);
                 run.float(style, width);
             } else if in_flow_element && is_block_level(style.display) {
                 if !inline_atoms.is_empty() {
@@ -95,8 +99,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 }
                 // This is an intrinsic contribution, not flex main-size resolution.
                 // A descendant's zero flex basis must not erase its content width.
-                let width =
-                    self.flex_item_max_content_contribution(&child, style, percentage_basis);
+                let width = self.flex_item_max_content_contribution(&child, style, child_basis);
                 run.block(style, width);
             } else {
                 self.collect_inline_root(
@@ -203,8 +206,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             style.font_size,
             insets,
             style.box_sizing,
-        )
-        .unwrap_or(0.0);
+        );
         let ratio_width = aspect_ratio::automatic_outer_width(
             style,
             None,
@@ -212,7 +214,14 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             insets,
             border.vertical() + padding.vertical(),
         );
-        let mut contribution = ratio_width.unwrap_or_else(|| intrinsic.max(preferred));
+        // A definite width is the contribution, however wide the contents are. A percentage may
+        // depend on this result, and a table never gets narrower than its contents.
+        // https://drafts.csswg.org/css-sizing-3/#max-content-contribution
+        let definite = !style.width.has_percentage() && !style.display.is_table();
+        let mut contribution = ratio_width.unwrap_or(match preferred {
+            Some(width) if definite => width,
+            preferred => intrinsic.max(preferred.unwrap_or(0.0)),
+        });
         if let Some(minimum) = resolve_outer_size(
             style.min_width.clone(),
             available_width,
@@ -222,10 +231,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         ) {
             contribution = contribution.max(minimum);
         }
-        let maximum_width = if percentage_basis.is_none()
-            && (matches!(style.max_width, Length::Percent(_))
-                || matches!(style.max_width, Length::Calc { percent, .. } if percent != 0.0))
-        {
+        let maximum_width = if percentage_basis.is_none() && style.max_width.has_percentage() {
             Length::Auto
         } else {
             style.max_width.clone()
@@ -291,9 +297,7 @@ fn summed(contributions: &[f32], gap: f32) -> f32 {
 /// The container's content-box width when it is definite without its contents: a fixed width,
 /// or a percentage of a definite basis. `auto` and other content-based widths are `None`.
 fn own_content_width(style: &ComputedStyle, percentage_basis: Option<f32>) -> Option<f32> {
-    let percentage = matches!(style.width, Length::Percent(_))
-        || matches!(style.width, Length::Calc { percent, .. } if percent != 0.0);
-    if percentage && percentage_basis.is_none() {
+    if style.width.has_percentage() && percentage_basis.is_none() {
         return None;
     }
     let basis = percentage_basis.unwrap_or(0.0);

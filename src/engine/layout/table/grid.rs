@@ -94,7 +94,7 @@ fn cell_spans(
     (columns, rows)
 }
 
-fn span(node: &NodeRef, name: &str, maximum: usize) -> usize {
+pub(super) fn span(node: &NodeRef, name: &str, maximum: usize) -> usize {
     // HTML non-negative integer parsing accepts leading ASCII whitespace/+ and
     // a digit prefix. Saturation avoids overflow before applying the span limit.
     // https://html.spec.whatwg.org/multipage/tables.html#processing-model-1
