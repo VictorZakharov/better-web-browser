@@ -31,6 +31,8 @@ fn run_worker_loop(config: WorkerConfig) {
 
 struct EntryScript {
     url: String,
+    /// The URL that the worker's requests come from. A `blob:` worker uses its creator's.
+    client_url: String,
     policy: Arc<crate::fetch::csp::PolicyContainer>,
     source: String,
 }
@@ -39,6 +41,14 @@ fn load_entry_script(
     config: &WorkerConfig,
     source_request: &WorkerSourceRequest,
 ) -> Result<EntryScript, String> {
+    if let Some(script) = &config.local_script {
+        return Ok(EntryScript {
+            url: config.url.clone(),
+            client_url: config.document_url.clone(),
+            policy: script.policy.clone(),
+            source: script.source.clone(),
+        });
+    }
     let response = worker_source_request(source_request, &config.url, config.kind, true)
         .map_err(|error| error.to_string())?;
     if !response.is_success() {
@@ -56,6 +66,7 @@ fn load_entry_script(
         .map_err(|error| error.to_string())?;
     Ok(EntryScript {
         url: url.to_string(),
+        client_url: url.to_string(),
         policy: Arc::new(policy),
         source: crate::winhttp::decode_text(response.body.as_bytes(), response.content_type()),
     })
@@ -108,7 +119,7 @@ fn start_runtime(config: &WorkerConfig) -> Option<WorkerRuntime> {
             return None;
         }
     };
-    source_request.base_url.clone_from(&entry.url);
+    source_request.base_url.clone_from(&entry.client_url);
     let (runtime, initial) = WorkerRuntime::start_with_execution_control(
         &entry.url,
         &entry.source,
@@ -117,6 +128,7 @@ fn start_runtime(config: &WorkerConfig) -> Option<WorkerRuntime> {
         import_loader(source_request, entry.policy.clone()),
         WorkerExecutionPolicy {
             policy: entry.policy,
+            client_url: Some(entry.client_url),
             creator_secure_context: config.creator_secure_context,
             cancellation: config.execution.clone(),
             service_info: config

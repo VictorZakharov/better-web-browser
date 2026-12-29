@@ -14,6 +14,8 @@ use support::*;
 mod authored_controls;
 #[path = "live_runtime/beacon.rs"]
 mod beacon;
+#[path = "live_runtime/blob_workers.rs"]
+mod blob_workers;
 #[path = "live_runtime/cache_storage.rs"]
 mod cache_storage;
 #[path = "live_runtime/deferred_scripts.rs"]

@@ -217,6 +217,7 @@ impl RendererWorkers {
             creator_secure_context,
             client,
             worker_client,
+            local_script,
         } = action
         else {
             unreachable!("only start actions start a worker");
@@ -242,6 +243,7 @@ impl RendererWorkers {
             creator_secure_context,
             client,
             worker_client,
+            local_script,
             network: self.network_sender.clone(),
             events: self.event_sender.clone(),
             commands: receiver,
@@ -398,6 +400,7 @@ struct WorkerConfig {
     creator_secure_context: bool,
     client: crate::fetch::RequestClient,
     worker_client: crate::fetch::RequestClient,
+    local_script: Option<crate::engine::script::LocalWorkerScript>,
     network: mpsc::Sender<WorkerNetworkRequest>,
     events: mpsc::Sender<WorkerEvent>,
     commands: mpsc::Receiver<mailbox::QueuedCommand>,

@@ -12,4 +12,4 @@ pub use super::types::{
 };
 pub use super::wake_lock_host::ScriptWakeLockAction;
 pub use super::worker_host::WorkerSourceLoader;
-pub use super::workers::ScriptWorkerAction;
+pub use super::workers::{LocalWorkerScript, ScriptWorkerAction};

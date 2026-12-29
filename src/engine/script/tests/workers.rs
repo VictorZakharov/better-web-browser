@@ -24,6 +24,64 @@ fn worker_constructor_and_messages_queue_document_owned_actions() {
 }
 
 #[test]
+fn blob_worker_starts_with_its_script_and_the_requests_of_its_creator() {
+    let (_, outcome) = execute_html(
+        r#"<script>
+            const start = url => { new Worker(url); return url; };
+            const code = new Blob(['post', 'Message("é")']);
+            URL.revokeObjectURL(start(URL.createObjectURL(code)));
+            const revoked = URL.createObjectURL(code);
+            URL.revokeObjectURL(revoked);
+            start(revoked);
+        </script>"#,
+    );
+
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let [
+        ScriptWorkerAction::Start {
+            url,
+            local_script: Some(script),
+            client,
+            worker_client,
+            ..
+        },
+        ScriptWorkerAction::Start {
+            local_script: None, ..
+        },
+    ] = outcome.worker_actions.as_slice()
+    else {
+        panic!("{:?}", outcome.worker_actions);
+    };
+    assert!(url.starts_with("blob:https://example.com/"), "{url}");
+    assert_eq!(script.source, "postMessage(\"é\")");
+    assert_eq!(worker_client.id, client.id);
+}
+
+#[test]
+fn blob_workers_follow_the_worker_policy_of_their_page() {
+    for (policy, allowed) in [("worker-src 'self'", false), ("worker-src blob:", true)] {
+        let dom = dom::parse_with_scripting("<script></script>", true);
+        let script = ScriptInput {
+            source_url: "https://example.com/".into(),
+            code: "try { new Worker(URL.createObjectURL(new Blob(['1']))); } catch (_) {}".into(),
+            node: dom.elements_named("script").next().unwrap(),
+            kind: ScriptKind::Classic,
+            fetch_options: ScriptFetchOptions::for_kind(ScriptKind::Classic),
+            finish_lifecycle: true,
+        };
+        let policy = crate::fetch::csp::PolicyContainer::from_serialized_policies(
+            "https://example.com/",
+            &[policy.to_owned()],
+        )
+        .unwrap();
+        let mut runtime = ScriptRuntime::new(dom.document.clone(), "https://example.com/");
+        runtime.set_document_policy(std::sync::Arc::new(policy));
+        let outcome = runtime.execute_initial(&[script]);
+        assert_eq!(outcome.worker_actions.len(), usize::from(allowed));
+    }
+}
+
+#[test]
 fn worker_constructor_validates_url_origin_and_options_synchronously() {
     let (dom, outcome) = execute_html(
         r#"<body><div></div><script>

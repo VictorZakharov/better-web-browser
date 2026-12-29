@@ -2,6 +2,8 @@
     'use strict';
     const host = (...args) => __hostCall(...args);
     const urlApi = globalThis.__urlInternals;
+    const objectUrlScript = globalThis.__objectUrlScript;
+    delete globalThis.__objectUrlScript;
     const markTrusted = globalThis.__markTrustedEvent;
     const decodeMessage = globalThis.__deserializeWorkerPacketWithPorts;
     const workers = new Map(), clonePorts = globalThis.__clonePortBindings;
@@ -32,7 +34,9 @@
                 name: options?.name === undefined ? '' : String(options.name),
                 credentials: options?.credentials === undefined ? 'same-origin' : String(options.credentials)
             };
-            this.__id = Number(host('workerStart', resolvedUrl, JSON.stringify(normalized)));
+            const script = resolvedUrl.startsWith('blob:') ? objectUrlScript(resolvedUrl) : null;
+            this.__id = Number(host('workerStart', resolvedUrl, JSON.stringify(normalized),
+                script !== null, script ?? ''));
             this.__terminated = false;
             workers.set(this.__id, this);
         }

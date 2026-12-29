@@ -37,7 +37,7 @@ fn start_fetch(
     state: &mut WorkerHostState,
 ) -> JsResult<JsValue> {
     let serialized = argument_string(args, 1)?;
-    let mut request = super::network::request_from_serialized(&state.source_url, &serialized)?;
+    let mut request = super::network::request_from_serialized(&state.client_url, &serialized)?;
     if operation == "fontFetchStart" {
         super::network::font_request::prepare(&mut request)?;
     }

@@ -3,6 +3,8 @@ use super::*;
 
 pub(crate) struct WorkerExecutionPolicy {
     pub policy: Arc<crate::fetch::csp::PolicyContainer>,
+    /// The URL that requests come from, when it is not the script's own.
+    pub client_url: Option<String>,
     pub creator_secure_context: bool,
     pub cancellation: ScriptCancellation,
     /// The browser's description of a shared or service worker. Empty for a dedicated worker.
@@ -63,6 +65,7 @@ impl WorkerRuntime {
             source_loader,
             WorkerExecutionPolicy {
                 policy,
+                client_url: None,
                 creator_secure_context,
                 cancellation: ScriptCancellation::default(),
                 service_info: String::new(),
@@ -88,6 +91,7 @@ impl WorkerRuntime {
             source_loader,
             WorkerExecutionPolicy {
                 policy: Arc::new(crate::fetch::csp::PolicyContainer::default()),
+                client_url: None,
                 creator_secure_context: true,
                 cancellation,
                 service_info: String::new(),
@@ -105,6 +109,7 @@ impl WorkerRuntime {
     ) -> (Option<Self>, WorkerRuntimeOutcome) {
         let WorkerExecutionPolicy {
             policy,
+            client_url,
             creator_secure_context,
             cancellation,
             service_info,
@@ -119,6 +124,9 @@ impl WorkerRuntime {
             policy,
         )));
         host.borrow_mut().service_info = service_info;
+        if let Some(url) = client_url {
+            host.borrow_mut().client_url = url;
+        }
         let mut outcome = WorkerRuntimeOutcome::default();
         let mut context = match Context::with_cancellation(
             HostBridge::Worker(Rc::downgrade(&host)),

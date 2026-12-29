@@ -153,6 +153,7 @@ impl RendererWorkers {
                         id: (1_u64 << 63) | u64::from(id),
                         opaque: false,
                     },
+                    local_script: None,
                     network: self.network_sender.clone(),
                     events: self.event_sender.clone(),
                     commands: receiver,
