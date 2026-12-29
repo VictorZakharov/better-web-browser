@@ -212,10 +212,12 @@ impl Worker {
             audio_source_id,
             video_length,
             audio_length,
+            retain_from_100ns,
         } = message
         else {
             unreachable!("only appends are handled here");
         };
+        self.playback.release_before(retain_from_100ns);
         match self.playback.append_tracks(
             source_id,
             video_source_id,

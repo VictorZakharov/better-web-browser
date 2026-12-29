@@ -106,13 +106,18 @@ pub(crate) fn audio_parameters_supported(
     let Some(rate) = sample_rate else {
         return true;
     };
-    if !rate.is_finite() || rate.fract() != 0.0 {
+    if !rate.is_finite() || rate.fract() != 0.0 || rate < 0.0 {
         return false;
     }
     let Some(kind) = mime::parse(input) else {
         return false;
     };
     let rate = rate as u64;
+    // No audio has such a rate. Players that do not know theirs send 0 or 1, so only the content
+    // type can decide.
+    if rate < 1_000 {
+        return true;
+    }
     if matches!(kind.essence.as_str(), "audio/ogg" | "audio/webm")
         && kind
             .codecs
@@ -206,7 +211,16 @@ mod tests {
                 false
             ));
         }
-        for rate in [0.0, 7_999.0, 192_001.0, f64::INFINITY, f64::NAN, 44_100.5] {
+        for rate in [0.0, 1.0] {
+            assert!(audio_parameters_supported(
+                "audio/mp4",
+                "media-source",
+                Some("2"),
+                Some(rate),
+                false
+            ));
+        }
+        for rate in [-1.0, 7_999.0, 192_001.0, f64::INFINITY, f64::NAN, 44_100.5] {
             assert!(!audio_parameters_supported(
                 "audio/webm",
                 "file",

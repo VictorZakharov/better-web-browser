@@ -10,6 +10,7 @@ fn independent_track_append_round_trips_but_empty_batches_fail_closed() {
             audio_source_id: 4,
             video_length,
             audio_length,
+            retain_from_100ns: 5,
         };
         let mut bytes = Vec::new();
         MediaFrameWriter::new(&mut bytes, session(1))
@@ -29,6 +30,7 @@ fn independent_track_append_round_trips_but_empty_batches_fail_closed() {
         audio_source_id: 4,
         video_length: 0,
         audio_length: 0,
+        retain_from_100ns: 0,
     };
     assert!(
         MediaFrameWriter::new(Vec::new(), session(1))

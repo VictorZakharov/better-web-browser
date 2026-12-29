@@ -80,3 +80,16 @@ fn document_stroke_paint_overrides_presentation_attributes() {
     assert_eq!(&pixels[5 * 4..6 * 4], &[0, 0, 255, 255]);
     assert_eq!(pixels[(5 * 10 + 5) * 4 + 3], 0);
 }
+
+#[test]
+fn a_symbol_from_another_drawing_can_use_custom_properties() {
+    let mut page = Page::parse(
+        "<style>:root{--brand:blue}</style><svg width=30 height=10><use href='#mark' /></svg><svg display=none><symbol id=mark viewBox='0 0 30 10'><rect width=10 height=10 fill='var(--missing, var(--brand, red))' /><rect x=10 width=10 height=10 fill='var(--missing, lime)' /></symbol></svg>",
+        "https://example.test/",
+    );
+    page.refresh_resources(800.0);
+    let svg = page.dom.elements_named("svg").next().unwrap();
+    let pixels = &page.images[&inline_svg_key(&svg)].bgra;
+    assert_eq!(&pixels[5 * 4..6 * 4], &[255, 0, 0, 255]);
+    assert_eq!(&pixels[15 * 4..16 * 4], &[0, 255, 0, 255]);
+}

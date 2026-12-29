@@ -182,7 +182,7 @@ pub(super) fn assign_length(target: &mut Length, value: &str) {
 /// https://www.w3.org/TR/css-box-3/#padding-physical
 pub(super) fn padding_length(value: &str) -> Option<Length> {
     parse_length(value).filter(|length| match length {
-        Length::Auto => false,
+        Length::Auto | Length::MinContent | Length::MaxContent => false,
         Length::Calc { .. } | Length::Math(_) => true,
         Length::Px(value)
         | Length::Percent(value)

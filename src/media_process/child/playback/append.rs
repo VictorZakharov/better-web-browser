@@ -29,17 +29,35 @@ impl Playback {
         let Some((_, active_video)) = self.active.as_mut() else {
             return Err("active video retired during adaptive append".into());
         };
+        let mut replaced = 0;
         if let Some(video) = decoded.video {
-            active_video.append(video)?;
+            replaced += active_video.append(video)?;
         }
         let Some((_, active_audio)) = self.audio.as_ref() else {
             return Err("active audio retired during adaptive append".into());
         };
         if let Some(audio) = decoded.audio {
-            active_audio.append(audio_bytes, audio)?;
+            replaced += active_audio.append(audio_bytes, audio)?;
         }
-        self.encoded_bytes = total_bytes;
-        Ok((total_bytes, decoded.buffered.end_100ns(), decoded.buffered))
+        self.encoded_bytes = total_bytes.saturating_sub(replaced);
+        Ok((
+            self.encoded_bytes,
+            decoded.buffered.end_100ns(),
+            decoded.buffered,
+        ))
+    }
+
+    /// Frees played segments that the page has removed from its buffers.
+    pub(in crate::media_process::child) fn release_before(&mut self, position_100ns: u64) {
+        let video = self
+            .active
+            .as_mut()
+            .map_or(0, |(_, video)| video.release_before(position_100ns));
+        let audio = self
+            .audio
+            .as_ref()
+            .map_or(0, |(_, audio)| audio.release_before(position_100ns));
+        self.encoded_bytes = self.encoded_bytes.saturating_sub(video + audio);
     }
 
     fn admit_append_target(&self, source_id: u64) -> Result<(), String> {

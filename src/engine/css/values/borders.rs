@@ -18,27 +18,11 @@ fn border_color(value: &str) -> Option<Option<Color>> {
     }
 }
 
-fn is_line_style(keyword: &str) -> bool {
-    matches!(
-        keyword,
-        "none"
-            | "hidden"
-            | "solid"
-            | "dotted"
-            | "dashed"
-            | "double"
-            | "groove"
-            | "ridge"
-            | "inset"
-            | "outset"
-    )
-}
-
 /// The components of a border shorthand, in any order.
 #[derive(Default)]
 struct BorderParts {
     width: Option<Length>,
-    line_style: Option<String>,
+    line_style: Option<LineStyle>,
     color: Option<Option<Color>>,
 }
 
@@ -50,9 +34,8 @@ impl BorderParts {
         }
         let mut border = Self::default();
         for part in &parts {
-            let keyword = part.to_ascii_lowercase();
-            if is_line_style(&keyword) {
-                fill_once(&mut border.line_style, keyword)?;
+            if let Some(line_style) = LineStyle::parse(part) {
+                fill_once(&mut border.line_style, line_style)?;
             } else if let Some(color) = border_color(part) {
                 fill_once(&mut border.color, color)?;
             } else {
@@ -64,12 +47,8 @@ impl BorderParts {
 }
 
 pub(in crate::engine::css) fn shorthand_valid(value: &str, preserve_pattern: bool) -> bool {
-    BorderParts::parse(value).is_some_and(|border| {
-        preserve_pattern
-            || border
-                .line_style
-                .is_none_or(|style| matches!(style.as_str(), "none" | "hidden" | "solid"))
-    })
+    BorderParts::parse(value)
+        .is_some_and(|border| preserve_pattern || border.line_style.is_none_or(LineStyle::is_exact))
 }
 
 pub(in crate::engine::css) fn color_side(property: &str) -> Option<usize> {
@@ -84,6 +63,7 @@ pub(in crate::engine::css) fn color_side(property: &str) -> Option<usize> {
 
 impl ComputedStyle {
     pub(in crate::engine::css) fn snap_border_widths(&mut self, scale: f32) {
+        self.drop_unstyled_borders();
         if self.border_width == Edges::ZERO {
             return;
         }
@@ -156,16 +136,8 @@ impl ComputedStyle {
         else {
             return;
         };
-        // Pattern rasterization remains a separate feature; preserve the existing
-        // solid painting for non-none styles while resetting omitted color correctly.
-        let width = if line_style
-            .as_deref()
-            .is_none_or(|v| matches!(v, "none" | "hidden"))
-        {
-            Length::Px(0.0)
-        } else {
-            width.unwrap_or(Length::Px(3.0))
-        };
+        let width = width.unwrap_or(Length::Px(3.0));
+        let line_style = line_style.unwrap_or_default();
         let color = color.unwrap_or(None);
         if let Some(side) = color_side(property) {
             match side {
@@ -175,8 +147,10 @@ impl ComputedStyle {
                 _ => self.border_width.left = width,
             }
             self.border_colors[side] = color;
+            self.border_styles[side] = line_style;
         } else {
             self.border_width = uniform_edges(width);
+            self.border_styles = [line_style; 4];
             self.border_colors = [color; 4];
         }
     }

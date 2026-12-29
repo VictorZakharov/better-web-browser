@@ -6,6 +6,7 @@ impl MediaClient {
         source_id: u64,
         video_bytes: &[u8],
         audio_bytes: &[u8],
+        retain_from_100ns: u64,
         mut progress: impl FnMut() -> Result<(), String>,
     ) -> Result<(u64, u64, crate::media_protocol::MediaBufferedExtent), String> {
         let encoded_length = encoded_length(video_bytes, audio_bytes, "adaptive append")?;
@@ -24,6 +25,7 @@ impl MediaClient {
             audio_source_id,
             video_length: video_bytes.len() as u64,
             audio_length: audio_bytes.len() as u64,
+            retain_from_100ns,
         })?;
         let answer = self.deliver(
             &[

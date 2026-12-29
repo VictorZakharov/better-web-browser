@@ -8,6 +8,7 @@ pub(super) mod floats;
 mod foreign_object;
 mod frame;
 pub(super) mod margins;
+mod minimum_width;
 pub(super) mod paint_order;
 mod placement;
 mod positioned;

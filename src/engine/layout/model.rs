@@ -379,8 +379,17 @@ pub(super) struct FlexItem {
     pub(super) node: Option<NodeRef>,
     pub(super) anonymous_atoms: Vec<InlineAtom>,
     pub(super) basis: f32,
+    /// The least main size of a row item. Zero where it is not measured.
+    pub(super) minimum: f32,
     pub(super) grow: f32,
     pub(super) shrink: f32,
     pub(super) margin_start_auto: bool,
     pub(super) margin_end_auto: bool,
+}
+
+impl FlexItem {
+    /// The size of the item before it grows or shrinks.
+    pub(super) fn hypothetical(&self) -> f32 {
+        self.basis.max(self.minimum)
+    }
 }

@@ -5,6 +5,7 @@ mod flexible_lengths;
 mod flow;
 mod intrinsic;
 mod item;
+mod minimum;
 
 use super::*;
 use children::AnonymousRun;
@@ -64,6 +65,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 self.layout_flex_column(&items, x, y, width, containing_height, style)
             }
             FlexDirection::Row | FlexDirection::RowReverse => {
+                self.set_row_minimums(&mut items, width, style);
                 self.layout_flex_rows(&items, x, y, width, containing_height, cross, style)
             }
         }
@@ -86,6 +88,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         };
         FlexItem {
             basis,
+            minimum: 0.0,
             grow: style.flex_grow,
             shrink: style.flex_shrink,
             margin_start_auto: style.margin.left == Length::Auto,
@@ -141,13 +144,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         };
         let mut basis =
             specified.unwrap_or(intrinsic_width + insets).max(0.0) + margin.horizontal();
-        if let Some(minimum) = resolve_outer_size(
-            style.min_width.clone(),
-            available_width,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        ) {
+        if let Some(minimum) = self.outer_minimum_width(node, style, available_width, insets) {
             basis = basis.max(minimum + margin.horizontal());
         }
         if let Some(maximum) = resolve_outer_size(

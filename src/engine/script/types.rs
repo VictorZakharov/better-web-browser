@@ -275,6 +275,8 @@ pub enum ScriptMediaCommand {
     AppendAdaptive {
         video_bytes: Vec<u8>,
         audio_bytes: Vec<u8>,
+        /// The page no longer needs anything that ends before this time.
+        retain_from_100ns: u64,
     },
     Reset,
     Reload,

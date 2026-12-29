@@ -131,7 +131,10 @@ fn append_tracks(cursor: &mut Cursor<'_>) -> Result<BrowserMediaMessage, MediaPr
         [video_length, audio_length],
         "adaptive append",
     )?;
+    let retain_from_100ns = cursor.u64()?;
+    checks::seek_position(retain_from_100ns)?;
     Ok(BrowserMediaMessage::AppendTracks {
+        retain_from_100ns,
         request_id,
         source_id,
         video_source_id,

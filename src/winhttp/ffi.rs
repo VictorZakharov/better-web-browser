@@ -25,7 +25,6 @@ pub(super) const WINHTTP_DISABLE_REDIRECTS: u32 = 2;
 pub(super) const WINHTTP_DISABLE_AUTHENTICATION: u32 = 4;
 pub(super) const WINHTTP_DECOMPRESSION_FLAG_GZIP: u32 = 1;
 pub(super) const WINHTTP_DECOMPRESSION_FLAG_DEFLATE: u32 = 2;
-pub(super) const WINHTTP_DECOMPRESSION_FLAG_BROTLI: u32 = 4;
 
 #[link(name = "winhttp")]
 unsafe extern "system" {

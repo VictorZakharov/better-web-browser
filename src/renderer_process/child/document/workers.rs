@@ -45,6 +45,7 @@ pub(super) struct RendererWorkers {
     mailbox_bytes: Arc<AtomicUsize>,
     pending_failures: Vec<(u32, String)>,
     execution_diagnostics: bool,
+    last_event: Option<Instant>,
 }
 
 pub(super) struct WorkerDriveContext<'a> {
@@ -73,7 +74,17 @@ impl RendererWorkers {
             mailbox_bytes: Arc::new(AtomicUsize::new(0)),
             pending_failures: Vec::new(),
             execution_diagnostics,
+            last_event: None,
         }
+    }
+
+    /// When to look for messages again. A worker that has just sent one often sends the next soon,
+    /// and a media player's worker hands over one frame of sound for each answer.
+    pub(super) fn poll_micros(&self) -> u64 {
+        let elapsed = self
+            .last_event
+            .map_or(u64::MAX, |event| event.elapsed().as_micros() as u64);
+        (elapsed / 4).clamp(1_000, 10_000)
     }
 
     pub(super) fn has_work(&self) -> bool {
@@ -109,6 +120,7 @@ impl RendererWorkers {
                 continue;
             }
             delivered = true;
+            self.last_event = Some(Instant::now());
             self.admit_worker_effects(&mut event, connection, document)?;
             if let Some(runtime) = runtime.as_mut() {
                 deliver_worker_event(event, runtime, outcome, document_root);
@@ -217,6 +229,7 @@ impl RendererWorkers {
             creator_secure_context,
             client,
             worker_client,
+            local_script,
         } = action
         else {
             unreachable!("only start actions start a worker");
@@ -242,6 +255,7 @@ impl RendererWorkers {
             creator_secure_context,
             client,
             worker_client,
+            local_script,
             network: self.network_sender.clone(),
             events: self.event_sender.clone(),
             commands: receiver,
@@ -388,6 +402,21 @@ struct WorkerEvent {
     closed: bool,
 }
 
+impl WorkerEvent {
+    /// Whether the page has nothing to learn from it: a worker's timer often only looks around.
+    fn is_empty(&self) -> bool {
+        self.fetch_actions.is_empty()
+            && self.database_actions.is_empty()
+            && self.websocket_actions.is_empty()
+            && self.messages.is_empty()
+            && self.port_events.is_empty()
+            && self.console.is_empty()
+            && self.errors.is_empty()
+            && self.diagnostics.is_empty()
+            && !self.closed
+    }
+}
+
 struct WorkerConfig {
     id: u32,
     url: String,
@@ -398,6 +427,7 @@ struct WorkerConfig {
     creator_secure_context: bool,
     client: crate::fetch::RequestClient,
     worker_client: crate::fetch::RequestClient,
+    local_script: Option<crate::engine::script::LocalWorkerScript>,
     network: mpsc::Sender<WorkerNetworkRequest>,
     events: mpsc::Sender<WorkerEvent>,
     commands: mpsc::Receiver<mailbox::QueuedCommand>,

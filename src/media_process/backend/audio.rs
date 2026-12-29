@@ -18,6 +18,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 
 const PCM_BITS_PER_SAMPLE: u32 = 16;
+const TIMESTAMP_ROUNDING_100NS: i64 = 10_000;
 
 /// Pull-driven allowlisted audio-to-PCM decoder owned by the restricted media process.
 pub(in crate::media_process) enum AudioDecoder {
@@ -99,6 +100,14 @@ impl AudioDecoder {
         }
     }
 
+    /// Decodes earlier samples without returning them. Only fragmented MP4 is appended in parts, and
+    /// that always uses the native decoder.
+    pub(in crate::media_process) fn discard_before(&mut self, position_100ns: u64) {
+        if let Self::Native(decoder) = self {
+            decoder.first_timestamp = position_100ns as i64 - TIMESTAMP_ROUNDING_100NS;
+        }
+    }
+
     pub(in crate::media_process) fn next_sample(&mut self) -> Result<Option<Vec<u8>>, String> {
         match self {
             Self::Native(decoder) => decoder.next_sample(),
@@ -116,6 +125,7 @@ pub(in crate::media_process) struct MfAudioDecoder {
     total_samples: u32,
     maximum_sample_bytes: u64,
     last_timestamp: Option<i64>,
+    first_timestamp: i64,
     _foundation: MediaFoundation,
     _apartment: ComApartment,
 }
@@ -209,6 +219,7 @@ impl MfAudioDecoder {
             total_samples: expected_samples,
             maximum_sample_bytes: MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES as u64,
             last_timestamp: None,
+            first_timestamp: i64::MIN,
             _foundation: foundation,
             _apartment: apartment,
         })
@@ -252,6 +263,9 @@ impl MfAudioDecoder {
                 }
                 self.last_timestamp = Some(timestamp);
                 self.remaining_samples -= 1;
+                if timestamp < self.first_timestamp {
+                    continue;
+                }
                 return copy_sample(&sample, "playback audio", self.maximum_sample_bytes).map(Some);
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {

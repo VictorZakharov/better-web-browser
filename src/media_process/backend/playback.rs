@@ -10,6 +10,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
 };
 
+mod placement;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,8 @@ struct FragmentedVideoPlayback {
     limits: MediaLimits,
     current: usize,
     samples: usize,
+    /// Where playback is: the last seek target or the last decoded frame.
+    position_100ns: Option<u64>,
 }
 
 impl VideoDecoder {
@@ -63,24 +66,50 @@ impl VideoDecoder {
                 limits,
                 current: 0,
                 samples,
+                position_100ns: None,
             }),
         })
     }
 
-    pub(in crate::media_process) fn append(&mut self, next: Self) -> Result<(), String> {
+    /// Adds media, which replaces what is queued for the same time. Returns the size of the
+    /// replaced segments.
+    pub(in crate::media_process) fn append(&mut self, next: Self) -> Result<u64, String> {
         let Decoder::Transform(current) = &mut self.inner else {
             return Err("incremental append requires fragmented H.264 playback".into());
         };
-        let Decoder::Transform(mut next) = next.inner else {
+        let Decoder::Transform(next) = next.inner else {
             return Err("incremental append changed the H.264 playback backend".into());
         };
-        current.samples = current
+        current
             .samples
             .checked_add(next.samples)
             .filter(|samples| *samples <= MAX_MEDIA_DECODED_SAMPLES)
             .ok_or_else(|| "incremental H.264 sample count exceeds worker limits".to_string())?;
-        current.segments.append(&mut next.segments);
-        Ok(())
+        Ok(next
+            .segments
+            .into_iter()
+            .map(|segment| current.place(segment))
+            .sum())
+    }
+
+    /// Drops the segments that were played and end before `position_100ns`. Returns their size.
+    pub(in crate::media_process) fn release_before(&mut self, position_100ns: u64) -> u64 {
+        let Decoder::Transform(playback) = &mut self.inner else {
+            return 0;
+        };
+        let played = playback.segments[..playback.current]
+            .iter()
+            .take_while(|segment| segment.duration_100ns() <= position_100ns)
+            .count();
+        playback.current -= played;
+        playback
+            .segments
+            .drain(..played)
+            .map(|segment| {
+                playback.samples -= segment.samples.len();
+                segment.encoded_bytes as u64
+            })
+            .sum()
     }
 
     pub(in crate::media_process) fn seek(&mut self, position_100ns: u64) -> Result<(), String> {
@@ -105,19 +134,32 @@ impl FragmentedVideoPlayback {
         let index = self
             .segments
             .iter()
-            .position(|segment| segment.duration_100ns() > position_100ns)
+            .position(|segment| segment.contains(position_100ns))
+            .or_else(|| {
+                self.segments
+                    .iter()
+                    .position(|segment| segment.duration_100ns() > position_100ns)
+            })
             .unwrap_or_else(|| self.segments.len().saturating_sub(1));
         self.current = index;
         self.active = None;
-        self.open_current()?.seek(position_100ns)
+        self.position_100ns = None;
+        self.open_current()?.seek(position_100ns)?;
+        self.position_100ns = Some(position_100ns);
+        Ok(())
     }
 
     fn open_current(&mut self) -> Result<&mut TransformVideoDecoder, String> {
         if self.active.is_none() {
-            self.active = Some(TransformVideoDecoder::open(
-                self.segments[self.current].clone(),
-                self.limits,
-            )?);
+            let segment = &self.segments[self.current];
+            let mut decoder = TransformVideoDecoder::open(segment.clone(), self.limits)?;
+            // A segment that replaces what is playing can start before the current position.
+            if let Some(position) = self.position_100ns
+                && segment.start_100ns() < position
+            {
+                decoder.seek(position)?;
+            }
+            self.active = Some(decoder);
         }
         Ok(self.active.as_mut().expect("opened current H.264 segment"))
     }
@@ -125,6 +167,7 @@ impl FragmentedVideoPlayback {
     fn next_frame(&mut self) -> Result<Option<DecodedVideoSample>, String> {
         while self.current < self.segments.len() {
             if let Some(frame) = self.open_current()?.next_frame()? {
+                self.position_100ns = Some(frame.timestamp_100ns.max(0) as u64);
                 return Ok(Some(frame));
             }
             // Retain bounded encoded data for backward seeking, not a native decoder and its

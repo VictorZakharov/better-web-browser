@@ -292,7 +292,7 @@ pub(super) fn resolve_background_length(
         Length::Math(value) => value
             .map_lengths(&|length| viewport.resolve_units(length.clone()))
             .resolve(Some(basis), font_size),
-        Length::Auto => None,
+        Length::Auto | Length::MinContent | Length::MaxContent => None,
         Length::Px(value) => Some(value),
         Length::Percent(value) => Some(basis * value / 100.0),
         Length::Em(value) => Some(font_size * value),

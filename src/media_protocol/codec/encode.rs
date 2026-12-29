@@ -53,11 +53,13 @@ pub(super) fn browser(message: BrowserMediaMessage) -> Result<(u16, Vec<u8>), Me
             audio_source_id,
             video_length,
             audio_length,
+            retain_from_100ns,
         } => append_tracks(
             output,
             [request_id, source_id],
             [video_source_id, audio_source_id],
             [video_length, audio_length],
+            retain_from_100ns,
         ),
         BrowserMediaMessage::AcknowledgeFrame {
             source_id,
@@ -177,6 +179,7 @@ fn append_tracks(
     [request_id, source_id]: [u64; 2],
     sources: [u64; 2],
     lengths: [u64; 2],
+    retain_from_100ns: u64,
 ) -> Result<u16, MediaProtocolError> {
     vec_nonzero_u64s(
         payload,
@@ -190,6 +193,8 @@ fn append_tracks(
     checks::adaptive_sources(sources, lengths, "adaptive append")?;
     vec_u64(payload, lengths[0]);
     vec_u64(payload, lengths[1]);
+    checks::seek_position(retain_from_100ns)?;
+    vec_u64(payload, retain_from_100ns);
     Ok(BROWSER_APPEND_TRACKS)
 }
 

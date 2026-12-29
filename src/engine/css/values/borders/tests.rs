@@ -49,7 +49,7 @@ fn border_width_snapping_is_shared_by_cssom_pseudos_and_dpi_refresh() {
 fn border_width_snapping_keeps_integral_pixels_and_resolves_font_lengths_first() {
     for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
         let dom = dom::parse(
-            "<div style='font-size:20px;border:.3em solid'><div style='border-width:inherit'></div></div>",
+            "<div style='font-size:20px;border:.3em solid'><div style='border-style:solid;border-width:inherit'></div></div>",
         );
         let styles = StyleSet::from_sources_for_media_environment(
             &dom,

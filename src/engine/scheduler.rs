@@ -181,6 +181,15 @@ impl<T> EventLoopScheduler<T> {
         self.tasks.peek().map(|task| task.due)
     }
 
+    /// Returns the source of the task that runs next, if it is due now.
+    pub fn ready_source(&mut self) -> Option<TaskSource> {
+        self.discard_cancelled_front();
+        self.tasks
+            .peek()
+            .filter(|task| task.due <= self.now)
+            .map(|task| task.source)
+    }
+
     /// Returns the deadline for one active task.
     ///
     /// This intentionally performs a linear scan: it supports diagnostics and embedding-layer

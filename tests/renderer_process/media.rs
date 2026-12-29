@@ -10,6 +10,8 @@ use std::time::Duration;
 mod audio_only;
 #[path = "media/cadence.rs"]
 mod cadence;
+#[path = "media/command_burst.rs"]
+mod command_burst;
 #[path = "media/failure.rs"]
 mod failure;
 #[path = "media/flac_source.rs"]
@@ -24,6 +26,8 @@ mod source_fallback;
 mod source_replacement;
 #[path = "media/starvation.rs"]
 mod starvation;
+#[path = "media/track_order.rs"]
+mod track_order;
 #[path = "media/video_only.rs"]
 mod video_only;
 #[path = "media/web_audio.rs"]

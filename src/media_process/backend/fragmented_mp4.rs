@@ -10,6 +10,9 @@ use crate::media_protocol::MediaLimits;
 mod boxes;
 mod fragment;
 mod init;
+mod layout;
+
+pub(in crate::media_process) use layout::FragmentLayout;
 
 const TICKS_PER_SECOND: u64 = 10_000_000;
 
@@ -20,6 +23,8 @@ pub(super) struct VideoTrack {
     pub(super) nal_length_size: usize,
     pub(super) sequence_header: Vec<u8>,
     pub(super) samples: Vec<VideoSample>,
+    /// The size of the append, which counts against the limit of the stream.
+    pub(super) encoded_bytes: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +47,22 @@ impl VideoTrack {
             })
             .max()
             .unwrap_or(0)
+    }
+
+    pub(super) fn start_100ns(&self) -> u64 {
+        self.samples
+            .iter()
+            .map(|sample| sample.timestamp_100ns.max(0) as u64)
+            .min()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn contains(&self, position_100ns: u64) -> bool {
+        self.duration_100ns() > position_100ns
+            && self
+                .samples
+                .iter()
+                .any(|sample| sample.timestamp_100ns.max(0) as u64 <= position_100ns)
     }
 
     pub(super) fn decoded_bytes(&self) -> Result<u64, String> {
@@ -86,6 +107,7 @@ pub(super) fn parse_video(bytes: &[u8], limits: MediaLimits) -> Result<VideoTrac
         nal_length_size: metadata.nal_length_size,
         sequence_header: metadata.sequence_header,
         samples,
+        encoded_bytes: bytes.len(),
     };
     if track.duration_100ns() == 0 || track.duration_100ns() > MAX_MEDIA_DURATION_100NS {
         return Err("fragmented MP4 duration exceeds worker limits".into());

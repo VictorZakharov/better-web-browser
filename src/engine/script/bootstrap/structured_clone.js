@@ -7,6 +7,18 @@
         'Uint16Array','Int16Array','Uint32Array','Int32Array','Float16Array','Float32Array',
         'Float64Array','BigInt64Array','BigUint64Array'].map(name => [name, globalThis[name]]));
     const fail = () => { throw new DOMException('The value could not be cloned', 'DataCloneError'); };
+    // Instances of an author's class are copied as plain objects. Only objects of the platform and
+    // of the language that have no serialization are refused; `structured_clone_interfaces.js`
+    // collects their prototypes after the last interface is defined.
+    // https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal
+    const interfacePrototypes = new Set(), objectPrototype = Object.prototype;
+    const clonePrototypeOf = Object.getPrototypeOf, hasPrototype = Set.prototype.has.call.bind(Set.prototype.has);
+    globalThis.__cloneInterfacePrototypes = interfacePrototypes;
+    const isInterfaceObject = prototype => {
+        for (; prototype && prototype !== objectPrototype; prototype = clonePrototypeOf(prototype))
+            if (hasPrototype(interfacePrototypes, prototype)) return true;
+        return false;
+    };
     const blobSnapshot = globalThis.__blobStructuredCloneSnapshot;
     delete globalThis.__blobStructuredCloneSnapshot;
     const frames = globalThis.__videoFrameCloneBindings;
@@ -154,7 +166,7 @@
             if (value instanceof QuotaExceededError) return { t: 'quota-error', id, m: value.message, q: value.quota, r: value.requested };
             if (value instanceof Error) return { t: 'error', id, n: value.name, m: value.message, s: value.stack };
             const prototype = Object.getPrototypeOf(value);
-            if (prototype !== Object.prototype && prototype !== null) return fail();
+            if (isInterfaceObject(prototype)) return fail();
             const entries = [];
             for (const key of Object.keys(value)) entries.push([key, encode(value[key])]);
             return { t: 'object', id, n: prototype === null, v: entries };

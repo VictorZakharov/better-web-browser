@@ -109,6 +109,14 @@
         }
     };
 
+    // Players that test for encrypted media look at this interface before any request, also for
+    // videos that are not encrypted. No key system is available, so nothing creates one.
+    windowObject.MediaKeySystemAccess = class MediaKeySystemAccess {
+        constructor() { throw new TypeError('Illegal constructor'); }
+        get keySystem() { throw new TypeError('Illegal invocation'); }
+        getConfiguration() { throw new TypeError('Illegal invocation'); }
+        createMediaKeys() { return Promise.reject(new TypeError('Illegal invocation')); }
+    };
     const navigatorUserAgent = host('userAgent');
     const geckoCompatibility = /\bFirefox\/\d/.test(navigatorUserAgent);
     windowObject.navigator = {
@@ -158,6 +166,14 @@
     };
     windowObject.innerWidth = exposedViewportWidth;
     windowObject.innerHeight = exposedViewportHeight;
+    // Pages do not learn the size of the browser's own frame: the window is its viewport.
+    for (const [outer, inner] of [['outerWidth', 'innerWidth'], ['outerHeight', 'innerHeight']])
+        Object.defineProperty(windowObject, outer, {
+            get: () => windowObject[inner], enumerable: true, configurable: true,
+            set: value => Object.defineProperty(windowObject, outer, {
+                value, writable: true, enumerable: true, configurable: true
+            })
+        });
     windowObject.devicePixelRatio = initialDeviceScale;
 
     const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

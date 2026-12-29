@@ -53,6 +53,11 @@ fn close(state: &mut WorkerHostState) {
     state.video_codecs.cancel_all();
 }
 
+/// What `importScripts` throws as a `DOMException`, which only its script side can make.
+fn import_failure(name: &str, message: String) -> JsValue {
+    js_string(serde_json::json!({ "name": name, "message": message }).to_string())
+}
+
 fn import_scripts(args: &[JsValue], state: &mut WorkerHostState) -> JsResult<JsValue> {
     if state.kind == ScriptKind::Module {
         return Err(JsNativeError::typ()
@@ -63,10 +68,13 @@ fn import_scripts(args: &[JsValue], state: &mut WorkerHostState) -> JsResult<JsV
         .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
     let mut scripts = Vec::new();
     for value in urls {
-        let url = resolve_url(&state.source_url, &value).ok_or_else(|| {
-            JsNativeError::typ().with_message(format!("invalid importScripts URL: {value}"))
-        })?;
-        state
+        let Some(url) = resolve_url(&state.source_url, &value) else {
+            return Ok(import_failure(
+                "SyntaxError",
+                format!("invalid importScripts URL: {value}"),
+            ));
+        };
+        let allowed = state
             .policy
             .check_request_with_script(
                 crate::fetch::RequestDestination::Script,
@@ -77,9 +85,11 @@ fn import_scripts(args: &[JsValue], state: &mut WorkerHostState) -> JsResult<JsV
                     parser_inserted: false,
                 }),
             )
-            .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
-        let code = (state.source_loader)(&url, ScriptKind::Classic)
-            .map_err(|error| JsNativeError::error().with_message(error))?;
+            .map_err(|error| error.to_string());
+        let code = match allowed.and_then(|()| (state.source_loader)(&url, ScriptKind::Classic)) {
+            Ok(code) => code,
+            Err(error) => return Ok(import_failure("NetworkError", error)),
+        };
         if state.imported_script_bytes.saturating_add(code.len()) > MAX_SCRIPT_BYTES {
             return Err(JsNativeError::range()
                 .with_message("importScripts exceeded the Worker JavaScript byte limit")

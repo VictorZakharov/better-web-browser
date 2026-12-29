@@ -42,7 +42,7 @@ impl DocumentRuntime {
             .and_then(ScriptRuntime::next_timer_delay)
             .map(wake_micros);
         let runtime_timer = if self.has_post_load_work() {
-            Some(runtime_timer.unwrap_or(0).min(10_000))
+            Some(runtime_timer.unwrap_or(0).min(self.workers.poll_micros()))
         } else {
             runtime_timer
         };

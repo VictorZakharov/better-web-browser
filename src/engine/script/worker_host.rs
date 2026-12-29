@@ -17,6 +17,8 @@ pub type WorkerSourceLoader =
 
 pub(super) struct WorkerHostState {
     pub(super) source_url: String,
+    /// The URL that requests come from: the script's, or the creator's for a `blob:` worker.
+    pub(super) client_url: String,
     pub(super) creator_secure_context: bool,
     pub(super) name: String,
     pub(super) kind: ScriptKind,
@@ -69,6 +71,7 @@ impl WorkerHostState {
         }
         Self {
             source_url: source_url.into(),
+            client_url: source_url.into(),
             creator_secure_context,
             name: name.into(),
             kind,
@@ -193,7 +196,8 @@ fn environment_call(
             let value = argument_string(args, 1)?;
             js_string(resolve_url(&state.source_url, &value).unwrap_or(value))
         }
-        "apiBaseUrl" | "apiOriginUrl" | "workerLocation" => js_string(state.source_url.clone()),
+        "apiBaseUrl" | "workerLocation" => js_string(state.source_url.clone()),
+        "apiOriginUrl" => js_string(state.client_url.clone()),
         "workerName" => js_string(state.name.clone()),
         "hardwareConcurrency" => {
             JsValue::from(super::runtime::platform_info::hardware_concurrency() as f64)

@@ -23,7 +23,7 @@ fn capability_audio_members_are_optional_and_out_of_backend_bounds_are_unsupport
         ];
         Promise.all(configurations.map(audio => navigator.mediaCapabilities.decodingInfo({type:'file',audio})))
         .then(reports => {
-            const expected = [true,true,false,false,false,false,false,false,false,false,true,false,false,false,
+            const expected = [true,true,false,false,false,true,false,false,false,true,true,false,false,false,
                 true,true,false,false,false];
             for(let i=0;i<reports.length;i++) {
                 if(reports[i].supported !== expected[i] || reports[i].smooth || reports[i].powerEfficient)

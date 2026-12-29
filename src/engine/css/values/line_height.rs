@@ -29,7 +29,7 @@ impl LineHeight {
         // Negative literal lengths are invalid; calc() range checking takes place
         // after resolution, where the non-negative range clamps the result.
         let valid = match length {
-            Length::Auto => false,
+            Length::Auto | Length::MinContent | Length::MaxContent => false,
             Length::Px(v)
             | Length::Percent(v)
             | Length::Em(v)

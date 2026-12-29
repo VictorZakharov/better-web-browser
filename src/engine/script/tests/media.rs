@@ -292,6 +292,7 @@ fn unsupported_codecs_and_encrypted_media_fail_closed() {
                 )
             ]).then(() => {
                 results.push('mediaKeys:' + (movie.mediaKeys === null));
+                results.push('interface:' + typeof MediaKeySystemAccess.prototype.getConfiguration);
                 results.push('handler:' + ('onencrypted' in movie));
                 document.getElementById('status').textContent = results.join(',');
             });
@@ -302,7 +303,7 @@ fn unsupported_codecs_and_encrypted_media_fail_closed() {
         dom.elements_named("output").next().unwrap().text_content(),
         concat!(
             "navigator:NotSupportedError,element:NotSupportedError,",
-            "codec:NotSupportedError,mediaKeys:true,handler:true"
+            "codec:NotSupportedError,mediaKeys:true,interface:function,handler:true"
         )
     );
 }

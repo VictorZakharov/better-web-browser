@@ -9,6 +9,7 @@ mod css_math;
 mod edge_cases;
 mod file_input;
 mod flex_columns;
+mod flex_minimums;
 mod flex_sizing;
 mod flex_text;
 mod general;

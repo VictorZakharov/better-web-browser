@@ -52,6 +52,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         if node.element().is_some() && self.styles.get(node).display == Display::Grid {
             return self.intrinsic_content_widths(node, percentage_basis).1;
         }
+        if node.element().is_some()
+            && let Some(width) =
+                self.natural_content_width(node, self.styles.get(node), percentage_basis)
+        {
+            return width;
+        }
         if let Some((width, reads)) = self
             .intrinsic_widths
             .max_content(node.id(), percentage_basis)
@@ -222,13 +228,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             Some(width) if definite => width,
             preferred => intrinsic.max(preferred.unwrap_or(0.0)),
         });
-        if let Some(minimum) = resolve_outer_size(
-            style.min_width.clone(),
-            available_width,
-            style.font_size,
-            insets,
-            style.box_sizing,
-        ) {
+        if let Some(minimum) = self.outer_minimum_width(node, style, available_width, insets) {
             contribution = contribution.max(minimum);
         }
         let maximum_width = if percentage_basis.is_none() && style.max_width.has_percentage() {
@@ -255,6 +255,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     ) -> FlexItem {
         FlexItem {
             basis: self.inline_intrinsic_width(&atoms, available_width),
+            minimum: 0.0,
             grow: 0.0,
             shrink: 1.0,
             margin_start_auto: false,

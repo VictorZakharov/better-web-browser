@@ -16,7 +16,9 @@ use crate::media_process::RendererMediaDecode;
 use crate::renderer_process::child::connection::ChildConnection;
 use crate::renderer_protocol::MediaRuntimeReport;
 pub(super) use async_operations::PendingMediaAction;
+/// Further actions wait for the next turn, so that the page's other work goes on.
 const MAX_MEDIA_ACTIONS_PER_TICK: usize = 32;
+const MAX_WAITING_MEDIA_ACTIONS: usize = 4_096;
 const CLOCK_POLL_MICROS: u64 = 20_000;
 
 pub(super) struct MediaPlayback {
@@ -57,15 +59,9 @@ impl DocumentRuntime {
         }
         let mut processed = 0_usize;
         while !outcome.media_actions.is_empty() {
-            let actions = std::mem::take(&mut outcome.media_actions);
-            processed = processed
-                .checked_add(actions.len())
-                .ok_or_else(|| "media action count overflow".to_string())?;
-            if processed > MAX_MEDIA_ACTIONS_PER_TICK {
-                return Err("document exceeded the bounded media action budget".into());
-            }
-            for action in actions {
-                if self.pending_media_action.is_some() {
+            for action in std::mem::take(&mut outcome.media_actions) {
+                processed += 1;
+                if self.pending_media_action.is_some() || processed > MAX_MEDIA_ACTIONS_PER_TICK {
                     self.pending_async_outcome.media_actions.push(action);
                     continue;
                 }
@@ -82,6 +78,9 @@ impl DocumentRuntime {
                     )?;
                 }
             }
+        }
+        if self.pending_async_outcome.media_actions.len() > MAX_WAITING_MEDIA_ACTIONS {
+            return Err("document exceeded the bounded media action budget".into());
         }
         Ok(())
     }
@@ -116,8 +115,11 @@ impl DocumentRuntime {
     }
 
     pub(super) fn media_timer_micros(&self) -> Option<u64> {
-        if self.pending_media_action.is_some() {
-            return Some(CLOCK_POLL_MICROS);
+        if let Some(pending) = &self.pending_media_action {
+            return Some(pending.poll_micros());
+        }
+        if !self.pending_async_outcome.media_actions.is_empty() {
+            return Some(1_000);
         }
         let playback = self.media.as_ref()?;
         if !playback.playing || playback.ended {
@@ -241,8 +243,8 @@ impl DocumentRuntime {
                 }
                 .into(),
                 encoded_queue_bytes: playback.encoded_bytes,
-                // The worker retains committed segments for seeking. The 8 MiB
-                // queue limit applies to each IPC batch; this cumulative value
+                // The worker retains committed segments for seeking. The
+                // append limit applies to each IPC batch; this cumulative value
                 // is governed by the total encoded-media limit.
                 encoded_queue_limit_bytes: crate::limits::MAX_MEDIA_ENCODED_BYTES as u64,
                 // Frames cross the contained boundary one at a time and are acknowledged before
@@ -269,13 +271,4 @@ impl DocumentRuntime {
 
 fn frame_end(metadata: crate::media_protocol::MediaVideoFrameMetadata) -> u64 {
     (metadata.timestamp_100ns.max(0) as u64).saturating_add(metadata.duration_100ns)
-}
-
-fn supports_media_track(mime_type: &str, essence: &str, codec: &str) -> bool {
-    let mime_type = mime_type.to_ascii_lowercase();
-    mime_type
-        .split(';')
-        .next()
-        .is_some_and(|value| value.trim() == essence)
-        && mime_type.contains(codec)
 }

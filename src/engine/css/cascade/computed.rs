@@ -64,6 +64,7 @@ impl StyleSet {
         if matches!(&node.data, NodeData::Text(_) | NodeData::Cdata(_)) {
             decorate_text(&mut style, parent);
         }
+        style.reset_borders();
         style.root_font_size = root_font_size_for(&self.styles, node, parent);
         user_agent::apply_user_agent_defaults(node, &mut style, parent);
         let declared = |text: Option<String>| {

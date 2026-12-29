@@ -161,6 +161,7 @@ impl ChildConnection {
         source_id: u64,
         video_bytes: &[u8],
         audio_bytes: &[u8],
+        retain_from_100ns: u64,
     ) -> Result<(), String> {
         let media = self
             .media
@@ -174,6 +175,7 @@ impl ChildConnection {
                     source_id,
                     &video_bytes,
                     &audio_bytes,
+                    retain_from_100ns,
                     || Ok(()),
                 ))
             },

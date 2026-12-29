@@ -19,10 +19,13 @@
     };
     trustedTypesHooks.report = init => setTimeout(() => target.dispatchEvent(markTrusted(
         new SecurityPolicyViolationEvent('securitypolicyviolation', init))), 0);
+    const origin = globalThis.__urlInternals.origin();
+    Object.defineProperty(self, 'origin', { configurable: true, enumerable: true, get: () => origin });
     self.close = () => host('workerClose');
     self.importScripts = (...urls) => {
         const sources = JSON.parse(String(host('workerImportScripts', JSON.stringify(
             urls.map(url => String(trustedText('TrustedScriptURL', url, 'WorkerGlobalScope importScripts')))))));
+        if (!Array.isArray(sources)) throw new DOMException(sources.message, sources.name);
         for (const source of sources) host('runWorkerScript', source.code, source.url);
     };
     self.__dispatchWorkerMessage = serialized => {

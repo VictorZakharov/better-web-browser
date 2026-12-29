@@ -104,6 +104,9 @@
         }
         get nodeType() { return this.__nodeType; }
         get nodeName() { return this.__nodeName; }
+        // Attributes and character data override this pair.
+        get nodeValue() { return null; }
+        set nodeValue(_value) {}
         get ownerDocument() { return wrap(host('ownerDocument', nodeId(this))); }
         get baseURI() { return this.ownerDocument?.baseURI || null; }
         get parentNode() { return linkedNode(this, 'parent'); }

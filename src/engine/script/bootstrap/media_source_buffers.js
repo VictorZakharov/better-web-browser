@@ -14,6 +14,10 @@
         }
     }
 
+    // Live players append single audio frames and wait for each one.
+    const MAX_EARLY_AUDIO_BYTES = 16 * 1024;
+    const OVERLAP_TOLERANCE_SECONDS = 0.001;
+
     class SourceBuffer extends EventTarget {
         constructor(parent, type) {
             super();
@@ -24,42 +28,76 @@
             this.__reservedBytes = 0;
             this.__hasMediaData = false;
             this.__completeBytes = 0;
+            // Complete bytes whose append was confirmed before the other track let decoding start.
+            this.__acceptedBytes = 0;
+            this.__acceptedEnd = 0;
             this.__initializationLength = 0;
             this.__initializationBytes = null;
             this.__ranges = [];
+            // Confirmed to the page, but still on the way to the decoder.
+            this.__earlyRanges = [];
+            // An append that starts once the decoder has taken the earlier data.
+            this.__waitingUpdate = null;
             this.__operation = 0;
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
             this.updating = false;
-            this.mode = 'segments';
-            this.timestampOffset = 0;
+            this.__mode = 'segments';
+            this.__sequence = new FragmentSequence();
+            this.__timestampOffset = 0;
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
         }
         get buffered() {
             this.__requireAttached();
-            return new TimeRanges(timeRangesConstructionToken, this.__ranges);
+            return new TimeRanges(timeRangesConstructionToken,
+                mergeMediaRanges([...this.__ranges, ...this.__earlyRanges]));
+        }
+        get mode() { return this.__mode; }
+        set mode(value) {
+            value = String(value);
+            if (value !== 'segments' && value !== 'sequence') return;
+            this.__requireAttached();
+            if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
+            if (this.__parent.readyState === 'ended') this.__parent.__reopen();
+            if (value === 'sequence') this.__sequence.continueFromEnd();
+            this.__mode = value;
+        }
+        get timestampOffset() { return this.__timestampOffset; }
+        set timestampOffset(value) {
+            value = Number(value);
+            if (!Number.isFinite(value)) throw new TypeError('timestampOffset must be finite');
+            this.__requireAttached();
+            if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
+            this.__timestampOffset = value;
+            if (this.__mode === 'sequence') this.__sequence.start = value;
         }
         appendBuffer(value) {
             this.__prepareUpdate();
             if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
-            const bytes = copyMediaBytes(value);
+            let bytes = copyMediaBytes(value);
             if (!bytes) throw new TypeError('appendBuffer requires an ArrayBuffer or view');
+            this.__parent.__evictPlayed(bytes.byteLength);
             this.__parent.__reserve(bytes.byteLength);
             this.__reservedBytes += bytes.byteLength;
+            const appended = bytes;
             this.__beginUpdate(() => {
+                this.__reservedBytes -= bytes.byteLength;
+                bytes = this.__withoutRepeatedInitialization(bytes);
+                this.__parent.__release(appended.byteLength - bytes.byteLength);
                 this.__chunks.push(bytes);
                 this.__bytes += bytes.byteLength;
-                this.__reservedBytes -= bytes.byteLength;
                 const parsed = completeMediaSegmentPrefix(this.__materialize());
                 if (parsed.invalid) throw new DOMException(
                     'The appended ISO-BMFF byte stream is invalid',
                     'InvalidStateError'
                 );
+                const known = this.__completeBytes;
                 this.__completeBytes = parsed.length;
                 this.__initializationLength = parsed.initializationLength;
                 this.__hasMediaData = parsed.hasMediaData;
-            }, true);
+                this.__placeFrom(known);
+            }, appended);
         }
         abort() {
             this.__requireOpen();
@@ -77,15 +115,18 @@
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
             this.updating = false;
-            this.__parent.__release(this.__reservedBytes + this.__bytes);
+            const accepted = this.__materialize().slice(0, this.__acceptedBytes);
+            const parsed = completeMediaSegmentPrefix(accepted);
+            this.__parent.__release(this.__reservedBytes + this.__bytes - accepted.byteLength);
             this.__reservedBytes = 0;
-            this.__chunks = [];
-            this.__bytes = 0;
-            this.__completeBytes = 0;
-            this.__initializationLength = 0;
-            this.__hasMediaData = false;
+            this.__chunks = accepted.byteLength ? [accepted] : [];
+            this.__bytes = accepted.byteLength;
+            this.__completeBytes = parsed.length;
+            this.__initializationLength = parsed.initializationLength;
+            this.__hasMediaData = parsed.hasMediaData;
             this.appendWindowStart = 0;
             this.appendWindowEnd = Infinity;
+            if (this.__mode === 'sequence') this.__sequence.continueFromEnd();
             if (wasUpdating) {
                 queueMediaEvent(this, 'abort');
                 queueMediaEvent(this, 'updateend');
@@ -102,17 +143,12 @@
                 throw new TypeError('remove requires an increasing finite time range');
             this.__prepareUpdate();
             this.__beginUpdate(() => {
-                this.__ranges = this.__ranges.flatMap(([rangeStart, rangeEnd]) => {
-                    if (end <= rangeStart || start >= rangeEnd) return [[rangeStart, rangeEnd]];
-                    const ranges = [];
-                    if (start > rangeStart) ranges.push([rangeStart, Math.min(start, rangeEnd)]);
-                    if (end < rangeEnd) ranges.push([Math.max(end, rangeStart), rangeEnd]);
-                    return ranges;
-                });
-                if (!this.__ranges.length) {
+                this.__ranges = cutMediaRanges(this.__ranges, start, end);
+                this.__earlyRanges = cutMediaRanges(this.__earlyRanges, start, end);
+                if (!this.__ranges.length && !this.__earlyRanges.length) {
                     this.__parent.__release(this.__bytes);
                     this.__chunks = [];
-                    this.__bytes = 0;
+                    this.__bytes = this.__acceptedBytes = 0;
                     this.__hasMediaData = false;
                 }
                 this.__parent.__bufferedChanged();
@@ -127,19 +163,25 @@
                 throw new DOMException('The media type is not supported', 'NotSupportedError');
             this.__type = type;
         }
-        __beginUpdate(apply, append = false) {
+        __beginUpdate(apply, appended = null) {
+            const append = appended !== null;
             this.updating = true;
             this.__updatingAppend = append;
             const operation = ++this.__operation;
             queueMediaEvent(this, 'updatestart');
-            queueMediaTask(() => {
+            const run = () => {
                 if (operation !== this.__operation || !this.updating) return;
+                if (append && this.__needsNewBatch(appended)) {
+                    this.__waitingUpdate = run;
+                    return;
+                }
                 try {
                     apply();
                     if (append && this.__hasMediaData) {
                         // Coded-frame acceptance is asynchronous. updateend must observe the
                         // worker-acknowledged range, not merely a copy into the transfer queue.
                         this.__awaitingCommit = true;
+                        this.__acceptEarly(operation);
                         queueMicrotask(() => this.__parent.__maybeCommit());
                         return;
                     }
@@ -151,7 +193,60 @@
                     this.__finishUpdate(operation, 'error');
                 }
                 this.__parent.__maybeCommit();
-            });
+            };
+            queueMediaTask(run);
+        }
+        // The decoder gets confirmed appends in one piece, which can have only one initialization
+        // segment. Some players send theirs with every append: drop the copies.
+        __withoutRepeatedInitialization(bytes) {
+            const length = this.__startsInitialization(bytes)
+                && completeMediaSegmentPrefix(bytes).initializationLength;
+            return length && this.__isInitialization(bytes.subarray(0, length))
+                ? bytes.slice(length) : bytes;
+        }
+        // Whether an append must wait until the decoder has taken the earlier data. A new
+        // initialization segment describes only what follows it, and frames that overlap earlier
+        // ones replace them. Nothing is taken before both tracks have started, so do not wait then.
+        __needsNewBatch(bytes) {
+            if (!this.__parent.__loadedState || !this.__acceptedBytes) return false;
+            if (this.__startsInitialization(bytes)) {
+                const length = completeMediaSegmentPrefix(bytes).initializationLength;
+                if (!length || !this.__isInitialization(bytes.subarray(0, length))) return true;
+            }
+            const range = audioFragmentRange(
+                this.__initializationLength ? this.__materialize() : this.__initializationBytes, bytes);
+            const start = this.__mode === 'sequence' && this.__sequence.start !== null
+                ? this.__sequence.start : range && range[0] + this.__timestampOffset;
+            return Boolean(range) && start < this.__acceptedEnd - OVERLAP_TOLERANCE_SECONDS;
+        }
+        __startsInitialization(bytes) {
+            return this.__acceptedBytes > 0 && this.__bytes === this.__completeBytes
+                && bytes.byteLength >= 8
+                && ['ftyp', 'moov'].includes(String.fromCharCode(...bytes.subarray(4, 8)));
+        }
+        __isInitialization(bytes) {
+            const known = this.__initializationLength
+                ? this.__materialize().subarray(0, this.__initializationLength)
+                : this.__initializationBytes;
+            return known?.byteLength === bytes.byteLength
+                && known.every((byte, index) => byte === bytes[index]);
+        }
+        // On a busy page the worker's answer takes longer than a frame of sound lasts. A small audio
+        // append is confirmed from its headers instead, and joins the others on their way.
+        __acceptEarly(operation) {
+            const pending = this.__completeBytes - this.__acceptedBytes;
+            if (!this.__parent.__loadedState || mediaTrackKind(this.__type) !== 'audio'
+                || pending > MAX_EARLY_AUDIO_BYTES
+                || this.appendWindowStart > 0 || this.appendWindowEnd !== Infinity) return;
+            const bytes = this.__materialize().slice(0, this.__completeBytes);
+            const range = audioFragmentRange(
+                this.__initializationLength ? bytes : this.__initializationBytes || bytes,
+                bytes.slice(this.__acceptedBytes));
+            if (!range) return;
+            this.__earlyRanges = mergeMediaRanges([...this.__earlyRanges, range]);
+            this.__acceptedBytes = this.__completeBytes;
+            this.__acceptedEnd = range[1];
+            this.__finishUpdate(operation);
         }
         __finishUpdate(operation, event = 'update') {
             if (operation !== this.__operation || !this.updating) return;
@@ -174,6 +269,19 @@
                 throw new DOMException('The MediaSource is closed', 'InvalidStateError');
             if (this.__parent.readyState === 'ended') this.__parent.__reopen();
         }
+        // Moves the fragments behind `start` to their place on the timeline.
+        __placeFrom(start) {
+            const sequence = this.__mode === 'sequence';
+            if (start === this.__completeBytes) return;
+            const bytes = this.__materialize();
+            moveFragments(this.__initializationLength ? bytes : this.__initializationBytes || bytes,
+                bytes.subarray(start, this.__completeBytes), fragment => {
+                    const offset = this.__sequence.place(fragment, this.__timestampOffset, sequence);
+                    if (sequence) this.__timestampOffset = offset;
+                    return offset;
+                });
+            this.__chunks = [bytes];
+        }
         __materialize() { return concatMediaBytes(this.__chunks); }
         __requireAttached() {
             if (![...this.__parent.sourceBuffers].includes(this))
@@ -184,9 +292,11 @@
             this.__operation++;
             this.updating = this.__awaitingCommit = this.__updatingAppend = false;
             this.__parent.__release(this.__bytes + this.__reservedBytes);
-            this.__bytes = this.__reservedBytes = this.__completeBytes = this.__initializationLength = 0;
+            this.__bytes = this.__reservedBytes = this.__completeBytes = this.__acceptedBytes = 0;
+            this.__initializationLength = 0;
             this.__chunks = [];
             this.__ranges = [];
+            this.__earlyRanges = [];
             this.__initializationBytes = null;
             this.__hasMediaData = false;
             if (updating) {
@@ -208,23 +318,18 @@
             this.__parent.__release(ready.byteLength);
             this.__chunks = pending.byteLength ? [pending] : [];
             this.__bytes = pending.byteLength;
-            this.__completeBytes = 0;
+            this.__completeBytes = this.__acceptedBytes = 0;
             this.__initializationLength = 0;
             this.__hasMediaData = false;
+            if (this.__waitingUpdate) queueMediaTask(this.__waitingUpdate);
+            this.__waitingUpdate = null;
             return transfer;
         }
         __setBuffered(start, end) {
             start = Math.max(Number(start) || 0, this.appendWindowStart);
             end = Math.min(Number(end) || 0, this.appendWindowEnd);
-            if (end > start) {
-                const merged = [];
-                for (const range of [...this.__ranges, [start, end]].sort((a, b) => a[0] - b[0])) {
-                    const previous = merged[merged.length - 1];
-                    if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
-                    else merged.push([...range]);
-                }
-                this.__ranges = merged;
-            }
+            if (end > start) this.__ranges = mergeMediaRanges([...this.__ranges, [start, end]]);
+            if (!this.__acceptedBytes) this.__earlyRanges = [];
             this.__parent.__bufferedChanged();
         }
     }

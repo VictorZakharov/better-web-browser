@@ -80,6 +80,7 @@ impl ComputedStyle {
                 left: Length::Auto,
             },
             border_width: Edges::ZERO,
+            border_styles: [LineStyle::None; 4],
             border_colors: [None; 4],
             border_radius: Length::Px(0.0),
             top: Length::Auto,

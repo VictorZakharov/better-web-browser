@@ -43,6 +43,8 @@ pub(in crate::engine::css) fn serialize_computed_length(value: Length, font_size
 pub(in crate::engine::css) fn serialize_length(value: Length) -> String {
     match value {
         Length::Auto => return "auto".to_string(),
+        Length::MinContent => return "min-content".to_string(),
+        Length::MaxContent => return "max-content".to_string(),
         Length::Math(value) => return value.css_text(),
         Length::Px(value) => return serialize_px(value),
         _ => {}

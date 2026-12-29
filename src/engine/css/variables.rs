@@ -132,6 +132,13 @@ pub(super) fn apply_scoped_declaration(
     }
 }
 
+impl ComputedStyle {
+    /// Replaces each `var()` with this element's value. None when one has neither value nor fallback.
+    pub(crate) fn resolve_variables(&self, value: &str) -> Option<String> {
+        substitute_variables(value, &self.custom_properties)
+    }
+}
+
 pub(super) fn substitute_variables(
     value: &str,
     custom_properties: &HashMap<String, String>,

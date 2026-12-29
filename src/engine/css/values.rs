@@ -1,6 +1,8 @@
 //! Computed CSS value types and inherited/initial style state.
 
 pub(crate) mod animations;
+pub(super) mod border_styles;
+pub(crate) use border_styles::LineStyle;
 pub(super) mod border_widths;
 pub(super) mod borders;
 pub(crate) mod box_shadow;
@@ -47,6 +49,9 @@ pub(crate) mod svg_paint;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Length {
     Auto,
+    /// Only `min-width` accepts this and `MaxContent` so far.
+    MinContent,
+    MaxContent,
     Px(f32),
     Percent(f32),
     Em(f32),
@@ -290,6 +295,8 @@ pub struct ComputedStyle {
     pub scroll_margin: Edges,
     pub scroll_padding: Edges,
     pub border_width: Edges,
+    /// Top, right, bottom, left.
+    pub(crate) border_styles: [LineStyle; 4],
     /// Top, right, bottom, left; None is the computed `currentcolor` keyword.
     pub border_colors: [Option<Color>; 4],
     pub border_radius: Length,

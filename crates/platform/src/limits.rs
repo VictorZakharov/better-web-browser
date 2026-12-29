@@ -209,12 +209,17 @@ pub const MAX_MEDIA_DECODED_FRAME_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_MEDIA_DECODED_AUDIO_SAMPLE_BYTES: usize = 1024 * 1024;
 pub const MAX_MEDIA_DECODED_AUDIO_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MEDIA_ENCODED_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+/// One append to a stream. A player sends a whole segment at once, and ten seconds of 1080p video
+/// take 10 MiB or more. See ADR 0007 for the memory that this can use.
+pub const MAX_MEDIA_APPEND_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_MEDIA_DECODED_FRAMES: usize = 4;
 /// Decoded samples are consumed immediately, but cumulative counters are still bounded so hostile
 /// inputs cannot keep a worker decoding an effectively infinite timeline.
 pub const MAX_MEDIA_DECODED_SAMPLES: usize = 16_384;
 pub const MAX_MEDIA_DECODED_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_MEDIA_DURATION_100NS: u64 = 60 * 60 * 10_000_000;
+/// Rejects senseless timestamps. Live streams that can be rewound run for days, and only the byte
+/// and sample limits above bound what a stream holds.
+pub const MAX_MEDIA_DURATION_100NS: u64 = 7 * 24 * 60 * 60 * 10_000_000;
 pub const MAX_MEDIA_DECODER_CANDIDATES: usize = 64;
 pub const MEDIA_PROCESS_MEMORY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 pub const MEDIA_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);

@@ -17,6 +17,8 @@ pub enum ScriptWorkerAction {
         creator_secure_context: bool,
         client: crate::fetch::RequestClient,
         worker_client: crate::fetch::RequestClient,
+        /// Set for a `blob:` worker, whose script never goes through the network.
+        local_script: Option<LocalWorkerScript>,
     },
     PostMessage {
         id: u32,
@@ -40,6 +42,16 @@ pub enum ScriptWorkerAction {
         client: crate::fetch::RequestClient,
         payload: String,
     },
+}
+
+/// The script of a worker that was made from a `blob:` URL.
+///
+/// Such a worker has its creator's policy and origin, so its requests are made as the creator's.
+/// https://html.spec.whatwg.org/multipage/browsers.html#determining-navigation-params-policy-container
+#[derive(Debug, Clone)]
+pub struct LocalWorkerScript {
+    pub source: String,
+    pub policy: std::sync::Arc<crate::fetch::csp::PolicyContainer>,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +111,20 @@ fn start_worker(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
         .worker_identifiers
         .borrow_mut()
         .allocate(state.document.id())?;
-    let worker_client = worker_client(state, id)?;
+    let local_script = args
+        .get(3)
+        .is_some_and(JsValue::to_boolean)
+        .then(|| argument_string(args, 4))
+        .transpose()?
+        .map(|source| LocalWorkerScript {
+            source,
+            policy: state.policy.clone(),
+        });
+    let worker_client = if local_script.is_some() {
+        state.fetch_client
+    } else {
+        worker_client(state, id)?
+    };
     state
         .pending_worker_actions
         .push(ScriptWorkerAction::Start {
@@ -116,6 +141,7 @@ fn start_worker(args: &[JsValue], state: &mut HostState) -> JsResult<JsValue> {
             creator_secure_context: is_secure_unembedded_context(state),
             client: state.fetch_client,
             worker_client,
+            local_script,
         });
     Ok(JsValue::from(id))
 }

@@ -62,10 +62,13 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/activation.js"),
     include_str!("bootstrap/media_types.js"),
     include_str!("bootstrap/media.js"),
+    include_str!("bootstrap/media_playback.js"),
     include_str!("bootstrap/media_text_tracks.js"),
     include_str!("bootstrap/media_audio_tracks.js"),
     include_str!("bootstrap/media_video_tracks.js"),
     include_str!("bootstrap/media_webvtt.js"),
+    include_str!("bootstrap/media_source_fragments.js"),
+    include_str!("bootstrap/media_source_sequence.js"),
     include_str!("bootstrap/media_source_buffers.js"),
     include_str!("bootstrap/media_source.js"),
     include_str!("bootstrap/media_lifecycle.js"),
@@ -150,6 +153,9 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/xml_serializer.js"),
     include_str!("bootstrap/document_writes.js"),
     include_str!("bootstrap/document_streams.js"),
+    include_str!("bootstrap/xpath_parser.js"),
+    include_str!("bootstrap/xpath_values.js"),
+    include_str!("bootstrap/xpath.js"),
     include_str!("bootstrap/window.js"),
     include_str!("bootstrap/document_lifecycle.js"),
     include_str!("bootstrap/ranges.js"),
@@ -338,6 +344,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/workers.js"),
     include_str!("bootstrap/url_cleanup.js"),
     include_str!("bootstrap/module_promise.js"),
+    include_str!("bootstrap/structured_clone_interfaces.js"),
     r#"
     if (!delete globalThis.__hostCall)
         throw new Error('Could not remove the native browser bridge from Window');

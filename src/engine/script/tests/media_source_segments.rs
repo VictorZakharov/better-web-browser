@@ -317,6 +317,7 @@ fn adaptive_media_source_sends_later_segments_as_bounded_appends() {
             ScriptMediaCommand::AppendAdaptive {
                 video_bytes,
                 audio_bytes,
+                ..
             } => Some((video_bytes, audio_bytes)),
             _ => None,
         })
@@ -353,6 +354,7 @@ fn adaptive_media_source_sends_later_segments_as_bounded_appends() {
             ScriptMediaCommand::AppendAdaptive {
                 video_bytes,
                 audio_bytes,
+                ..
             } => {
                 assert!(
                     video_bytes.is_empty(),

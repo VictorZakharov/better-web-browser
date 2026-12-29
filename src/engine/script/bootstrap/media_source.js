@@ -1,7 +1,14 @@
     // A deliberately bounded Media Source implementation. It supports the two SourceBuffer
     // configurations required by MSE: one muxed buffer, or separate video and audio buffers.
     // Complete encoded media segments cross the contained-media boundary as bounded batches.
-    const MAX_MEDIA_SOURCE_BYTES = 8 * 1024 * 1024;
+    // `MAX_MEDIA_APPEND_BYTES` of the decoder process: one whole segment of high-quality video.
+    const MAX_MEDIA_SOURCE_BYTES = 24 * 1024 * 1024;
+    // The decoder process holds at most 64 MiB of a stream. Played media is dropped before that,
+    // except for what a viewer is likely to go back to.
+    const MAX_DECODER_BYTES = 60 * 1024 * 1024;
+    const PLAYED_BYTES_BEFORE_EVICTION = 40 * 1024 * 1024;
+    const PLAYED_SECONDS_BEFORE_EVICTION = 90;
+    const PLAYED_SECONDS_KEPT = 30;
     const objectUrlEntries = new Map();
     const mediaSourceForElement = new WeakMap();
     let nextObjectUrl = 1;
@@ -121,6 +128,9 @@
             this.__encodedBytes = 0;
             this.__committing = false;
             this.__commitBuffers = [];
+            // The batches that the decoder holds, oldest first: `{ end, bytes }`.
+            this.__decoderBatches = [];
+            this.__sentBytes = 0;
             this.__loadedState = false;
             this.__pendingPlayback = [];
         }
@@ -202,7 +212,7 @@
                 throw new DOMException('A complete supported SourceBuffer configuration is required', 'NotSupportedError');
             this.readyState = 'ended';
             this.__setDuration(Math.max(0, ...[...this.sourceBuffers].flatMap(buffer =>
-                buffer.__ranges.map(range => range[1]))));
+                [...buffer.__ranges, ...buffer.__earlyRanges].map(range => range[1]))));
             this.__bufferedChanged();
             queueMediaEvent(this, 'sourceended');
         }
@@ -247,6 +257,8 @@
             // MSE coded-frame processing may grow duration, but must never shrink it.
             this.__setDuration(Number.isNaN(this.__duration) ? end : Math.max(this.__duration, end));
             const tracks = buffered || [[0, end], [0, end]];
+            this.__decoderBatches.push({ end: Math.max(tracks[0][1], tracks[1][1]), bytes: this.__sentBytes });
+            this.__sentBytes = 0;
             for (const buffer of this.sourceBuffers) {
                 const kind = mediaTrackKind(buffer.__type);
                 const range = kind === 'video' ? tracks[0] : kind === 'audio' ? tracks[1]
@@ -254,6 +266,7 @@
                 if (range[1] > range[0]) buffer.__setBuffered(range[0], range[1]);
             }
         }
+        __cancelPlayback() { this.__pendingPlayback = []; }
         __requestPlayback(requestId, volumeMillis) {
             if (deferSeekingPlayback(this.__element, requestId)) return;
             if (this.__loadedState) {
@@ -265,14 +278,47 @@
         }
         __reserve(bytes) {
             const next = this.__encodedBytes + Number(bytes);
-            if (!Number.isSafeInteger(next) || next > MAX_MEDIA_SOURCE_BYTES)
+            if (!Number.isSafeInteger(next) || next > MAX_MEDIA_SOURCE_BYTES
+                || next + this.__decoderBytes() > MAX_DECODER_BYTES)
                 throw new DOMException('The MediaSource encoded-byte budget was exceeded', 'QuotaExceededError');
             this.__encodedBytes = next;
+        }
+        __decoderBytes() {
+            return this.__decoderBatches.reduce((sum, batch) => sum + batch.bytes, this.__sentBytes);
+        }
+        // https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-eviction
+        __evictPlayed(newBytes) {
+            if (!this.__element) return;
+            const position = mediaStateFor(this.__element).currentTime;
+            const end = position - PLAYED_SECONDS_KEPT;
+            if (end <= 0 || this.__retainedFrom() >= end) return;
+            if (this.__decoderBytes() + newBytes <= PLAYED_BYTES_BEFORE_EVICTION
+                && this.__retainedFrom() >= position - PLAYED_SECONDS_BEFORE_EVICTION) return;
+            for (const buffer of this.sourceBuffers)
+                buffer.__ranges = cutMediaRanges(buffer.__ranges, 0, end);
+            this.__retainedFrom();
+            this.__bufferedChanged();
+        }
+        // Everything before this time has been removed from every buffer.
+        __retainedFrom() {
+            const buffers = [...this.sourceBuffers];
+            const start = buffers.length && buffers.every(buffer => buffer.__ranges.length)
+                ? Math.min(...buffers.map(buffer => buffer.__ranges[0][0])) : 0;
+            this.__decoderBatches = this.__decoderBatches.filter(batch => batch.end > start);
+            return start;
         }
         __release(bytes) { this.__encodedBytes = Math.max(0, this.__encodedBytes - Number(bytes)); }
         __finishCommit(event = 'update') {
             for (const [buffer, operation] of this.__commitBuffers.splice(0))
                 buffer.__finishUpdate(operation, event);
+        }
+        // Decoding starts with both tracks. A player may append the second one only after the first
+        // one's `updateend`, so do not hold that back unless the other append is under way.
+        __acceptFirstTrack(buffer) {
+            if (!buffer.__awaitingCommit
+                || [...this.sourceBuffers].some(other => other !== buffer && other.updating)) return;
+            buffer.__acceptedBytes = buffer.__completeBytes;
+            buffer.__finishUpdate(buffer.__operation);
         }
         __maybeCommit(force = false) {
             if (this.__committing || !this.__element)
@@ -282,9 +328,13 @@
             const muxed = populated.length === 1 && mediaTrackKind(populated[0].__type) === 'muxed';
             const video = populated.find(buffer => mediaTrackKind(buffer.__type) === 'video');
             const audio = populated.find(buffer => mediaTrackKind(buffer.__type) === 'audio');
-            if (!muxed && !this.__loadedState && !(video && audio)) return false;
+            if (!muxed && !this.__loadedState && !(video && audio)) {
+                this.__acceptFirstTrack(populated[0]);
+                return false;
+            }
             this.__committing = true;
-            this.__commitBuffers = populated.map(buffer => [buffer, buffer.__operation]);
+            this.__commitBuffers = populated.filter(buffer => buffer.__awaitingCommit)
+                .map(buffer => [buffer, buffer.__operation]);
             if (muxed) {
                 if (this.__loadedState) {
                     this.__committing = false;
@@ -302,10 +352,11 @@
                 const audioBytes = audio ? audio.__takeBytes() : new Uint8Array();
                 const videoType = [...this.sourceBuffers].find(buffer => mediaTrackKind(buffer.__type) === 'video')?.__type || '';
                 const audioType = [...this.sourceBuffers].find(buffer => mediaTrackKind(buffer.__type) === 'audio')?.__type || '';
+                this.__sentBytes = videoBytes.byteLength + audioBytes.byteLength;
                 try {
                     mediaCommand(this.__element, 0,
                         this.__loadedState ? 'append-adaptive' : 'commit-adaptive',
-                        videoType, videoBytes, audioType, audioBytes);
+                        videoType, videoBytes, audioType, audioBytes, this.__retainedFrom());
                 } finally {
                     releaseInternalMediaBytes(videoBytes);
                     releaseInternalMediaBytes(audioBytes);
