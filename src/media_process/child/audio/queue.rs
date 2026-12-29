@@ -16,6 +16,8 @@ const MAX_LEAD_IN_BYTES: usize = 32 * 1024;
 
 pub(super) struct AudioDecoderQueue {
     segments: Vec<AudioSegment>,
+    /// The first segment that the open decoder covers.
+    current: usize,
     /// The first segment that no decoder has read yet.
     next: usize,
     open: Option<AudioDecoder>,
@@ -60,6 +62,7 @@ impl AudioDecoderQueue {
     pub(super) fn new(bytes: Vec<u8>, report: AudioTrackReport) -> Result<Self, String> {
         let mut queue = Self {
             segments: Vec::new(),
+            current: 0,
             next: 0,
             open: None,
             codec: report.audio_codec,
@@ -90,6 +93,20 @@ impl AudioDecoderQueue {
             end_100ns: report.duration_100ns,
         });
         Ok(())
+    }
+
+    /// Drops the segments that were played and end before `position_100ns`. Returns their size.
+    pub(super) fn release_before(&mut self, position_100ns: u64) -> u64 {
+        let played = self.segments[..self.current]
+            .iter()
+            .take_while(|segment| segment.end_100ns <= position_100ns)
+            .count();
+        self.current -= played;
+        self.next -= played;
+        self.segments
+            .drain(..played)
+            .map(|segment| segment.bytes.len() as u64)
+            .sum()
     }
 
     pub(super) const fn sample_rate(&self) -> u32 {
@@ -164,6 +181,7 @@ impl AudioDecoderQueue {
             decoder.discard_before(segment.start_100ns);
         }
         self.open = Some(decoder);
+        self.current = first;
         self.next = end;
         Ok(true)
     }

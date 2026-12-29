@@ -32,6 +32,10 @@ enum AudioCommand {
         report: AudioTrackReport,
         reply: AppendReply,
     },
+    ReleaseBefore {
+        position_100ns: u64,
+        reply: SyncSender<u64>,
+    },
     Shutdown,
 }
 
@@ -112,6 +116,21 @@ impl AudioPlayback {
         result
             .recv_timeout(crate::limits::MEDIA_COMMAND_TIMEOUT)
             .map_err(|error| format!("media audio append timed out: {error}"))?
+    }
+
+    /// Frees played audio that ends before the position. Returns its encoded size.
+    pub(super) fn release_before(&self, position_100ns: u64) -> u64 {
+        let (reply, result) = mpsc::sync_channel(1);
+        let command = AudioCommand::ReleaseBefore {
+            position_100ns,
+            reply,
+        };
+        if self.commands.send(command).is_err() {
+            return 0;
+        }
+        result
+            .recv_timeout(crate::limits::MEDIA_COMMAND_TIMEOUT)
+            .unwrap_or(0)
     }
 
     fn request(
@@ -218,6 +237,12 @@ impl AudioRuntime {
                         self.output.input_appended();
                     });
                     let _ = reply.send(result);
+                }
+                AudioCommand::ReleaseBefore {
+                    position_100ns,
+                    reply,
+                } => {
+                    let _ = reply.send(self.decoder.release_before(position_100ns));
                 }
                 AudioCommand::Shutdown => break,
             }

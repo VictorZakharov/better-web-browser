@@ -77,18 +77,7 @@ use crate::media_process::backend::fragmented_mp4::VideoSample;
 fn queued_segments_retain_encoded_tracks_not_native_decoders() {
     // Metadata-only tracks deliberately have no decodable bitstream: enqueueing must not
     // activate a native transform. The parser validates real tracks before this boundary.
-    let track = VideoTrack {
-        width: 16,
-        height: 16,
-        nal_length_size: 4,
-        sequence_header: Vec::new(),
-        samples: vec![VideoSample {
-            bytes: vec![0, 0, 0, 1, 0],
-            timestamp_100ns: 0,
-            duration_100ns: 333_333,
-            key_frame: true,
-        }],
-    };
+    let track = track_at(0);
     let limits = MediaLimits::default();
     let mut playback = VideoDecoder::open_fragmented(track.clone(), limits).unwrap();
     for _ in 0..127 {
@@ -105,4 +94,43 @@ fn queued_segments_retain_encoded_tracks_not_native_decoders() {
         playback.active.is_none(),
         "queued segments opened native decoders"
     );
+}
+
+fn track_at(timestamp_100ns: i64) -> VideoTrack {
+    VideoTrack {
+        width: 16,
+        height: 16,
+        nal_length_size: 4,
+        sequence_header: Vec::new(),
+        samples: vec![VideoSample {
+            bytes: vec![0, 0, 0, 1, 0],
+            timestamp_100ns,
+            duration_100ns: 333_333,
+            key_frame: true,
+        }],
+        encoded_bytes: 100,
+    }
+}
+
+#[test]
+fn only_played_segments_are_released() {
+    let limits = MediaLimits::default();
+    let mut video = VideoDecoder::open_fragmented(track_at(0), limits).unwrap();
+    for start in [10_000_000, 20_000_000, 30_000_000] {
+        video
+            .append(VideoDecoder::open_fragmented(track_at(start), limits).unwrap())
+            .unwrap();
+    }
+    assert_eq!(video.release_before(40_000_000), 0, "nothing was played");
+    let Decoder::Transform(playback) = &mut video.inner else {
+        panic!("fragmented backend")
+    };
+    playback.current = 2;
+    assert_eq!(video.release_before(15_000_000), 200);
+    let Decoder::Transform(playback) = &video.inner else {
+        panic!("fragmented backend")
+    };
+    assert_eq!((playback.current, playback.samples), (0, 2));
+    assert!(playback.segments[0].contains(20_000_000));
+    assert!(!playback.segments[0].contains(5));
 }

@@ -258,6 +258,8 @@ pub enum BrowserMediaMessage {
         audio_source_id: u64,
         video_length: u64,
         audio_length: u64,
+        /// The worker may free what ends before this time.
+        retain_from_100ns: u64,
     },
     AcknowledgeFrame {
         source_id: u64,

@@ -11,9 +11,39 @@
         }
         return false;
     };
+    // Resuming restores the native position, which costs far more than one new frame lasts. After
+    // running out of data, wait for some of it, so that playback does not stop again at once.
+    // https://www.w3.org/TR/media-source-2/#sourcebuffer-monitoring
+    const RESUME_SECONDS = 0.5;
+    const RESUME_LIMIT_MS = 1000;
+    const hasDataToResume = (element, seek) => {
+        if (!seek.buffering || seek.waitedLongEnough
+            || mediaSourceForElement.get(element)?.readyState === 'ended') return true;
+        const state = mediaStateFor(element);
+        const wanted = Math.min(seek.target + RESUME_SECONDS, state.duration);
+        for (let i = 0; i < state.buffered.length; i++) {
+            if (state.buffered.start(i) <= seek.target && state.buffered.end(i) >= wanted) return true;
+        }
+        return false;
+    };
+    const waitsForMediaData = element => {
+        const seek = pendingMediaSeeks.get(element);
+        return !!seek && seek.buffering && !seek.sent;
+    };
     const continueMediaSourceSeek = element => {
         const seek = pendingMediaSeeks.get(element);
         if (!seek || seek.sent || !mediaSeekHasData(element, seek.target)) return;
+        if (!hasDataToResume(element, seek)) {
+            // A player may append less than that until playback goes on.
+            if (!seek.limited) {
+                seek.limited = true;
+                queueTimer(() => {
+                    seek.waitedLongEnough = true;
+                    if (pendingMediaSeeks.get(element) === seek) continueMediaSourceSeek(element);
+                }, RESUME_LIMIT_MS, false, [], 'media element task', 'audioTaskSchedule');
+            }
+            return;
+        }
         seek.sent = true;
         traceMediaLifecycle(element, 'seek:ready');
         const requestId = nextMediaRequest++;

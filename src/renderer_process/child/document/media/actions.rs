@@ -177,6 +177,7 @@ impl DocumentRuntime {
         let ScriptMediaCommand::AppendAdaptive {
             video_bytes,
             audio_bytes,
+            retain_from_100ns,
         } = &action.command
         else {
             unreachable!("only adaptive appends extend a track decode");
@@ -184,7 +185,12 @@ impl DocumentRuntime {
         let Some(source_id) = self.media_source(action.node) else {
             return Some("denied");
         };
-        match connection.start_append_media_tracks(source_id, video_bytes, audio_bytes) {
+        match connection.start_append_media_tracks(
+            source_id,
+            video_bytes,
+            audio_bytes,
+            *retain_from_100ns,
+        ) {
             Ok(()) => {
                 self.pending_media_action = Some(PendingMediaAction::Append {
                     node: action.node,

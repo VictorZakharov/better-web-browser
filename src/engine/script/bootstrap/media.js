@@ -309,7 +309,7 @@
 
     const updateMediaCanPlay = element => {
         const state = mediaStateFor(element);
-        if (state.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+        if (state.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || waitsForMediaData(element)) return;
         let next = HTMLMediaElement.HAVE_CURRENT_DATA;
         for (let index = 0; index < state.buffered.length; index++) {
             if (state.buffered.start(index) <= state.currentTime

@@ -42,6 +42,19 @@ impl Playback {
         Ok((total_bytes, decoded.buffered.end_100ns(), decoded.buffered))
     }
 
+    /// Frees played segments that the page has removed from its buffers.
+    pub(in crate::media_process::child) fn release_before(&mut self, position_100ns: u64) {
+        let video = self
+            .active
+            .as_mut()
+            .map_or(0, |(_, video)| video.release_before(position_100ns));
+        let audio = self
+            .audio
+            .as_ref()
+            .map_or(0, |(_, audio)| audio.release_before(position_100ns));
+        self.encoded_bytes = self.encoded_bytes.saturating_sub(video + audio);
+    }
+
     fn admit_append_target(&self, source_id: u64) -> Result<(), String> {
         if self.pending.is_some() {
             return Err("media worker received an append before acknowledging its frame".into());

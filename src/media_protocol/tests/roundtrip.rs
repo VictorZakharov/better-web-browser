@@ -39,6 +39,7 @@ fn browser_and_worker_messages_round_trip() {
             audio_source_id: 8,
             video_length: 8_000,
             audio_length: 1_000,
+            retain_from_100ns: 300_000_000,
         })
         .unwrap();
     browser_writer
@@ -110,6 +111,7 @@ fn browser_and_worker_messages_round_trip() {
             audio_source_id: 8,
             video_length: 8_000,
             audio_length: 1_000,
+            retain_from_100ns: 300_000_000,
         }
     );
     assert_eq!(

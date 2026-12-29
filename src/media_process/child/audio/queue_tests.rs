@@ -111,3 +111,18 @@ fn separated_appends_do_not_share_a_decoder() {
     assert_eq!(queue.codec, MediaCodecFamily::AacLc);
     assert!(!drain(&mut queue).is_empty());
 }
+
+#[test]
+fn played_audio_is_released_and_the_rest_still_plays() {
+    let frames = single_frames(&tone());
+    let mut queue = AudioDecoderQueue::new(frames[0].clone(), report(&frames[0])).unwrap();
+    assert_eq!(queue.release_before(u64::MAX), 0, "nothing was played");
+    let mut output = drain(&mut queue);
+    for frame in &frames[1..] {
+        queue.append(frame.clone(), report(frame)).unwrap();
+        output.extend(drain(&mut queue));
+        assert!(queue.release_before(u64::MAX) > 0);
+        assert_eq!(queue.segments.len(), 1);
+    }
+    assert!(largest_difference(&output, &whole()) <= 32);
+}

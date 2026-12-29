@@ -83,6 +83,26 @@ impl VideoDecoder {
         Ok(())
     }
 
+    /// Drops the segments that were played and end before `position_100ns`. Returns their size.
+    pub(in crate::media_process) fn release_before(&mut self, position_100ns: u64) -> u64 {
+        let Decoder::Transform(playback) = &mut self.inner else {
+            return 0;
+        };
+        let played = playback.segments[..playback.current]
+            .iter()
+            .take_while(|segment| segment.duration_100ns() <= position_100ns)
+            .count();
+        playback.current -= played;
+        playback
+            .segments
+            .drain(..played)
+            .map(|segment| {
+                playback.samples -= segment.samples.len();
+                segment.encoded_bytes as u64
+            })
+            .sum()
+    }
+
     pub(in crate::media_process) fn seek(&mut self, position_100ns: u64) -> Result<(), String> {
         match &mut self.inner {
             Decoder::SourceReader(decoder) => decoder.seek(position_100ns),
@@ -105,7 +125,12 @@ impl FragmentedVideoPlayback {
         let index = self
             .segments
             .iter()
-            .position(|segment| segment.duration_100ns() > position_100ns)
+            .position(|segment| segment.contains(position_100ns))
+            .or_else(|| {
+                self.segments
+                    .iter()
+                    .position(|segment| segment.duration_100ns() > position_100ns)
+            })
             .unwrap_or_else(|| self.segments.len().saturating_sub(1));
         self.current = index;
         self.active = None;

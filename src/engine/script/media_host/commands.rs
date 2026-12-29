@@ -126,6 +126,10 @@ fn adaptive(operation: &str, args: &[JsValue]) -> Option<ScriptMediaCommand> {
         ScriptMediaCommand::AppendAdaptive {
             video_bytes: video_bytes.to_vec(),
             audio_bytes: audio_bytes.to_vec(),
+            retain_from_100ns: args
+                .get(8)
+                .and_then(JsValue::as_number)
+                .map_or(0, |seconds| (seconds.max(0.0) * 10_000_000.0) as u64),
         }
     })
 }

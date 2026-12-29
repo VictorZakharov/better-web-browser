@@ -144,6 +144,7 @@ fn media_source_can_append_one_track_without_waiting_for_the_other() {
                 ScriptMediaCommand::AppendAdaptive {
                     video_bytes,
                     audio_bytes,
+                    ..
                 } => Some((video_bytes, audio_bytes)),
                 _ => None,
             })

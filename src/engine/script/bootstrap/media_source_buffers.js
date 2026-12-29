@@ -14,10 +14,8 @@
         }
     }
 
-    // Browsers join ranges whose gap is shorter than two frames, so that uneven timestamps do not
-    // stop playback. This is two AAC frames.
-    // https://www.w3.org/TR/media-source-2/#track-buffer-ranges
-    const MAX_BRIDGED_GAP_SECONDS = 0.045;
+    // Live players append single audio frames and wait for each one.
+    const MAX_EARLY_AUDIO_BYTES = 16 * 1024;
 
     class SourceBuffer extends EventTarget {
         constructor(parent, type) {
@@ -34,6 +32,8 @@
             this.__initializationLength = 0;
             this.__initializationBytes = null;
             this.__ranges = [];
+            // Confirmed to the page, but still on the way to the decoder.
+            this.__earlyRanges = [];
             this.__operation = 0;
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
@@ -45,13 +45,15 @@
         }
         get buffered() {
             this.__requireAttached();
-            return new TimeRanges(timeRangesConstructionToken, this.__ranges);
+            return new TimeRanges(timeRangesConstructionToken,
+                mergeMediaRanges([...this.__ranges, ...this.__earlyRanges]));
         }
         appendBuffer(value) {
             this.__prepareUpdate();
             if (this.updating) throw new DOMException('The SourceBuffer is updating', 'InvalidStateError');
             const bytes = copyMediaBytes(value);
             if (!bytes) throw new TypeError('appendBuffer requires an ArrayBuffer or view');
+            this.__parent.__evictPlayed(bytes.byteLength);
             this.__parent.__reserve(bytes.byteLength);
             this.__reservedBytes += bytes.byteLength;
             this.__beginUpdate(() => {
@@ -111,14 +113,9 @@
                 throw new TypeError('remove requires an increasing finite time range');
             this.__prepareUpdate();
             this.__beginUpdate(() => {
-                this.__ranges = this.__ranges.flatMap(([rangeStart, rangeEnd]) => {
-                    if (end <= rangeStart || start >= rangeEnd) return [[rangeStart, rangeEnd]];
-                    const ranges = [];
-                    if (start > rangeStart) ranges.push([rangeStart, Math.min(start, rangeEnd)]);
-                    if (end < rangeEnd) ranges.push([Math.max(end, rangeStart), rangeEnd]);
-                    return ranges;
-                });
-                if (!this.__ranges.length) {
+                this.__ranges = cutMediaRanges(this.__ranges, start, end);
+                this.__earlyRanges = cutMediaRanges(this.__earlyRanges, start, end);
+                if (!this.__ranges.length && !this.__earlyRanges.length) {
                     this.__parent.__release(this.__bytes);
                     this.__chunks = [];
                     this.__bytes = this.__acceptedBytes = 0;
@@ -149,6 +146,7 @@
                         // Coded-frame acceptance is asynchronous. updateend must observe the
                         // worker-acknowledged range, not merely a copy into the transfer queue.
                         this.__awaitingCommit = true;
+                        this.__acceptEarly(operation);
                         queueMicrotask(() => this.__parent.__maybeCommit());
                         return;
                     }
@@ -161,6 +159,22 @@
                 }
                 this.__parent.__maybeCommit();
             });
+        }
+        // On a busy page the worker's answer takes longer than a frame of sound lasts. A small audio
+        // append is confirmed from its headers instead, and joins the others on their way.
+        __acceptEarly(operation) {
+            const pending = this.__completeBytes - this.__acceptedBytes;
+            if (!this.__parent.__loadedState || mediaTrackKind(this.__type) !== 'audio'
+                || pending > MAX_EARLY_AUDIO_BYTES
+                || this.appendWindowStart > 0 || this.appendWindowEnd !== Infinity) return;
+            const bytes = this.__materialize().slice(0, this.__completeBytes);
+            const range = audioFragmentRange(
+                this.__initializationLength ? bytes : this.__initializationBytes || bytes,
+                bytes.slice(this.__acceptedBytes));
+            if (!range) return;
+            this.__earlyRanges = mergeMediaRanges([...this.__earlyRanges, range]);
+            this.__acceptedBytes = this.__completeBytes;
+            this.__finishUpdate(operation);
         }
         __finishUpdate(operation, event = 'update') {
             if (operation !== this.__operation || !this.updating) return;
@@ -197,6 +211,7 @@
             this.__initializationLength = 0;
             this.__chunks = [];
             this.__ranges = [];
+            this.__earlyRanges = [];
             this.__initializationBytes = null;
             this.__hasMediaData = false;
             if (updating) {
@@ -226,16 +241,8 @@
         __setBuffered(start, end) {
             start = Math.max(Number(start) || 0, this.appendWindowStart);
             end = Math.min(Number(end) || 0, this.appendWindowEnd);
-            if (end > start) {
-                const merged = [];
-                for (const range of [...this.__ranges, [start, end]].sort((a, b) => a[0] - b[0])) {
-                    const previous = merged[merged.length - 1];
-                    if (previous && range[0] <= previous[1] + MAX_BRIDGED_GAP_SECONDS)
-                        previous[1] = Math.max(previous[1], range[1]);
-                    else merged.push([...range]);
-                }
-                this.__ranges = merged;
-            }
+            if (end > start) this.__ranges = mergeMediaRanges([...this.__ranges, [start, end]]);
+            if (!this.__acceptedBytes) this.__earlyRanges = [];
             this.__parent.__bufferedChanged();
         }
     }
