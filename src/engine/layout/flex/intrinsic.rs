@@ -86,10 +86,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let mut run = block::floats::FloatRun::default();
         let mut inline_atoms = Vec::new();
         let mut pending_space = None;
-        let children = self
-            .anonymous_run(node)
-            .unwrap_or_else(|| self.box_children(node));
-        for child in children {
+        for child in self.block_formatting_children(node) {
             let style = self.styles.get(&child);
             let in_flow_element = child.element().is_some()
                 && !matches!(style.position, Position::Absolute | Position::Fixed);

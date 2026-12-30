@@ -280,3 +280,27 @@ fn an_input_fills_the_height_of_an_automatic_row() {
         assert_eq!(height == 50.0, stretches, "{style}: {height}");
     }
 }
+
+/// Twitch puts a channel's picture, in a box of a fixed size, inside a link.
+#[test]
+fn a_block_inside_an_inline_element_contributes_its_own_width() {
+    for wrapper in ["a", "div"] {
+        let page = Page::parse(
+            &format!(
+                r#"<style>
+              body {{ margin: 0 }}
+              main {{ display: flex; width: 600px }}
+              #rest {{ width: 100% }}
+              .picture {{ width: 64px; height: 64px }}
+            </style><main><section><{wrapper}><div><div class=picture>
+              <span>A text that is wider than the picture</span></div></div></{wrapper}></section>
+              <div id=rest></div></main>"#
+            ),
+            "https://example.com/",
+        );
+        let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+        let item = page.dom.elements_named("section").next().unwrap();
+        // It cannot shrink below the picture, so the other item gives up the space.
+        assert_eq!(output.node_bounds[&item.id()].width, 64.0, "{wrapper}");
+    }
+}
