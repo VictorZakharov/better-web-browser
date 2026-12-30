@@ -108,13 +108,16 @@
     const revokeObjectUrl = url => { objectUrlEntries.delete(String(url)); };
     // HTML/MSE media events are tasks, with a microtask checkpoint between callbacks.
     // https://html.spec.whatwg.org/multipage/media.html#queue-a-media-element-task
-    const queueMediaEvent = (target, name) => {
+    const queueMediaEvent = (target, name, queue = queueMediaTask) => {
         const generation = mediaLoadGeneration.get(target);
-        queueMediaTask(() => {
+        queue(() => {
             if (mediaLoadGeneration.get(target) === generation)
                 target.dispatchEvent(markTrusted(new Event(name)));
         });
     };
+    // Tasks of SourceBuffers, and events of a MediaSource that follow from appending, have one
+    // source, which keeps them in order. It is served first.
+    const queueBufferEvent = (target, name) => queueMediaEvent(target, name, queueBufferTask);
 
 
     class MediaSource extends EventTarget {
@@ -216,7 +219,7 @@
             this.__setDuration(Math.max(0, ...[...this.sourceBuffers].flatMap(buffer =>
                 [...buffer.__ranges, ...buffer.__earlyRanges].map(range => range[1]))));
             this.__bufferedChanged();
-            queueMediaEvent(this, 'sourceended');
+            queueBufferEvent(this, 'sourceended');
         }
         setLiveSeekableRange() {
             throw new DOMException('Live MediaSource ranges are not supported', 'NotSupportedError');
@@ -234,7 +237,7 @@
             if (this.readyState !== 'ended') return;
             this.readyState = 'open';
             this.__bufferedChanged();
-            queueMediaEvent(this, 'sourceopen');
+            queueBufferEvent(this, 'sourceopen');
         }
         __loaded(duration, buffered) {
             this.__loadedState = true;
@@ -428,7 +431,7 @@
                 pendingMediaRequests.delete(pending.requestId);
                 request?.reject(new DOMException('MediaSource decode failed', 'NotSupportedError'));
             }
-            queueMediaEvent(this, 'sourceended');
+            queueBufferEvent(this, 'sourceended');
         }
     }
     installEventHandlerAttributes(MediaSource.prototype);

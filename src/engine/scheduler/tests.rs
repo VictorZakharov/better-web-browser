@@ -162,3 +162,51 @@ fn clearing_the_scheduler_cancels_all_document_work() {
     assert!(!scheduler.render_requested());
     assert!(scheduler.run_one_task(|_, _| {}).is_none());
 }
+
+fn run_ready(scheduler: &mut EventLoopScheduler<&'static str>) -> Vec<&'static str> {
+    let mut order = Vec::new();
+    while scheduler
+        .run_one_task(|_, work| {
+            if let ScheduledWork::Task(task) = work {
+                order.push(task.payload);
+            }
+        })
+        .is_some()
+    {}
+    order
+}
+
+/// A live player feeds its decoder from source buffer tasks while the page still works through
+/// what it queued during its start.
+#[test]
+fn ready_source_buffer_tasks_run_before_the_backlog_and_keep_their_order() {
+    let mut scheduler = EventLoopScheduler::new();
+    scheduler.queue_task(TaskSource::Timer, Duration::ZERO, "timer 1");
+    scheduler.queue_task(TaskSource::Timer, Duration::ZERO, "timer 2");
+    scheduler.advance_to(Duration::from_secs(1));
+    scheduler.queue_task(TaskSource::MediaElement, Duration::ZERO, "event");
+    scheduler.queue_task(TaskSource::SourceBuffer, Duration::ZERO, "buffer 1");
+    scheduler.queue_task(TaskSource::SourceBuffer, Duration::ZERO, "buffer 2");
+    scheduler.queue_task(TaskSource::SourceBuffer, Duration::from_secs(1), "later");
+    assert_eq!(scheduler.next_due_time(), Some(Duration::ZERO));
+    assert_eq!(scheduler.ready_source(), Some(TaskSource::SourceBuffer));
+    assert_eq!(
+        run_ready(&mut scheduler),
+        ["buffer 1", "buffer 2", "timer 1", "timer 2", "event"]
+    );
+    assert_eq!(scheduler.next_due_time(), Some(Duration::from_secs(2)));
+}
+
+#[test]
+fn a_stream_of_source_buffer_tasks_does_not_starve_other_tasks() {
+    let mut scheduler = EventLoopScheduler::new();
+    scheduler.queue_task(TaskSource::Timer, Duration::ZERO, "timer");
+    scheduler.queue_task(TaskSource::Networking, Duration::ZERO, "network");
+    for _ in 0..30 {
+        scheduler.queue_task(TaskSource::SourceBuffer, Duration::ZERO, "buffer");
+    }
+    let order = run_ready(&mut scheduler);
+    assert_eq!(order.iter().position(|name| *name == "timer"), Some(8));
+    assert_eq!(order.iter().position(|name| *name == "network"), Some(17));
+    assert_eq!(order.len(), 32);
+}

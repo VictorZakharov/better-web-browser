@@ -130,8 +130,8 @@
             this.appendWindowEnd = Infinity;
             if (this.__mode === 'sequence') this.__sequence.continueFromEnd();
             if (wasUpdating) {
-                queueMediaEvent(this, 'abort');
-                queueMediaEvent(this, 'updateend');
+                queueBufferEvent(this, 'abort');
+                queueBufferEvent(this, 'updateend');
             }
         }
         remove(start, end) {
@@ -170,7 +170,7 @@
             this.updating = true;
             this.__updatingAppend = append;
             const operation = ++this.__operation;
-            queueMediaEvent(this, 'updatestart');
+            queueBufferEvent(this, 'updatestart');
             const run = () => {
                 if (operation !== this.__operation || !this.updating) return;
                 if (append && this.__needsNewBatch(appended)) {
@@ -196,7 +196,7 @@
                 }
                 this.__parent.__maybeCommit();
             };
-            queueMediaTask(run);
+            queueBufferTask(run);
         }
         // The decoder gets confirmed appends in one piece, which can have only one initialization
         // segment. Some players send theirs with every append: drop the copies.
@@ -255,8 +255,8 @@
             this.updating = false;
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
-            queueMediaEvent(this, event);
-            queueMediaEvent(this, 'updateend');
+            queueBufferEvent(this, event);
+            queueBufferEvent(this, 'updateend');
         }
         __requireOpen() {
             this.__requireAttached();
@@ -303,8 +303,8 @@
             this.__initializationBytes = null;
             this.__hasMediaData = false;
             if (updating) {
-                queueMediaEvent(this, 'abort');
-                queueMediaEvent(this, 'updateend');
+                queueBufferEvent(this, 'abort');
+                queueBufferEvent(this, 'updateend');
             }
         }
         // Complete media with its track description, which `abort()` and earlier transfers set aside.
@@ -327,7 +327,7 @@
             this.__completeBytes = this.__acceptedBytes = 0;
             this.__initializationLength = 0;
             this.__hasMediaData = false;
-            if (this.__waitingUpdate) queueMediaTask(this.__waitingUpdate);
+            if (this.__waitingUpdate) queueBufferTask(this.__waitingUpdate);
             this.__waitingUpdate = null;
             return transfer;
         }

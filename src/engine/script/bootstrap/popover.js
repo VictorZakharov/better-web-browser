@@ -69,7 +69,7 @@
         }
         const task = { oldState, newState, source };
         pendingPopoverToggles.set(element, task);
-        queueMediaTask(() => {
+        queueDomTask(() => {
             if (pendingPopoverToggles.get(element) !== task) return;
             pendingPopoverToggles.delete(element);
             element.dispatchEvent(new ToggleEvent('toggle', task));
