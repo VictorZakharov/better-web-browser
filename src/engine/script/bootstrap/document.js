@@ -180,6 +180,7 @@
             const oldDocument = node.ownerDocument;
             const oldParent = node.parentNode;
             const wasConnected = node.isConnected;
+            retainDetachedNode(node);
             if (oldDocument !== this || oldParent) captureRegistryTree(node);
             if (oldParent) iteratorPreRemove(node);
             if (wasConnected) disconnectElementTree(node);
@@ -353,6 +354,8 @@
     function wrap(id) {
         id = Number(id) || 0;
         if (!id) return null;
+        if (cache.has(id)) return cache.get(id);
+        retainTreeOfNodeId(id);
         if (cache.has(id)) return cache.get(id);
         const existing = host('nodeWrapper', id);
         if (existing) {

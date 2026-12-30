@@ -15,6 +15,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/url_pattern.js"),
     include_str!("bootstrap/idl_sequence.js"),
     include_str!("bootstrap/core.js"),
+    include_str!("bootstrap/detached_nodes.js"),
     include_str!("bootstrap/attribute_reads.js"),
     include_str!("bootstrap/collections.js"),
     include_str!("bootstrap/events.js"),

@@ -111,6 +111,7 @@
                 host('shadowDeclarative', nodeId(existing));
             const removed = reused ? [...existing.childNodes] : [];
             for (const child of removed) iteratorPreRemove(child);
+            retainDetachedNode(this);
             const root = wrap(host('attachShadow', nodeId(this), mode, delegatesFocus,
                 serializable, clonable, slotAssignment, registryIsGlobal, registry === null));
             if (!root) throw new DOMException('This element already hosts a shadow tree', 'NotSupportedError');

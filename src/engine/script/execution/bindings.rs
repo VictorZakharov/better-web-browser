@@ -43,6 +43,7 @@ pub(super) fn initialize(context: &mut Context) -> Result<(), String> {
     )?;
     for name in [
         "__parserDomChanged",
+        "__releaseDetachedTrees",
         "__fontEnvironmentChanged",
         "__constructParserElement",
         "__resumeDocumentStream",

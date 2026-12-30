@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 mod initialization;
 pub(crate) use initialization::initialize_v8;
+mod detached_nodes;
 mod diagnostics;
 mod dynamic_imports;
 mod errors;

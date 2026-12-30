@@ -21,6 +21,16 @@ impl Agent {
         })
     }
 
+    /// Starts marking in small steps, for garbage that V8 cannot size: a wrapper is small, but
+    /// the nodes behind it are not.
+    pub(in crate::engine::script::engine) fn start_collection(&mut self) -> JsResult<()> {
+        self.watchdog.run(&mut self.isolate, |isolate| {
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+            isolate.memory_pressure_notification(v8::MemoryPressureLevel::None);
+            Ok(())
+        })
+    }
+
     fn deliver_memory_pressure(&mut self, advice: Advice) -> JsResult<()> {
         if !self.pressure.pending(advice) {
             return Ok(());

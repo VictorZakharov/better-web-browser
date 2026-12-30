@@ -156,6 +156,7 @@
         appendChild(child) {
             if (!(isNode(child))) throw new TypeError('appendChild requires a Node');
             ensurePreInsertionValidity(child, this);
+            retainDetachedNode(child);
             const records = insertionRecords(child);
             const targetDocument = this instanceof Document ? this : this.ownerDocument;
             for (const record of records)
@@ -184,6 +185,7 @@
             if (!(isNode(child))) throw new TypeError('insertBefore requires a Node');
             if (reference != null && !(isNode(reference))) throw new TypeError('reference must be a Node');
             ensurePreInsertionValidity(child, this, reference);
+            retainDetachedNode(child);
             const records = insertionRecords(child);
             const targetDocument = this instanceof Document ? this : this.ownerDocument;
             for (const record of records)

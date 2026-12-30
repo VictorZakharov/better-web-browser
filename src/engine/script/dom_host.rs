@@ -63,6 +63,15 @@ pub(super) fn node_identity_call(
     state: &mut HostState,
 ) -> JsResult<Option<JsValue>> {
     let value = match operation {
+        "detachedTreeOf" => JsValue::from(
+            state
+                .node(argument_id(args, 1))
+                .map_or(0, |node| state.detached_trees.tree_of(node.id())),
+        ),
+        "retainDetachedTree" => {
+            state.detached_trees.retain(argument_id(args, 1));
+            JsValue::undefined()
+        }
         "nodeType" => JsValue::from(node_type(state, state.node(argument_id(args, 1)).as_ref())),
         "nodeName" => js_string(
             state

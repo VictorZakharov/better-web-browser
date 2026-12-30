@@ -44,7 +44,7 @@ mod storage;
 /// creating thread. Embedders must keep this runtime and its document together on that owner
 /// thread for the complete document lifetime.
 pub struct ScriptRuntime {
-    context: Option<Box<Context>>,
+    pub(super) context: Option<Box<Context>>,
     pub(super) host: Rc<RefCell<HostState>>,
     total_script_bytes: Rc<std::cell::Cell<usize>>,
     initialized: bool,
