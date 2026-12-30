@@ -217,10 +217,19 @@ fn a_refused_play_leaves_the_element_paused() {
             source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
         });
         movie.src = URL.createObjectURL(source);
+        const events = [];
+        for (const name of ['play', 'pause', 'playing'])
+            movie.addEventListener(name, () => events.push(name));
+        // A player that is refused sound tries again without it, as Twitch's does. It takes a
+        // `play` event it did not cause for a press of a native play button.
         movie.addEventListener('loadeddata', () => {
             movie.currentTime = 1;
-            movie.play().catch(error => document.querySelector('output').textContent =
-                error.name + ':' + movie.paused);
+            movie.play().catch(error => {
+                document.querySelector('output').textContent = error.name + ':' + movie.paused;
+                movie.muted = true;
+                movie.play().then(() => setTimeout(() =>
+                    document.querySelector('output').textContent = events.join()));
+            });
         });
         </script>"#,
     );
@@ -259,9 +268,23 @@ fn a_refused_play_leaves_the_element_paused() {
             ScriptMediaCommand::SetPlayback { playing: true, .. }
         )
     });
-    send("not-allowed", play, 1.0);
+    let refused = send("not-allowed", play, 1.0);
     assert_eq!(
         dom.elements_named("output").next().unwrap().text_content(),
         "NotAllowedError:true"
+    );
+    let muted = request(&refused, |command| {
+        matches!(
+            command,
+            ScriptMediaCommand::SetPlayback {
+                playing: true,
+                volume_millis: 0
+            }
+        )
+    });
+    send("playing", muted, 1.0);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "play,playing"
     );
 }
