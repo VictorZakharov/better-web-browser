@@ -1,4 +1,5 @@
 use super::*;
+use crate::renderer_protocol::{DocumentInput, ScrollInput};
 use std::sync::mpsc;
 
 /// An inbox that reads what the returned sender sends, and tells how much it has read.
@@ -82,4 +83,77 @@ fn a_busy_page_leaves_messages_in_the_pipe_and_reads_them_in_order() {
     // The end of the pipe arrives after everything in it.
     drop(sender);
     assert!(inbox.next().is_err());
+}
+
+fn chunk(offset: usize, bytes: usize) -> BrowserMessage {
+    BrowserMessage::FetchResponseChunk(TransferChunk {
+        transfer_id: 1,
+        offset: offset as u32,
+        bytes: vec![0; bytes],
+    })
+}
+
+/// Reads `messages` and then waits, as at a pipe with nothing in it.
+fn inbox_with(messages: Vec<BrowserMessage>) -> Inbox {
+    let mut messages = messages.into_iter();
+    Inbox::new(move || match messages.next() {
+        Some(message) => Ok(message),
+        None => loop {
+            std::thread::park();
+        },
+    })
+    .unwrap()
+}
+
+/// How many messages wait, once there are at least `expected`.
+fn queued(inbox: &Inbox, expected: usize) -> usize {
+    while inbox.0.lock().messages.len() < expected {
+        std::thread::yield_now();
+    }
+    // Reading one too many would show by now.
+    std::thread::sleep(Duration::from_millis(20));
+    inbox.0.lock().messages.len()
+}
+
+#[test]
+fn response_data_is_read_while_the_page_works() {
+    let mut messages = (0..5).map(|index| chunk(index, 1)).collect::<Vec<_>>();
+    messages.extend([BrowserMessage::Ping(1), chunk(5, 1), chunk(6, 1)]);
+    let inbox = inbox_with(messages);
+    // Nothing is read after a message that is not response data.
+    assert_eq!(queued(&inbox, 6), 6);
+    for expected in 0..5 {
+        assert!(matches!(
+            inbox.next_message().unwrap(),
+            BrowserMessage::FetchResponseChunk(chunk) if chunk.offset == expected
+        ));
+    }
+    assert_eq!(token(inbox.next().unwrap()), Some(1));
+    assert_eq!(queued(&inbox, 2), 2);
+}
+
+#[test]
+fn response_data_read_ahead_is_limited() {
+    const BYTES: usize = 64 * 1024;
+    let inbox = inbox_with((0..100).map(|index| chunk(index, BYTES)).collect());
+    let limit = MAX_READ_AHEAD_BYTES.div_ceil(BYTES + MESSAGE_OVERHEAD_BYTES);
+    assert_eq!(queued(&inbox, limit), limit);
+    inbox.next_message().unwrap();
+    assert_eq!(queued(&inbox, limit), limit);
+}
+
+#[test]
+fn input_goes_before_response_data() {
+    let input = BrowserMessage::Input(DocumentInput::Scroll(ScrollInput {
+        document: DocumentId::new(1).unwrap(),
+        sequence: 1,
+        x: 0.0,
+        y: 0.0,
+    }));
+    let inbox = inbox_with(vec![chunk(0, 1), chunk(1, 1), input]);
+    assert_eq!(queued(&inbox, 3), 3);
+    assert!(matches!(
+        inbox.next_message().unwrap(),
+        BrowserMessage::Input(_)
+    ));
 }
