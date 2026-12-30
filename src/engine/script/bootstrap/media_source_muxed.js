@@ -96,7 +96,8 @@
     const splitMuxedMedia = bytes => {
         const view = mediaDataView(bytes), top = mediaBoxes(view, 0, bytes.byteLength);
         const movie = top.find(box => box.kind === 'moov');
-        if (!movie) return null;
+        // Without `mvex` this is a plain file, whose samples no fragment describes.
+        if (!movie || !mediaBox(view, movie, 'mvex')) return null;
         const tracks = new Map();
         for (const track of mediaBoxes(view, movie.start, movie.end)) {
             const handler = track.kind === 'trak' && mediaBox(view, track, 'mdia', 'hdlr');

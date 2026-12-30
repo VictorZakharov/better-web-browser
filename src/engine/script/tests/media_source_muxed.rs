@@ -156,3 +156,17 @@ fn a_header_from_before_an_abort_still_describes_both_tracks() {
             if last_sample(video_bytes) == [1, 1, 1] && last_sample(audio_bytes) == [2, 2, 2]
     )));
 }
+
+#[test]
+fn a_plain_file_with_both_tracks_is_sent_whole() {
+    // Without `mvex` no fragments follow, so there is nothing to split or to wait for.
+    let (_dom, _runtime, outcome) = open(
+        "const plain = join(box('ftyp', []), box('moov', box('mvhd', []),
+            track(1, 'vide'), track(2, 'soun')), box('mdat', [1, 2, 3]));
+         buffer.appendBuffer(plain);",
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(outcome.media_actions.iter().any(|action| matches!(
+        &action.command, ScriptMediaCommand::Commit { bytes, .. } if has(bytes, &[1, 2, 3])
+    )));
+}
