@@ -2,11 +2,15 @@
 
 [![CI](https://github.com/VictorZakharov/better-web-browser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VictorZakharov/better-web-browser/actions/workflows/ci.yml)
 
-**A web browser for Windows with its own engine, written in Rust. It is not a Chromium, WebView2 or Gecko wrapper.** It opens real sites, runs a 3D WebGPU game, and scores the same as Chrome and Firefox on Acid3.
+**A web browser for Windows with its own engine, written in Rust. It is not a Chromium, WebView2 or Gecko wrapper.** It opens real sites, plays video on Vimeo and live streams on Twitch, runs a 3D WebGPU game, and scores the same as Chrome and Firefox on Acid3.
 
 ![Last Stand, a 3D game, running on WebGPU in Breeze at 133 FPS](https://github.com/user-attachments/assets/18b98352-76cc-491a-b3bf-7fa856888559)
 
 *[Last Stand](https://last-stand.cc/), a 3D browser game, running on WebGPU in Breeze.*
+
+![Big Buck Bunny, an animated film, playing on Vimeo in Breeze](https://github.com/user-attachments/assets/cf2044a9-7209-452c-b800-630c6ebf41ce)
+
+*[Big Buck Bunny](https://player.vimeo.com/video/1084537) playing on Vimeo in Breeze. © 2008 [Blender Foundation](https://www.bigbuckbunny.org/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ### Real pages, next to Chrome
 
@@ -35,7 +39,8 @@ Both browsers ran hidden on the same PC. html5test mostly checks that a feature 
 ### What to expect
 
 - **Chrome is still faster**, and Breeze is not ready to be your everyday browser.
-- **Some sites do not work yet.** GitHub opens and reads well, but a few details are missing, such as the counts on a pull request's tabs. Video plays on Vimeo, Twitch and Rumble, though the chat beside a Twitch or Rumble stream stays empty. DTube plays, but a long video stops after about three minutes. YouTube opens, but it often asks you to sign in before it plays anything. DRM video does not play. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
+- **Some sites do not work yet.** GitHub opens and reads well, but a few details are missing, such as the counts on a pull request's tabs. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
+- **Video plays, with gaps.** Vimeo, DTube, and live streams on Twitch and Rumble play in H.264 and AAC. DTube stops after about three minutes. The chat beside a Twitch or Rumble stream stays empty, and a live stream can drop frames or pause. YouTube opens, but it often asks you to sign in before it plays anything. Some other players, such as the Internet Archive's, do not start, and DRM video does not play.
 - **There is no download yet.** You [build it from source](#run-it) on Windows 10 or 11.
 
 ### What is inside
