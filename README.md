@@ -40,7 +40,7 @@ Both browsers ran hidden on the same PC. html5test mostly checks that a feature 
 
 - **Chrome is still faster**, and Breeze is not ready to be your everyday browser.
 - **Some sites do not work yet.** GitHub opens and reads well, but a few details are missing, such as the counts on a pull request's tabs. The [support matrix](#support-matrix-and-current-limitations) lists what works and what is missing.
-- **Video plays, with gaps.** Vimeo, DTube, and live streams on Twitch and Rumble play in H.264 and AAC, with the live chat beside them. A live stream can drop frames. YouTube opens, but it often asks you to sign in before it plays anything. Some other players, such as the Internet Archive's, do not start, and DRM video does not play.
+- **Video plays, with gaps.** Vimeo, DTube, and live streams on Twitch and Rumble play in H.264 and AAC, with the live chat beside them. A live stream can drop frames while it starts or while the computer is busy. YouTube opens, but it often asks you to sign in before it plays anything. Some other players, such as the Internet Archive's, do not start, and DRM video does not play.
 - **There is no download yet.** You [build it from source](#run-it) on Windows 10 or 11.
 
 ### What is inside
