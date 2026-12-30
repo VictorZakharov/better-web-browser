@@ -81,7 +81,8 @@ fn custom_properties_are_case_sensitive_and_expose_resolved_computed_values() {
             const computed = getComputedStyle(target);
             check('computed-own', computed.getPropertyValue('--Accent') === '24px');
             check('computed-case', computed.getPropertyValue('--accent') === '');
-            check('computed-var', computed.getPropertyValue('--alias') === '24px');
+            // The root computed `--alias` with its own `--Accent`; descendants inherit the result.
+            check('computed-var', computed.getPropertyValue('--alias') === '12px');
             check('inline-read', target.style.getPropertyValue('--Inline') === 'red');
             check('inline-case', target.style.getPropertyValue('--inline') === '');
             target.style.setProperty('--MixedCase', 'blue');
