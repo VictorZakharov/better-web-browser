@@ -20,7 +20,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 self.paint_atom(measured, x, y, line_height, containing, line_id)
             }
             Some(AtomKeep::TextPrefix { len, width }) => {
-                // MeasuredAtom.text can omit LEADING whitespace, never a suffix.
+                // MeasuredAtom.text is what the line holds of the atom, before any elision.
                 // Passing a painted prefix to fragment collection would shift DOM
                 // offsets and could slice the original UTF-8 string mid-codepoint.
                 self.record_atom_fragments(measured, x, y, line_height, line_id);

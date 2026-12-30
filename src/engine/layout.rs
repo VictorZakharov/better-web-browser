@@ -29,7 +29,7 @@ mod tracks;
 mod transforms;
 mod translate;
 mod truncation;
-use self::{forms::*, model::*, sizing::*, tracks::*, truncation::*};
+use self::{forms::*, inline_layout::WordBreaks, model::*, sizing::*, tracks::*, truncation::*};
 pub use self::{hit_test::HitTestSnapshot, scrolling::ScrollBox, sticky::StickyLayer};
 use super::css::*;
 use super::dom::{Node, NodeData, NodeId, NodeRef};

@@ -35,6 +35,7 @@ mod variable_scope;
 mod visited_links;
 mod wide_keywords;
 mod widgets;
+mod word_break;
 use crate::engine::dom;
 
 #[test]

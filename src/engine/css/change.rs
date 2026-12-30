@@ -130,6 +130,8 @@ impl ComputedStyle {
                 direction,
                 text_transform,
                 white_space,
+                word_break,
+                overflow_wrap,
                 // `text-overflow` only swaps the painted overflow marker, so it stays
                 // paint-only. Clamp state changes the line boxes and must relayout.
                 line_clamp,

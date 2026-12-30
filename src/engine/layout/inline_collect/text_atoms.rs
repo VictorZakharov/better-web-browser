@@ -158,5 +158,6 @@ pub(super) fn text_atom(
         line_height: style.line_height,
         normal_line_height: style.normal_line_height(),
         no_wrap: !style.white_space.wraps(),
+        breaks: WordBreaks::of(style),
     }
 }

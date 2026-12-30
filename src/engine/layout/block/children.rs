@@ -266,5 +266,6 @@ fn list_marker(node: &NodeRef, style: &ComputedStyle) -> InlineAtom {
         line_height: style.line_height,
         normal_line_height: style.normal_line_height(),
         no_wrap: false,
+        breaks: WordBreaks::Never,
     }
 }

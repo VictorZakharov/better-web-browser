@@ -191,6 +191,8 @@ impl WhiteSpace {
 
 mod floats;
 pub use floats::{Clear, Float};
+mod word_break;
+pub use word_break::{OverflowWrap, WordBreak};
 mod aspect_ratio;
 pub use aspect_ratio::AspectRatio;
 
@@ -274,6 +276,8 @@ pub struct ComputedStyle {
     pub direction: Direction,
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
+    pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
     pub text_decoration_underline: bool,
     pub(crate) text_decoration: text_decoration::TextDecoration,
     pub text_overflow: TextOverflow,

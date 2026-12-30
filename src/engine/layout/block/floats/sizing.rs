@@ -261,6 +261,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 };
                 (lo, measured.width)
             };
+            // Breaks inside words that the min-content width counts, also at the word's edges.
+            let inside = self.widest_cluster(atom);
+            let (lo, breaks) = (inside.unwrap_or(lo), breaks || inside.is_some());
             if breaks {
                 minimum = minimum.max(run - hanging);
                 run = lo;

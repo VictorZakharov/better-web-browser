@@ -1,6 +1,7 @@
 //! Breaks an inline formatting context into lines around its floats.
 use super::*;
 use inline_truncate::LinePlacement;
+use word_breaks::BreakableWord;
 
 /// A formatting context being filled: the area it has and the line that is still open.
 struct LineFlow<'a> {
@@ -17,6 +18,14 @@ struct LineFlow<'a> {
     line_x: f32,
     available: f32,
     deferred_floats: Vec<NodeRef>,
+}
+
+impl<'a> LineFlow<'a> {
+    fn push(&mut self, measured: MeasuredAtom<'a>) {
+        self.line_width += measured.width;
+        self.line_height = self.line_height.max(measured.height);
+        self.line.push(measured);
+    }
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
@@ -123,9 +132,39 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             self.fit_line(flow, run_width, measured.height);
             measured = self.measure_atom(atom, true, flow.width);
         }
-        flow.line_width += measured.width;
-        flow.line_height = flow.line_height.max(measured.height);
-        flow.line.push(measured);
+        let hanging = self.hanging_space_width(atom);
+        if flow.line_width + measured.width - hanging > flow.available + 1.0 / 64.0
+            && let Some(word) = self.breakable_word(&measured)
+        {
+            self.flow_broken_word(flow, clamp, word);
+        } else {
+            flow.push(measured);
+        }
+    }
+
+    /// Fills lines with parts of a word that does not fit in the open one.
+    fn flow_broken_word<'a>(
+        &mut self,
+        flow: &mut LineFlow<'a>,
+        clamp: &mut Option<ClampState>,
+        mut word: BreakableWord<'a>,
+    ) {
+        while !word.is_used_up() {
+            let part = word.take(flow.available - flow.line_width, flow.line.is_empty());
+            if let Some(part) = part {
+                flow.push(part);
+            }
+            if word.is_used_up() {
+                return;
+            }
+            self.end_line(flow, clamp, false, true);
+            if clamp.as_ref().is_some_and(|state| state.finished) {
+                return;
+            }
+            (flow.line_x, flow.available) =
+                self.floats
+                    .band(flow.x, flow.y, flow.width, flow.default_line_height);
+        }
     }
 
     /// Moves the open line down to where its first run fits beside the floats.

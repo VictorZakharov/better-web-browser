@@ -58,6 +58,8 @@ impl ComputedStyle {
             direction: Direction::Ltr,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             text_decoration_underline: false,
             text_decoration: Default::default(),
             text_overflow: TextOverflow::Clip,
@@ -176,6 +178,8 @@ impl ComputedStyle {
             style.text_transform = parent.text_transform;
             style.text_shadows.clone_from(&parent.text_shadows);
             style.white_space = parent.white_space;
+            style.word_break = parent.word_break;
+            style.overflow_wrap = parent.overflow_wrap;
             style.border_collapse = parent.border_collapse;
             style.border_spacing = parent.border_spacing.clone();
             style.caption_side_bottom = parent.caption_side_bottom;
