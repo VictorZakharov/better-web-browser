@@ -9,10 +9,15 @@ use crate::media_process::backend::fragmented_mp4::VideoTrack;
 
 /// Neighbouring segments may overlap this much through rounding.
 const ROUNDING_100NS: u64 = 10_000;
+/// Pieces of one group of pictures overlap or miss a few reordered frames at most.
+const MAX_GROUP_GAP_100NS: u64 = 2_000_000;
 
 impl FragmentedVideoPlayback {
     /// Puts a segment in its place and returns the size of the segments that it replaced.
     pub(super) fn place(&mut self, next: VideoTrack) -> u64 {
+        let Err(next) = self.continue_group(next) else {
+            return 0;
+        };
         let (start, end) = (next.start_100ns(), next.duration_100ns());
         // A segment that is no longer decoded stays for seeking back. Its frames may be replaced,
         // too, but the one that is being decoded has given its frames to the decoder.
@@ -54,6 +59,33 @@ impl FragmentedVideoPlayback {
         self.samples = placed.iter().map(|segment| segment.samples.len()).sum();
         self.segments = placed;
         released
+    }
+
+    /// Joins media that starts between two key frames to the segment before it, because only a
+    /// decoder that has seen the key frame can decode it. Live players append such pieces.
+    fn continue_group(&mut self, next: VideoTrack) -> Result<(), VideoTrack> {
+        let start = next.start_100ns();
+        if next.samples.first().is_none_or(|sample| sample.key_frame) {
+            return Err(next);
+        }
+        let Some(index) = self.segments.iter().position(|segment| {
+            segment.duration_100ns().abs_diff(start) <= MAX_GROUP_GAP_100NS
+                && segment.sequence_header == next.sequence_header
+        }) else {
+            return Err(next);
+        };
+        if index == self.current {
+            // A decoder that has finished starts again at the key frame and skips to the position.
+            self.active
+                .take_if(|decoder| !decoder.extend(&next.samples));
+        } else if index + 1 == self.current && self.current == self.segments.len() {
+            self.current = index;
+        }
+        self.samples += next.samples.len();
+        let segment = &mut self.segments[index];
+        segment.samples.extend(next.samples);
+        segment.encoded_bytes += next.encoded_bytes;
+        Ok(())
     }
 }
 

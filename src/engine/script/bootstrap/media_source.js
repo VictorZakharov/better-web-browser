@@ -132,6 +132,8 @@
             this.__decoderBatches = [];
             this.__sentBytes = 0;
             this.__loadedState = false;
+            // Whether a buffer with both tracks was split, so that it can grow.
+            this.__splitsTracks = false;
             this.__pendingPlayback = [];
         }
         static isTypeSupported(type) {
@@ -261,6 +263,10 @@
             this.__sentBytes = 0;
             for (const buffer of this.sourceBuffers) {
                 const kind = mediaTrackKind(buffer.__type);
+                if (kind === 'muxed' && this.__splitsTracks) {
+                    buffer.__setTracksBuffered(tracks[0], tracks[1]);
+                    continue;
+                }
                 const range = kind === 'video' ? tracks[0] : kind === 'audio' ? tracks[1]
                     : [Math.max(tracks[0][0], tracks[1][0]), Math.min(tracks[0][1], tracks[1][1])];
                 if (range[1] > range[0]) buffer.__setBuffered(range[0], range[1]);
@@ -295,7 +301,7 @@
             if (this.__decoderBytes() + newBytes <= PLAYED_BYTES_BEFORE_EVICTION
                 && this.__retainedFrom() >= position - PLAYED_SECONDS_BEFORE_EVICTION) return;
             for (const buffer of this.sourceBuffers)
-                buffer.__ranges = cutMediaRanges(buffer.__ranges, 0, end);
+                buffer.__cutRanges(0, end);
             this.__retainedFrom();
             this.__bufferedChanged();
         }
@@ -326,6 +332,15 @@
             const populated = [...this.sourceBuffers].filter(buffer => buffer.__bytes > 0 && buffer.__hasMediaData);
             if (!populated.length) return false;
             const muxed = populated.length === 1 && mediaTrackKind(populated[0].__type) === 'muxed';
+            if (muxed && !this.__loadedState) {
+                const tracks = splitMuxedMedia(populated[0].__withInitialization(
+                    populated[0].__materialize().subarray(0, populated[0].__completeBytes)));
+                this.__splitsTracks = tracks !== null;
+                if (tracks && !(tracks.video.byteLength && tracks.audio.byteLength)) {
+                    this.__acceptFirstTrack(populated[0]);
+                    return false;
+                }
+            }
             const video = populated.find(buffer => mediaTrackKind(buffer.__type) === 'video');
             const audio = populated.find(buffer => mediaTrackKind(buffer.__type) === 'audio');
             if (!muxed && !this.__loadedState && !(video && audio)) {
@@ -335,7 +350,9 @@
             this.__committing = true;
             this.__commitBuffers = populated.filter(buffer => buffer.__awaitingCommit)
                 .map(buffer => [buffer, buffer.__operation]);
-            if (muxed) {
+            if (muxed && this.__splitsTracks) {
+                this.__sendMuxed(populated[0]);
+            } else if (muxed) {
                 if (this.__loadedState) {
                     this.__committing = false;
                     return false;
@@ -352,17 +369,28 @@
                 const audioBytes = audio ? audio.__takeBytes() : new Uint8Array();
                 const videoType = [...this.sourceBuffers].find(buffer => mediaTrackKind(buffer.__type) === 'video')?.__type || '';
                 const audioType = [...this.sourceBuffers].find(buffer => mediaTrackKind(buffer.__type) === 'audio')?.__type || '';
-                this.__sentBytes = videoBytes.byteLength + audioBytes.byteLength;
-                try {
-                    mediaCommand(this.__element, 0,
-                        this.__loadedState ? 'append-adaptive' : 'commit-adaptive',
-                        videoType, videoBytes, audioType, audioBytes, this.__retainedFrom());
-                } finally {
-                    releaseInternalMediaBytes(videoBytes);
-                    releaseInternalMediaBytes(audioBytes);
-                }
+                this.__sendTracks(videoType, videoBytes, audioType, audioBytes);
             }
             return true;
+        }
+        __sendMuxed(buffer) {
+            const bytes = buffer.__takeBytes(), types = splitMuxedType(buffer.__type);
+            const tracks = splitMuxedMedia(bytes);
+            releaseInternalMediaBytes(bytes);
+            if (tracks && (tracks.video.byteLength || tracks.audio.byteLength))
+                this.__sendTracks(types.video, tracks.video, types.audio, tracks.audio);
+            else this.__fail('decode');
+        }
+        __sendTracks(videoType, videoBytes, audioType, audioBytes) {
+            this.__sentBytes = videoBytes.byteLength + audioBytes.byteLength;
+            try {
+                mediaCommand(this.__element, 0,
+                    this.__loadedState ? 'append-adaptive' : 'commit-adaptive',
+                    videoType, videoBytes, audioType, audioBytes, this.__retainedFrom());
+            } finally {
+                releaseInternalMediaBytes(videoBytes);
+                releaseInternalMediaBytes(audioBytes);
+            }
         }
         __bufferedChanged() {
             if (!this.__element) return;
@@ -375,11 +403,7 @@
                 // MSE buffered extends the last range of ended tracks to the highest
                 // track end, so a final partial audio/video sample is not starvation.
                 if (this.readyState === 'ended' && next.length) next[next.length - 1][1] = highestEnd;
-                ranges = ranges === null ? next.map(range => [...range])
-                    : ranges.flatMap(([start, end]) => next.flatMap(([otherStart, otherEnd]) => {
-                        const low = Math.max(start, otherStart), high = Math.min(end, otherEnd);
-                        return high > low ? [[low, high]] : [];
-                    }));
+                ranges = ranges === null ? next.map(range => [...range]) : intersectMediaRanges(ranges, next);
             }
             mediaStateFor(this.__element).buffered =
                 new TimeRanges(timeRangesConstructionToken, ranges || []);
