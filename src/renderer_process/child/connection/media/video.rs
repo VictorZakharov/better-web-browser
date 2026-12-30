@@ -3,7 +3,7 @@ use super::*;
 use crate::media_frame_protocol::MediaFramePacket;
 use crate::media_process::{DecodedMediaFrame, convert};
 use crate::media_protocol::MediaPlaybackState;
-use crate::renderer_protocol::{VideoFrameChunk, VideoFrameIdentity};
+use crate::renderer_protocol::VideoFrameIdentity;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Clone)]
@@ -243,7 +243,9 @@ fn tick(
     // Serialize a complete frame under one writer lock so frame chunks cannot interleave.
     // The slot lock keeps source retirement and scene revision changes ordered with delivery.
     if let (Some(identity), Some(frame)) = (identity, latest)
-        && let Err(error) = send_frame(writer, &identity, &frame.bgra)
+        && let Err(error) = writer
+            .lock()
+            .and_then(|mut writer| writer.send_video_frame(&identity, &frame.bgra))
     {
         current.failure = Some(error.to_string());
     }
@@ -279,22 +281,6 @@ fn decode_due_frame(
         }
     }
     Ok((state, latest, consumed))
-}
-
-fn send_frame(
-    writer: &super::super::writer::SharedWriter,
-    identity: &VideoFrameIdentity,
-    bgra: &[u8],
-) -> Result<(), ProtocolError> {
-    let mut writer = writer.lock()?;
-    for (index, bytes) in bgra.chunks(1024 * 1024).enumerate() {
-        writer.send_renderer(&RendererMessage::VideoFrame(VideoFrameChunk {
-            identity: identity.clone(),
-            offset: (index * 1024 * 1024) as u32,
-            bytes: bytes.to_vec(),
-        }))?;
-    }
-    Ok(())
 }
 
 impl ChildConnection {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::renderer_protocol::{
-    MediaCaptureFrame, MediaCaptureRequest, MediaCaptureUpdate, VideoFrameChunk, VideoFrameIdentity,
+    MediaCaptureFrame, MediaCaptureRequest, MediaCaptureUpdate, VideoFrameIdentity,
 };
 
 impl ChildConnection {
@@ -11,20 +11,10 @@ impl ChildConnection {
         identity: VideoFrameIdentity,
         bgra: &[u8],
     ) -> Result<(), String> {
-        if bgra.len() != identity.byte_length().map_err(|error| error.to_string())? {
-            return Err("capture video frame size mismatch".into());
-        }
-        let mut writer = self.writer.lock().map_err(|error| error.to_string())?;
-        for (index, bytes) in bgra.chunks(1024 * 1024).enumerate() {
-            writer
-                .send_renderer(&RendererMessage::VideoFrame(VideoFrameChunk {
-                    identity: identity.clone(),
-                    offset: (index * 1024 * 1024) as u32,
-                    bytes: bytes.to_vec(),
-                }))
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.writer
+            .lock()
+            .and_then(|mut writer| writer.send_video_frame(&identity, bgra))
+            .map_err(|error| error.to_string())
     }
 
     pub(in crate::renderer_process::child) fn send_media_capture_request(
