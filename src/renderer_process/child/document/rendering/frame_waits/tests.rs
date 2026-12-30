@@ -1,5 +1,5 @@
 use super::*;
-use LoadPhase::{Loaded, Loading, Streaming};
+use LoadPhase::{FeedingMedia, Loaded, Loading, Streaming};
 
 const PARSED: FrameArrivals = FrameArrivals {
     resources: false,
@@ -127,4 +127,34 @@ fn due_tasks_hold_an_expensive_frame_for_up_to_a_second_while_loading() {
         None
     );
     assert_eq!(remaining(start + ms(400), frame, Loaded, busy), None);
+}
+
+#[test]
+fn an_expensive_frame_leaves_time_for_the_tasks_that_feed_a_player() {
+    let start = Instant::now();
+    let frame = (start, ms(200));
+    let busy = FrameArrivals {
+        tasks_ready: true,
+        ..PARSED
+    };
+    for arrivals in [PARSED, IMAGES_AND_SCRIPT, busy] {
+        assert_eq!(
+            remaining(start + ms(100), frame, FeedingMedia, arrivals),
+            Some(ms(300))
+        );
+        // The page still gets its frame while tasks keep coming.
+        assert_eq!(
+            remaining(start + ms(400), frame, FeedingMedia, arrivals),
+            None
+        );
+    }
+    // Cheap frames keep their rate.
+    assert_eq!(
+        remaining(start + ms(1), (start, ms(7)), FeedingMedia, busy),
+        None
+    );
+    assert_eq!(
+        remaining(start + ms(10), (start, ms(10)), FeedingMedia, busy),
+        Some(ms(40))
+    );
 }

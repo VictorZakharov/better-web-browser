@@ -158,7 +158,6 @@ impl DocumentRuntime {
                     node: action.node,
                     request_id: action.request_id,
                     mime_type: format!("{video_mime_type} + {audio_mime_type}"),
-                    started: std::time::Instant::now(),
                 });
                 None
             }
@@ -195,7 +194,6 @@ impl DocumentRuntime {
                 self.pending_media_action = Some(PendingMediaAction::Append {
                     node: action.node,
                     request_id: action.request_id,
-                    started: std::time::Instant::now(),
                 });
                 None
             }

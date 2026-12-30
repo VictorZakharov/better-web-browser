@@ -16,7 +16,10 @@
 // after script work waits for as long as the last frame took when that was at least
 // `HEAVY_FRAME`, or while further tasks are already due, for up to `MAX_PARSER_FRAME_DELAY`
 // after the last frame; cheaper frames never wait. Once loaded, script-driven frames never wait, so
-// animations keep their rate. Input and viewport changes present through their
+// animations keep their rate. The exception is a page that feeds a media player: a live stream
+// takes several tasks for each piece of sound, and when every task was followed by a frame of
+// 200 ms, playback ran out of data again and again. There, a frame of at least
+// `COSTLY_WHILE_FEEDING` waits for the same spacing as arrived images. The video has its own path to the screen. Input and viewport changes present through their
 // own paths and never wait.
 // https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
 use std::time::{Duration, Instant};
@@ -27,6 +30,9 @@ const PARSER_STALL: Duration = Duration::from_millis(250);
 const MAX_PARSER_FRAME_DELAY: Duration = Duration::from_secs(1);
 const RESOURCE_INPUT_QUIET: Duration = Duration::from_millis(50);
 const HEAVY_FRAME: Duration = Duration::from_millis(50);
+/// Half of a 60 Hz frame. Building and sending the display list costs about as much again, so a
+/// page with such frames does not reach 60 a second anyway.
+const COSTLY_WHILE_FEEDING: Duration = Duration::from_millis(8);
 
 /// What a rendering checkpoint would present.
 #[derive(Clone, Copy)]
@@ -47,6 +53,8 @@ pub(super) enum LoadPhase {
     /// The load event has not fired yet.
     Loading,
     Loaded,
+    /// Loaded, and script is appending to a media source.
+    FeedingMedia,
 }
 
 /// How much longer a checkpoint at `now` skips its frame, given when the last frame was
@@ -80,7 +88,8 @@ pub(super) fn remaining(
         }
         LoadPhase::Loading if cost >= HEAVY_FRAME => remaining(cost, presented),
         LoadPhase::Loading => None,
-        LoadPhase::Loaded => None,
+        LoadPhase::FeedingMedia if cost >= COSTLY_WHILE_FEEDING => spacing,
+        LoadPhase::FeedingMedia | LoadPhase::Loaded => None,
     }
 }
 

@@ -167,6 +167,7 @@ impl RendererWorkers {
                         document,
                         writer: connection.shared_writer(),
                     }),
+                    answered: connection.answer_signal(),
                 })?;
                 self.handles.insert(
                     id,
