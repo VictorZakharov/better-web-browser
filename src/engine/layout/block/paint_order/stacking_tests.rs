@@ -106,3 +106,55 @@ fn auto_and_zero_have_distinct_negative_descendant_paint_and_hit_order() {
         assert_eq!(rank(parent) < rank(child), level == "0");
     }
 }
+
+/// Boxes at one stack level paint in tree order, wherever each sits among its ancestors.
+#[test]
+fn equal_levels_paint_in_tree_order_through_auto_and_static_ancestors() {
+    let one = "z-index:1;width:9px;height:9px";
+    for (case, body) in [
+        (
+            "a descendant of an auto sibling follows an earlier level",
+            format!(
+                "<i style='position:relative;{one};background:red'></i><b style='position:relative'><u style='position:absolute;{one};background:blue'></u></b>"
+            ),
+        ),
+        (
+            "and an earlier absolute one",
+            format!(
+                "<i style='position:absolute;{one};background:red'></i><b style='position:relative'><u style='position:absolute;{one};background:blue'></u></b>"
+            ),
+        ),
+        (
+            "a descendant of a static sibling follows an earlier relative box",
+            format!(
+                "<i style='position:relative;{one};background:red'></i><b><u style='position:relative;{one};background:blue'></u></b>"
+            ),
+        ),
+        (
+            "and an earlier absolute one",
+            format!(
+                "<i style='position:absolute;{one};background:red'></i><b><u style='position:relative;{one};background:blue'></u></b>"
+            ),
+        ),
+        (
+            "an absolute box follows the descendants of an earlier sibling",
+            format!(
+                "<b><u style='position:relative;{one};background:red'></u></b><i style='position:absolute;{one};background:blue'></i>"
+            ),
+        ),
+    ] {
+        for display in ["block", "flex", "grid"] {
+            let page = Page::parse(
+                &format!(
+                    "<style>i,b,u{{display:block}}</style><main style='display:{display}'>{body}</main>"
+                ),
+                "https://example.test/",
+            );
+            let output = layout_page(&page, 800.0, 600.0, &mut FixedMeasurer);
+            assert!(
+                solid(&output, Color::rgb(255, 0, 0)) < solid(&output, Color::rgb(0, 0, 255)),
+                "{case} in {display}"
+            );
+        }
+    }
+}

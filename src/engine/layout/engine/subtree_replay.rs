@@ -92,8 +92,8 @@ pub(super) struct SubtreeEntry {
     fragments: FragmentGeometry,
     first_line: u64,
     lines: u64,
-    /// The stacking level a relatively positioned root reported to its parent's flow scope.
-    flow_level: Option<i32>,
+    /// Whether the root reported where its paint starts to its parent's flow scope.
+    in_flow: bool,
     /// For a root sharing its parent's float context: the top of its highest box, which every
     /// earlier float must end above, and the floats it added.
     shared_floats: Option<(f32, Vec<(Float, RectF)>)>,
@@ -118,7 +118,7 @@ pub(in crate::engine::layout) struct Capture {
     item_start: usize,
     node_start: usize,
     first_line: u64,
-    flow_ranges: usize,
+    flow_starts: usize,
     floats: usize,
 }
 
@@ -243,7 +243,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             item_start: self.output.items.len(),
             node_start: self.output.node_paint_order.len(),
             first_line: self.output.fragments.next_line,
-            flow_ranges: self.positioned_flow_scopes.last().map_or(0, Vec::len),
+            flow_starts: self.positioned_flow_scopes.last().map_or(0, Vec::len),
             floats: self.floats.len(),
         })
     }
@@ -291,9 +291,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             }
             Some((top, self.floats.since(capture.floats)))
         };
-        let flow_level = (self.positioned_flow_scopes.last().map_or(0, Vec::len)
-            > capture.flow_ranges)
-            .then(|| self.styles.get(node).z_index.unwrap_or(0));
+        let in_flow = self.positioned_flow_scopes.last().map_or(0, Vec::len) > capture.flow_starts;
         let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let entry = SubtreeEntry {
             serial,
@@ -311,7 +309,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             fragments: self.output.fragments.subset(&ids),
             first_line: capture.first_line,
             lines: self.output.fragments.next_line - capture.first_line,
-            flow_level,
+            in_flow,
             shared_floats,
             nodes: ids,
         };

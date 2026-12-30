@@ -366,7 +366,7 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) inline_box_cache: crate::engine::dom::node::NodeMap<(usize, u32), InlineBoxMetrics>,
     pub(super) viewport: LayoutViewport,
     pub(super) output: LayoutOutput,
-    pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintRange>>,
+    pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintStart>>,
     pub(super) floats: block::floats::FloatContext,
     pub(super) reads: std::cell::RefCell<layout_reads::ReadFrames>,
     /// Subtree roots whose final placement in this output replays a retained entry, by serial.
@@ -379,11 +379,11 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) subgrid_rows: HashMap<NodeId, super::grid::SubgridRows>,
 }
 
-pub(super) struct InFlowPaintRange {
+/// Where an in-flow child's paint starts in its container's output.
+pub(super) struct InFlowPaintStart {
     pub(super) node: NodeId,
-    pub(super) level: i32,
-    pub(super) items: std::ops::Range<usize>,
-    pub(super) nodes: std::ops::Range<usize>,
+    pub(super) items: usize,
+    pub(super) nodes: usize,
 }
 
 #[derive(Debug, Clone, Copy)]

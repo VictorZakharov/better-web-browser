@@ -102,14 +102,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             return;
         }
         self.positioned_flow_scopes.pop();
-        if matches!(style.position, Position::Relative | Position::Sticky)
+        if !matches!(style.position, Position::Absolute | Position::Fixed)
             && let Some(parent) = self.positioned_flow_scopes.last_mut()
         {
-            parent.push(engine::InFlowPaintRange {
+            parent.push(engine::InFlowPaintStart {
                 node,
-                level: style.z_index.unwrap_or(0),
-                items: start.items..self.output.items.len(),
-                nodes: start.nodes..self.output.node_paint_order.len(),
+                items: start.items,
+                nodes: start.nodes,
             });
         }
     }
@@ -123,53 +122,28 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         in_flow: PaintMark,
     ) {
         let children = self.positioned_candidates(node);
-        let mut groups = self.take_in_flow_groups(&children);
+        let mut groups = Vec::new();
         let container_style = self.styles.get(node);
-        for (source_order, child) in children.into_iter().enumerate() {
-            let child_style = self.styles.get(&child);
+        for (source_order, child) in children.iter().enumerate() {
+            let child_style = self.styles.get(child);
             if !matches!(child_style.position, Position::Absolute | Position::Fixed)
                 || child_style.display == Display::None
             {
                 continue;
             }
             let start = PaintMark::of(&self.output);
-            self.layout_positioned_child(&child, container_style, positioning, content_box);
+            self.layout_positioned_child(child, container_style, positioning, content_box);
             if self.emit_paint {
                 groups.push(PositionedPaintGroup {
-                    level: child_style.z_index.unwrap_or(0),
                     source_order,
                     items: self.output.items.split_off(start.items),
                     nodes: self.output.node_paint_order.split_off(start.nodes),
                 });
             }
         }
-        if self.emit_paint {
-            self.insert_positioned_groups(groups, in_flow);
+        if !groups.is_empty() {
+            self.insert_positioned_groups(&children, groups, in_flow);
         }
-    }
-
-    /// Extracts the paint ranges of positioned in-flow boxes. In-flow geometry is already
-    /// complete (including flex/grid alignment), so deferring paint cannot change sizing.
-    fn take_in_flow_groups(&mut self, children: &[NodeRef]) -> Vec<PositionedPaintGroup> {
-        let mut in_flow = self
-            .positioned_flow_scopes
-            .last_mut()
-            .map(std::mem::take)
-            .unwrap_or_default();
-        in_flow.sort_by_key(|group| group.items.start);
-        let mut groups = Vec::new();
-        for group in in_flow.into_iter().rev() {
-            groups.push(PositionedPaintGroup {
-                level: group.level,
-                source_order: children
-                    .iter()
-                    .position(|child| child.id() == group.node)
-                    .unwrap_or(usize::MAX),
-                items: self.output.items.drain(group.items).collect(),
-                nodes: self.output.node_paint_order.drain(group.nodes).collect(),
-            });
-        }
-        groups
     }
 
     fn layout_positioned_child(
@@ -222,33 +196,74 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
     }
 
-    /// CSS 2.1 section 9.9 and Appendix E: integer levels sort numerically, while `auto`
-    /// participates at level zero. Stable source order resolves equal levels. Keeping a
-    /// descendant's complete item sequence together preserves nested opacity and transform
-    /// groups as an atomic stacking unit.
+    /// Puts each absolutely positioned child's paint at its place in tree order: before the next
+    /// in-flow sibling. Stack levels are sorted once, in `paint_order::finalize`, where a child
+    /// can be compared with the descendants that escape its siblings. That sort is stable, so
+    /// tree order has to be intact for equal levels.
+    /// https://www.w3.org/TR/CSS22/zindex.html#painting-order
     fn insert_positioned_groups(
         &mut self,
-        mut groups: Vec<PositionedPaintGroup>,
+        children: &[NodeRef],
+        groups: Vec<PositionedPaintGroup>,
         in_flow: PaintMark,
     ) {
-        groups.sort_by_key(|group| (group.level, group.source_order));
-        let first_non_negative = groups.partition_point(|group| group.level < 0);
-        let mut negative_items = Vec::new();
-        let mut negative_nodes = Vec::new();
-        for group in groups.drain(..first_non_negative) {
-            negative_items.extend(group.items);
-            negative_nodes.extend(group.nodes);
+        let end = PaintMark::of(&self.output);
+        let mut places = self.following_paint_starts(children, end);
+        let mut tail = PaintMark::of(&self.output);
+        for group in &groups {
+            let place = &mut places[group.source_order];
+            // Line clamping can remove paint that a recorded start still names.
+            place.items = place.items.clamp(in_flow.items, end.items);
+            place.nodes = place.nodes.clamp(in_flow.nodes, end.nodes);
+            tail.items = tail.items.min(place.items);
+            tail.nodes = tail.nodes.min(place.nodes);
         }
-        self.output
-            .items
-            .splice(in_flow.items..in_flow.items, negative_items);
-        self.output
-            .node_paint_order
-            .splice(in_flow.nodes..in_flow.nodes, negative_nodes);
-        for group in groups {
+        let mut groups = groups
+            .into_iter()
+            .map(|group| (places[group.source_order], group))
+            .collect::<Vec<_>>();
+        // `order` can put a later flex item's paint first; equal places keep source order.
+        groups.sort_by_key(|(place, _)| place.items);
+        let items = self.output.items.split_off(tail.items);
+        let nodes = self.output.node_paint_order.split_off(tail.nodes);
+        let (mut items, mut nodes) = (items.into_iter(), nodes.into_iter());
+        for (place, group) in groups {
+            let before = place.items.saturating_sub(tail.items);
+            self.output.items.extend(items.by_ref().take(before));
             self.output.items.extend(group.items);
+            let before = place.nodes.saturating_sub(tail.nodes);
+            self.output
+                .node_paint_order
+                .extend(nodes.by_ref().take(before));
             self.output.node_paint_order.extend(group.nodes);
+            tail.items = tail.items.max(place.items);
+            tail.nodes = tail.nodes.max(place.nodes);
         }
+        self.output.items.extend(items);
+        self.output.node_paint_order.extend(nodes);
+    }
+
+    /// For each child, where the paint of the next in-flow sibling starts, or `end`.
+    fn following_paint_starts(&self, children: &[NodeRef], end: PaintMark) -> Vec<PaintMark> {
+        let starts = self
+            .positioned_flow_scopes
+            .last()
+            .into_iter()
+            .flatten()
+            .map(|start| (start.node, start))
+            .collect::<crate::engine::dom::node::NodeMap<_, _>>();
+        let mut following = end;
+        let mut places = vec![end; children.len()];
+        for (place, child) in places.iter_mut().zip(children).rev() {
+            *place = following;
+            if let Some(start) = starts.get(&child.id()) {
+                following = PaintMark {
+                    items: start.items,
+                    nodes: start.nodes,
+                };
+            }
+        }
+        places
     }
 
     /// Box children plus the absolutely positioned boxes nested in static inline children
@@ -319,7 +334,6 @@ fn static_shift(
 }
 
 struct PositionedPaintGroup {
-    level: i32,
     source_order: usize,
     items: Vec<DisplayItem>,
     nodes: Vec<NodeId>,
