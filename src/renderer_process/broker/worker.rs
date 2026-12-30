@@ -6,6 +6,7 @@ mod file_picker;
 mod incoming;
 mod navigation;
 mod peer_sockets;
+mod release;
 mod stream;
 mod video;
 mod worker_service;
@@ -119,18 +120,6 @@ pub(super) struct BrokerResources {
     pub(super) wake: super::wake::BrokerWake,
     pub(super) shared: Arc<Mutex<SharedDiagnostics>>,
     pub(super) options: RendererLaunchOptions,
-}
-
-impl BrokerResources {
-    fn release(self) {
-        drop(self.writer);
-        drop(self.media);
-        drop(self.job);
-        drop(self.process);
-        let _ = self.writer_thread.join();
-        let _ = self.reader_thread.join();
-        let _ = self.diagnostics_thread.join();
-    }
 }
 
 pub(super) fn run(resources: BrokerResources) {
