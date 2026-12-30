@@ -5,6 +5,8 @@ use crate::windows_app::rendering_resources::{Fonts, ImageBitmaps};
 use better_web_browser::engine::DecodedImage;
 use std::collections::HashMap;
 mod reflected;
+#[cfg(test)]
+mod tests;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint(
@@ -67,15 +69,26 @@ pub(super) unsafe fn paint(
             && let Some(fonts) = fonts
         {
             SelectObject(dc, fonts.body);
-            SetTextColor(dc, rgb(70, 70, 70));
-            let alt = wide_without_null(alt);
-            let left = (rect.x * scale).round() as i32;
-            TextOutW(dc, left, screen_y, alt.as_ptr(), alt.len() as i32);
+            paint_alternative_text(dc, alt, view.screen_rect(*rect));
         }
     }
     if let Some(saved) = saved {
         RestoreDC(dc, saved);
     }
+}
+
+/// Draws an image's alternative text inside the box reserved for the image. The box keeps the
+/// image's size, so a small picture's long text must not run over what follows it.
+/// https://html.spec.whatwg.org/multipage/rendering.html#images-3
+unsafe fn paint_alternative_text(dc: Hdc, alt: &str, region: Rect) {
+    let saved = clip_to(dc, region);
+    if saved == 0 {
+        return;
+    }
+    SetTextColor(dc, rgb(70, 70, 70));
+    let alt = wide_without_null(alt);
+    TextOutW(dc, region.left, region.top, alt.as_ptr(), alt.len() as i32);
+    RestoreDC(dc, saved);
 }
 
 /// Saves the device state and clips to `region`. Returns 0 when the state could not be saved.
