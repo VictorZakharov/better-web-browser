@@ -1,5 +1,5 @@
 use super::*;
-use crate::renderer_protocol::{DocumentInput, ScrollInput};
+use crate::renderer_protocol::{DocumentInput, FetchResponseEnd, ScrollInput};
 use std::sync::mpsc;
 
 /// An inbox that reads what the returned sender sends, and tells how much it has read.
@@ -93,16 +93,31 @@ fn chunk(offset: usize, bytes: usize) -> BrowserMessage {
     })
 }
 
+fn end(request_id: u64) -> BrowserMessage {
+    BrowserMessage::FetchResponseEnd(FetchResponseEnd {
+        request_id,
+        total_length: 1,
+    })
+}
+
 /// Reads `messages` and then waits, as at a pipe with nothing in it.
 fn inbox_with(messages: Vec<BrowserMessage>) -> Inbox {
     let mut messages = messages.into_iter();
-    Inbox::new(move || match messages.next() {
-        Some(message) => Ok(message),
+    let (start, started) = mpsc::channel::<()>();
+    let inbox = Inbox::new(move || match messages.next() {
+        Some(message) => {
+            let _ = started.recv();
+            Ok(message)
+        }
         None => loop {
             std::thread::park();
         },
     })
-    .unwrap()
+    .unwrap();
+    inbox.expect_fetch(1);
+    // The messages come once the request is known.
+    drop(start);
+    inbox
 }
 
 /// How many messages wait, once there are at least `expected`.
@@ -156,4 +171,24 @@ fn input_goes_before_response_data() {
         inbox.next_message().unwrap(),
         BrowserMessage::Input(_)
     ));
+}
+
+#[test]
+fn only_what_scripts_fetch_is_read_ahead() {
+    // The second request is for an image or a stylesheet. The first one is unknown once it is over.
+    let inbox = inbox_with(vec![chunk(0, 1), end(1), end(2), end(1), end(2)]);
+    assert_eq!(queued(&inbox, 3), 3);
+    for (left, expected) in [
+        (2, None),
+        (1, Some(1)),
+        (1, Some(2)),
+        (1, Some(1)),
+        (0, Some(2)),
+    ] {
+        match inbox.next_message().unwrap() {
+            BrowserMessage::FetchResponseEnd(end) => assert_eq!(Some(end.request_id), expected),
+            _ => assert_eq!(expected, None),
+        }
+        assert_eq!(queued(&inbox, left), left);
+    }
 }
