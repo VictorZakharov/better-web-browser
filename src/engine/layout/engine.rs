@@ -2,6 +2,7 @@ use super::*;
 mod block_measure;
 pub(super) mod box_tree;
 mod canvas;
+mod checkpoint;
 pub(crate) mod detached_box;
 pub(crate) mod fixed_layers;
 mod height_basis;
@@ -166,6 +167,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         emit_paint,
         retain_fragments: true,
         scroll_gutters: Default::default(),
+        scope_heights: Default::default(),
         measurement_cache: Default::default(),
         intrinsic_block_heights: Default::default(),
         intrinsic_widths: Default::default(),
@@ -355,6 +357,8 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) emit_paint: bool,
     pub(super) retain_fragments: bool,
     pub(super) scroll_gutters: crate::engine::dom::node::NodeMap<NodeId, (bool, bool)>,
+    /// Padding-box heights that a guess had to be corrected to; see `block::scope_height`.
+    pub(super) scope_heights: crate::engine::dom::node::NodeMap<NodeId, f32>,
     pub(super) measurement_cache:
         crate::engine::dom::node::NodeMap<(usize, bool, u32), CachedAtomMeasurement>,
     intrinsic_block_heights:

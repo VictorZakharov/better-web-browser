@@ -78,7 +78,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 .any(|axis| matches!(axis, Overflow::Auto | Overflow::Scroll))
         {
             let result =
-                self.layout_block_attempt(node, x, y, width, height, used_width, used_height);
+                self.layout_block_in_scope(node, x, y, width, height, used_width, used_height);
             self.commit_scroll_offset(node);
             return result;
         }
@@ -86,15 +86,12 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             node.id(),
             (axes.0 == Overflow::Scroll, axes.1 == Overflow::Scroll),
         );
-        let item_start = self.output.items.len();
-        let node_start = self.output.node_paint_order.len();
-        let flow_start = self.positioned_flow_scopes.last().map_or(0, Vec::len);
-        let floats = self.floats.clone();
+        let before = self.layout_checkpoint();
         // Adding one gutter can induce overflow on the other axis. At most two
         // monotonic additions are needed; never oscillate auto bars within a layout.
         for attempt in 0..3 {
             let result =
-                self.layout_block_attempt(node, x, y, width, height, used_width, used_height);
+                self.layout_block_in_scope(node, x, y, width, height, used_width, used_height);
             let Some(scroll) = self.output.scroll_boxes.get(&node.id()) else {
                 return result;
             };
@@ -104,19 +101,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 return result;
             }
             self.scroll_gutters.insert(node.id(), required);
-            self.output.items.truncate(item_start);
-            self.output.node_paint_order.truncate(node_start);
-            if let Some(flow) = self.positioned_flow_scopes.last_mut() {
-                flow.truncate(flow_start);
-            }
-            self.floats = floats.clone();
-            for child in Node::composed_descendants(node) {
-                self.output.transformed.remove(child.id());
-                std::sync::Arc::make_mut(&mut self.output.fragments).remove(child.id());
-                self.output.node_bounds.remove(&child.id());
-                self.output.resize_boxes.remove(&child.id());
-                self.output.scroll_boxes.remove(&child.id());
-            }
+            self.roll_back_layout(node, &before);
         }
         unreachable!("each scrollbar axis can be added only once")
     }

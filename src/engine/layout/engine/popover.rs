@@ -39,6 +39,7 @@ pub(super) fn append_top_layer<M: TextMeasurer>(
             emit_paint,
             retain_fragments: true,
             scroll_gutters: Default::default(),
+            scope_heights: Default::default(),
             measurement_cache: Default::default(),
             intrinsic_block_heights: Default::default(),
             intrinsic_widths: Default::default(),

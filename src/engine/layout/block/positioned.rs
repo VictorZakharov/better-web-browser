@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::frame::PaintMark;
+use super::scope_height::depends_on_containing_height;
 use super::static_position;
 #[cfg(test)]
 #[path = "positioned_tests.rs"]
@@ -23,7 +24,7 @@ impl ContainingBlock {
     }
 }
 
-fn establishes_containing_block(style: &ComputedStyle) -> bool {
+pub(super) fn establishes_containing_block(style: &ComputedStyle) -> bool {
     style.position != Position::Static || style.has_transform()
 }
 
@@ -37,6 +38,8 @@ pub(in crate::engine::layout) struct AbsoluteScope {
     /// What of the viewport `block` was taken from.
     viewport: ViewportReads,
     depth: usize,
+    /// A box in this scope was placed by the height of `block`, which may still be a guess.
+    height_used: bool,
 }
 
 /// A box that absolutely positioned descendants resolve against.
@@ -50,6 +53,13 @@ pub(in crate::engine::layout) struct ContainingBlock {
 impl AbsoluteScope {
     pub(in crate::engine::layout) fn depth(self) -> usize {
         self.depth
+    }
+
+    /// The height that boxes in this scope were placed by, if any was.
+    pub(super) fn used_height(self) -> Option<f32> {
+        self.block
+            .filter(|_| self.height_used)
+            .map(|block| block.height)
     }
 }
 
@@ -70,6 +80,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 block: Some(padding_box),
                 viewport,
                 depth: previous.depth + 1,
+                height_used: false,
             };
         }
         previous
@@ -80,7 +91,10 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
     /// box established it or not.
     pub(super) fn exit_absolute_scope(&mut self, previous: AbsoluteScope) -> ContainingBlock {
         let depth = self.absolute_scope.depth;
-        self.absolute_scope = previous;
+        // A box that established no scope leaves the one around it, with what was noted there.
+        if depth > previous.depth {
+            self.absolute_scope = previous;
+        }
         let (rect, viewport) = match previous.block {
             Some(rect) => (rect, previous.viewport),
             None => (self.viewport.unread(), ViewportReads::BOTH),
@@ -163,6 +177,9 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         } else {
             self.note_containing_block(positioning.depth);
             self.viewport.note(positioning.viewport);
+            // Inside a static box, the scope is an ancestor's whose height is not settled yet.
+            self.absolute_scope.height_used |= !establishes_containing_block(container_style)
+                && depends_on_containing_height(style);
             positioning.rect
         };
         let metrics = self.layout_block(

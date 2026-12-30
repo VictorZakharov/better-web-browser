@@ -15,6 +15,7 @@ mod positioned;
 pub(super) use positioned::AbsoluteScope;
 mod positioned_width;
 mod replaced;
+mod scope_height;
 mod sizing;
 mod static_position;
 
@@ -77,6 +78,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             geometry.gutter_right,
             frame.padding.top + content_height + frame.padding.bottom,
         );
+        self.settle_scope_height(node, &style, padding_rect.height);
         let content_box = geometry.content_box(content_height);
         let positioning = self
             .exit_absolute_scope(outer_scope)

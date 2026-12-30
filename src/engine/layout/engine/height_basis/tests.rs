@@ -116,10 +116,10 @@ fn tables_flex_boxes_and_flow_roots_below_a_stretched_item_replay() {
         assert_eq!(measurer.measured(word), 0, "{word}: {:?}", measurer.texts);
     }
     // A transformed box is the containing block of absolutely positioned descendants at any
-    // depth, which are laid out against its height before it is known: the basis.
+    // depth: its own padding box, not the basis it was offered.
     assert_eq!(
         warm.node_bounds[&element(&page, "pinned").id()].bottom(),
-        warm.node_bounds[&element(&page, "transformed").id()].y + height(&page, &warm, "aside")
+        warm.node_bounds[&element(&page, "transformed").id()].bottom()
     );
     let retained = std::mem::take(&mut *page.layout_reuse.borrow_mut());
     let cold = layout(&page, &mut Recording::default());

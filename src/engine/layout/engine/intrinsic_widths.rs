@@ -144,6 +144,7 @@ mod tests {
             emit_paint: false,
             retain_fragments: false,
             scroll_gutters: Default::default(),
+            scope_heights: Default::default(),
             measurement_cache: Default::default(),
             intrinsic_block_heights: Default::default(),
             intrinsic_widths: Default::default(),
