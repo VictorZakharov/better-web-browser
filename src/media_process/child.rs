@@ -40,6 +40,7 @@ use startup::inject_fault;
 
 pub(super) fn run(arguments: &[String]) -> Result<(), String> {
     let options = ChildOptions::parse(arguments)?;
+    breeze_platform::priority::raise_current_process();
     audio::set_output_muted(options.muted_audio);
     let input_handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     let output_handle = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };

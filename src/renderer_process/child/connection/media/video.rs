@@ -130,6 +130,7 @@ impl VideoPump {
             std::thread::Builder::new()
                 .name("breeze-video-presenter".into())
                 .spawn(move || {
+                    breeze_platform::priority::raise_current_thread();
                     while !stopped.load(Ordering::Acquire) {
                         let wait = tick(&client, &writer, &registration, &retired);
                         std::thread::sleep(wait);

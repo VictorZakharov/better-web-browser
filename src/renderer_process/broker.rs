@@ -223,6 +223,7 @@ impl RendererSession {
         let handle = std::thread::Builder::new()
             .name("breeze-renderer-broker".into())
             .spawn(move || {
+                breeze_platform::priority::raise_current_thread();
                 worker::run(worker::BrokerResources {
                     process: launched.process,
                     diagnostics_thread: launched.diagnostics_thread,
@@ -369,6 +370,7 @@ fn spawn_reader(
     let handle = std::thread::Builder::new()
         .name("breeze-renderer-ipc-read".into())
         .spawn(move || {
+            breeze_platform::priority::raise_current_thread();
             let mut reader = FrameReader::new(input, session);
             loop {
                 let message = reader.read_renderer();

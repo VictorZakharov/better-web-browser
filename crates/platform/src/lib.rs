@@ -8,6 +8,8 @@ pub mod gpu_frame;
 pub mod limits;
 pub mod owner_cpu;
 pub mod pixels;
+#[cfg(windows)]
+pub mod priority;
 pub mod process_memory;
 pub mod renderer_budget;
 // Test-process guard shared by dependent crates' native GPU tests. Production
