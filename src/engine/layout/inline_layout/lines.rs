@@ -85,7 +85,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                             .any(|atom| !matches!(atom, InlineAtom::Break));
                     self.break_line(&mut flow, clamp, more);
                 }
-                _ => self.flow_atom(&mut flow, clamp, atoms, index, runs[index]),
+                _ => self.flow_atom(&mut flow, clamp, atoms, index, &runs),
             }
         }
         if !flow.line.is_empty() && !clamp.as_ref().is_some_and(|state| state.finished) {
@@ -109,17 +109,17 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
     }
 
-    /// Adds an atom to the open line, or to a new one when it does not fit. `run_width` is the
-    /// width up to the next place where the content can break.
+    /// Adds an atom to the open line, or to a new one when it does not fit. `runs` holds each
+    /// atom's width up to the next place where the content can break.
     fn flow_atom<'a>(
         &mut self,
         flow: &mut LineFlow<'a>,
         clamp: &mut Option<ClampState>,
         atoms: &'a [InlineAtom],
         index: usize,
-        run_width: f32,
+        runs: &[f32],
     ) {
-        let atom = &atoms[index];
+        let (atom, run_width) = (&atoms[index], runs[index]);
         let mut measured = self.measure_atom(atom, flow.line.is_empty(), flow.width);
         if flow.line.is_empty() {
             self.fit_line(flow, run_width, measured.height);
@@ -133,8 +133,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             measured = self.measure_atom(atom, true, flow.width);
         }
         let hanging = self.hanging_space_width(atom);
-        if flow.line_width + measured.width - hanging > flow.available + 1.0 / 64.0
-            && let Some(word) = self.breakable_word(&measured)
+        // Content that cannot leave this atom takes the end of a broken word along.
+        let attached = match runs.get(index + 1) {
+            Some(run) if !self.inline_break_before(atoms, index + 1) => *run,
+            _ => 0.0,
+        };
+        if flow.line_width + measured.width + attached - hanging > flow.available + 1.0 / 64.0
+            && let Some(word) = self.breakable_word(&measured, attached)
         {
             self.flow_broken_word(flow, clamp, word);
         } else {

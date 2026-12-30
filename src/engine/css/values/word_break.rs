@@ -6,7 +6,7 @@
 pub enum WordBreak {
     Normal,
     BreakAll,
-    /// Parsed and reported, but Chinese, Japanese and Korean text breaks only at spaces anyway.
+    /// Chinese, Japanese and Korean letters stay together, as letters of other scripts do.
     KeepAll,
     /// The legacy value that acts as `overflow-wrap: anywhere`.
     BreakWord,

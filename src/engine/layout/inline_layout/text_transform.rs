@@ -132,7 +132,7 @@ mod tests {
             line_height: style.line_height,
             normal_line_height: style.normal_line_height(),
             no_wrap: false,
-            breaks: WordBreaks::Never,
+            breaks: WordBreaks::NEVER,
         }
     }
 
