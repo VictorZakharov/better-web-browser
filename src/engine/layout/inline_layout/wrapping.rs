@@ -10,6 +10,16 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
                 following = 0.0;
                 continue;
             }
+            // A word that can break anywhere needs room for its first character only.
+            if let Some(leading) = self.leading_width(atom) {
+                widths[index] = leading;
+                following = if self.inline_break_before(atoms, index) {
+                    0.0
+                } else {
+                    leading
+                };
+                continue;
+            }
             let measured = self.measure_atom(atom, false, basis);
             widths[index] = measured.width + following
                 - if following == 0.0 {

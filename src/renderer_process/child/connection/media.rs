@@ -195,7 +195,9 @@ impl ChildConnection {
         self.media
             .as_ref()
             .ok_or_else(|| "contained media worker is unavailable".to_string())?
-            .with_client(|media| media.next_frame(source_id))
+            .with_client(|media| media.next_frame(source_id))?
+            .map(crate::media_process::convert)
+            .transpose()
     }
 
     pub(in crate::renderer_process::child) fn set_media_playback(

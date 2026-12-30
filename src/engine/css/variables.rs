@@ -11,6 +11,9 @@ use substitution::{
 };
 
 const MAX_CACHED_LITERAL_BYTES: usize = 4 * 1024;
+/// All the custom properties of one element that contain references, once substituted. Short
+/// declarations can expand to a megabyte each.
+const MAX_RESOLVED_BYTES: usize = 4 * 1024 * 1024;
 
 impl Declaration {
     fn prepared_literal(&self) -> Option<&str> {
@@ -70,6 +73,37 @@ pub(super) fn apply_custom_properties(
         } else {
             Arc::make_mut(&mut style.custom_properties)
                 .insert(declaration.name.clone(), declaration.value.clone());
+        }
+    }
+}
+
+/// Substitutes the references in the custom properties that this element declares. Their
+/// computed values are what descendants inherit, so `--b: var(--a)` on the root keeps the root's
+/// `--a` where a descendant sets another one. One that cannot be substituted has no value.
+/// https://drafts.csswg.org/css-variables-1/#substitute-in-properties
+pub(super) fn resolve_own_custom_properties<'a>(
+    style: &mut ComputedStyle,
+    declarations: impl Iterator<Item = &'a Declaration>,
+) {
+    let mut specified = None;
+    let mut resolved_bytes = 0;
+    for declaration in
+        declarations.filter(|item| item.name.starts_with("--") && item.has_variable_reference())
+    {
+        let specified = specified.get_or_insert_with(|| Arc::clone(&style.custom_properties));
+        // A later declaration of the same property may have won.
+        if specified.get(&declaration.name) != Some(&declaration.value) {
+            continue;
+        }
+        let substitution = declaration.substitute(specified);
+        let properties = Arc::make_mut(&mut style.custom_properties);
+        if let Substitution::Valid(value) = substitution
+            && resolved_bytes + value.len() <= MAX_RESOLVED_BYTES
+        {
+            resolved_bytes += value.len();
+            properties.insert(declaration.name.clone(), value.to_string());
+        } else {
+            properties.remove(&declaration.name);
         }
     }
 }

@@ -1,8 +1,9 @@
 //! A bounded video producer driven by the media worker's audio clock, not page callbacks.
 use super::*;
-use crate::media_process::DecodedMediaFrame;
+use crate::media_frame_protocol::MediaFramePacket;
+use crate::media_process::{DecodedMediaFrame, convert};
 use crate::media_protocol::MediaPlaybackState;
-use crate::renderer_protocol::{VideoFrameChunk, VideoFrameIdentity};
+use crate::renderer_protocol::VideoFrameIdentity;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Clone)]
@@ -129,9 +130,10 @@ impl VideoPump {
             std::thread::Builder::new()
                 .name("breeze-video-presenter".into())
                 .spawn(move || {
+                    breeze_platform::priority::raise_current_thread();
                     while !stopped.load(Ordering::Acquire) {
-                        tick(&client, &writer, &registration, &retired);
-                        std::thread::sleep(Duration::from_millis(5));
+                        let wait = tick(&client, &writer, &registration, &retired);
+                        std::thread::sleep(wait);
                     }
                 })
                 .map_err(|error| format!("start video presenter: {error}"))?;
@@ -147,15 +149,32 @@ impl Drop for VideoPump {
     }
 }
 
+/// How often the clock is read while no frame is due.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// Lets an append have the client between two frames.
+const MINIMUM_WAIT: Duration = Duration::from_millis(1);
+
+/// How long to wait while the frame that ends at `end` is shown. At 60 frames a second, decoding
+/// and sending one can take most of its time, so a fixed wait would make the next one late.
+fn wait_for_next_frame(state: &MediaPlaybackState, end: u64, since_state: Duration) -> Duration {
+    if !state.playing || state.ended {
+        return POLL_INTERVAL;
+    }
+    Duration::from_nanos(end.saturating_sub(state.position_100ns).saturating_mul(100))
+        .saturating_sub(since_state)
+        .clamp(MINIMUM_WAIT, POLL_INTERVAL)
+}
+
+/// Shows the frame that is due, if any, and returns how long to wait before the next look.
 fn tick(
     client: &Mutex<crate::media_process::MediaClient>,
     writer: &super::super::writer::SharedWriter,
     slot: &Mutex<Option<Registration>>,
     retired: &AtomicU64,
-) {
+) -> Duration {
     // Decode/append owns the same worker; don't block the document or queue another operation.
     let Ok(mut client) = client.try_lock() else {
-        return;
+        return POLL_INTERVAL;
     };
     let retired = retired.swap(0, Ordering::AcqRel);
     if retired != 0 {
@@ -169,7 +188,7 @@ fn tick(
             .as_ref()
             .filter(|current| current.failure.is_none())
         else {
-            return;
+            return POLL_INTERVAL;
         };
         (
             current.epoch,
@@ -179,8 +198,13 @@ fn tick(
             current.end,
         )
     };
+    let started = Instant::now();
     let result = decode_due_frame(&mut client, source, &mut end);
+    // An append waits for the client. Don't make it wait for the colour conversion too.
     drop(client);
+    let result = result.and_then(|(state, latest, consumed)| {
+        Ok((state, latest.map(convert).transpose()?, consumed))
+    });
     let mut registration = slot.lock().unwrap();
     let Some(current) = registration.as_mut().filter(|current| {
         current.epoch == epoch
@@ -188,13 +212,13 @@ fn tick(
             && current.node == node
             && current.source == source
     }) else {
-        return;
+        return POLL_INTERVAL;
     };
     let (state, latest, consumed) = match result {
         Ok(result) => result,
         Err(error) => {
             current.failure = Some(error);
-            return;
+            return POLL_INTERVAL;
         }
     };
     current.end = end;
@@ -220,10 +244,17 @@ fn tick(
     // Serialize a complete frame under one writer lock so frame chunks cannot interleave.
     // The slot lock keeps source retirement and scene revision changes ordered with delivery.
     if let (Some(identity), Some(frame)) = (identity, latest)
-        && let Err(error) = send_frame(writer, &identity, &frame.bgra)
+        && let Err(error) = writer
+            .lock()
+            .and_then(|mut writer| writer.send_video_frame(&identity, &frame.bgra))
     {
         current.failure = Some(error.to_string());
     }
+    if consumed == 0 && state.position_100ns >= end {
+        // The data of the frame that is due has not arrived.
+        return POLL_INTERVAL;
+    }
+    wait_for_next_frame(&state, end, started.elapsed())
 }
 
 /// Advances the source to the audio clock. Returns its state, the newest frame that is due
@@ -232,7 +263,7 @@ fn decode_due_frame(
     client: &mut crate::media_process::MediaClient,
     source: u64,
     end: &mut u64,
-) -> Result<(MediaPlaybackState, Option<DecodedMediaFrame>, u64), String> {
+) -> Result<(MediaPlaybackState, Option<MediaFramePacket>, u64), String> {
     let state = client.playback_state(source)?;
     let mut latest = None;
     let mut consumed = 0_u64;
@@ -241,35 +272,16 @@ fn decode_due_frame(
             if state.position_100ns < *end {
                 break;
             }
-            let Some(mut frame) = client.next_frame(source)? else {
+            let Some(frame) = client.next_frame(source)? else {
                 break;
             };
             *end = (frame.metadata.timestamp_100ns.max(0) as u64)
                 .saturating_add(frame.metadata.duration_100ns);
-            // The shared snapshot needs only BGRA; don't retain a second NV12 copy.
-            frame.nv12.clear();
-            frame.nv12.shrink_to_fit();
             latest = Some(frame);
             consumed += 1;
         }
     }
     Ok((state, latest, consumed))
-}
-
-fn send_frame(
-    writer: &super::super::writer::SharedWriter,
-    identity: &VideoFrameIdentity,
-    bgra: &[u8],
-) -> Result<(), ProtocolError> {
-    let mut writer = writer.lock()?;
-    for (index, bytes) in bgra.chunks(1024 * 1024).enumerate() {
-        writer.send_renderer(&RendererMessage::VideoFrame(VideoFrameChunk {
-            identity: identity.clone(),
-            offset: (index * 1024 * 1024) as u32,
-            bytes: bytes.to_vec(),
-        }))?;
-    }
-    Ok(())
 }
 
 impl ChildConnection {

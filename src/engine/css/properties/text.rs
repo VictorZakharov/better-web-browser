@@ -199,6 +199,19 @@ pub(super) const PROPERTIES: &[Property] = &[
         .copy(|style, source, _| style.white_space = source.white_space)
         .css_text(|style, _| style.white_space.css_keyword().into())
         .accepts(|v| parse_white_space(v.value).is_some()),
+    Property::new(&["word-break"])
+        .inherited()
+        .apply(|style, v| set(&mut style.word_break, WordBreak::parse(v.value)))
+        .copy(|style, source, _| style.word_break = source.word_break)
+        .css_text(|style, _| style.word_break.css_keyword().into())
+        .accepts(|v| WordBreak::parse(v.value).is_some()),
+    // `word-wrap` is the property's legacy name.
+    Property::new(&["overflow-wrap", "word-wrap"])
+        .inherited()
+        .apply(|style, v| set(&mut style.overflow_wrap, OverflowWrap::parse(v.value)))
+        .copy(|style, source, _| style.overflow_wrap = source.overflow_wrap)
+        .css_text(|style, _| style.overflow_wrap.css_keyword().into())
+        .accepts(|v| OverflowWrap::parse(v.value).is_some()),
     Property::new(&["text-overflow"])
         .apply(|style, v| set(&mut style.text_overflow, TextOverflow::parse(v.value)))
         .copy(|style, source, _| style.text_overflow = source.text_overflow)

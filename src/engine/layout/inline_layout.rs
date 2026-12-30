@@ -13,7 +13,9 @@ mod lines;
 pub(super) mod text_transform;
 #[cfg(test)]
 mod whitespace_tests;
+mod word_breaks;
 mod wrapping;
+pub(super) use word_breaks::WordBreaks;
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
     pub(super) fn begin_inline_measurement_context(&mut self) {
@@ -120,6 +122,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             unreachable!("only text atoms are measured as text")
         };
         let break_before = !preserve_space && text.starts_with(' ');
+        let full_length = text.len();
         let text = if line_start && !preserve_space {
             text.trim_start_matches(' ')
         } else {
@@ -131,6 +134,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         MeasuredAtom {
             atom,
             text: Some(text),
+            text_start: full_length - text.len(),
             width,
             height: if *normal_line_height {
                 content_height

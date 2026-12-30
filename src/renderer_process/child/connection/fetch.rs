@@ -104,6 +104,9 @@ impl ChildConnection {
         request: RendererFetchRequest,
     ) -> Result<(), String> {
         let request_id = request.head.request_id;
+        if request.head.initiator.streams_response() {
+            self.inbox.expect_fetch(request_id);
+        }
         self.send_message(&RendererMessage::FetchRequestStart {
             batch_id,
             request: request.head,

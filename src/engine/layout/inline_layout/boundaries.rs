@@ -29,7 +29,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             return true;
         }
         if !atomic(left) && !atomic(right) {
-            return false;
+            return word_breaks::breaks_between_texts(left, right);
         }
         if boundary_joiner(left, false) || boundary_joiner(right, true) {
             return false;

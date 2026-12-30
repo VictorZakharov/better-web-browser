@@ -100,7 +100,9 @@ impl Declaration {
             // decline CSS.supports without being invalid CSS.
             // https://drafts.csswg.org/css-variables-1/#invalid-at-computed-value-time
             Some(value)
-                if self.has_variable_reference()
+                // A custom property accepts any value, an empty one included.
+                if !self.name.starts_with("--")
+                    && self.has_variable_reference()
                     && !supports::cssom_declaration_value(&self.name, &value) =>
             {
                 Substitution::Invalid

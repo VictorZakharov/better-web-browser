@@ -82,6 +82,7 @@ pub(super) fn spawn_control_reader(
     let thread = std::thread::Builder::new()
         .name("breeze-renderer-media-control".into())
         .spawn(move || {
+            breeze_platform::priority::raise_current_thread();
             let mut reader = MediaFrameReader::new(input, session);
             loop {
                 let message = reader.read_worker();
@@ -104,6 +105,7 @@ pub(super) fn spawn_frame_reader(
     let thread = std::thread::Builder::new()
         .name("breeze-renderer-media-frames".into())
         .spawn(move || {
+            breeze_platform::priority::raise_current_thread();
             let mut reader = DecodedFrameReader::new(input, session, nonce);
             loop {
                 let frame = reader.read_next_frame().map_err(|error| error.to_string());

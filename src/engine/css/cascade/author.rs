@@ -79,6 +79,10 @@ impl StyleSet {
             .any(|item| item.declaration.possible_revert_layer);
         let layer_start =
             apply_cascaded_custom_properties(style, &input, &cascaded, needs_snapshot);
+        crate::engine::css::variables::resolve_own_custom_properties(
+            style,
+            cascaded.iter().map(|item| item.declaration),
+        );
         let needs_snapshot = needs_snapshot
             || (cascaded.iter().any(|item| item.declaration.may_use_var)
                 && self.inherited_variables_may_revert_layer(&style.custom_properties));

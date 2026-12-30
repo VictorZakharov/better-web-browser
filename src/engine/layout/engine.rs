@@ -2,6 +2,7 @@ use super::*;
 mod block_measure;
 pub(super) mod box_tree;
 mod canvas;
+mod checkpoint;
 pub(crate) mod detached_box;
 pub(crate) mod fixed_layers;
 mod height_basis;
@@ -166,6 +167,7 @@ fn layout_page_for_output<M: TextMeasurer>(
         emit_paint,
         retain_fragments: true,
         scroll_gutters: Default::default(),
+        scope_heights: Default::default(),
         measurement_cache: Default::default(),
         intrinsic_block_heights: Default::default(),
         intrinsic_widths: Default::default(),
@@ -355,6 +357,8 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) emit_paint: bool,
     pub(super) retain_fragments: bool,
     pub(super) scroll_gutters: crate::engine::dom::node::NodeMap<NodeId, (bool, bool)>,
+    /// Padding-box heights that a guess had to be corrected to; see `block::scope_height`.
+    pub(super) scope_heights: crate::engine::dom::node::NodeMap<NodeId, f32>,
     pub(super) measurement_cache:
         crate::engine::dom::node::NodeMap<(usize, bool, u32), CachedAtomMeasurement>,
     intrinsic_block_heights:
@@ -366,7 +370,7 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) inline_box_cache: crate::engine::dom::node::NodeMap<(usize, u32), InlineBoxMetrics>,
     pub(super) viewport: LayoutViewport,
     pub(super) output: LayoutOutput,
-    pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintRange>>,
+    pub(super) positioned_flow_scopes: Vec<Vec<InFlowPaintStart>>,
     pub(super) floats: block::floats::FloatContext,
     pub(super) reads: std::cell::RefCell<layout_reads::ReadFrames>,
     /// Subtree roots whose final placement in this output replays a retained entry, by serial.
@@ -379,11 +383,11 @@ pub(super) struct LayoutEngine<'a, M> {
     pub(super) subgrid_rows: HashMap<NodeId, super::grid::SubgridRows>,
 }
 
-pub(super) struct InFlowPaintRange {
+/// Where an in-flow child's paint starts in its container's output.
+pub(super) struct InFlowPaintStart {
     pub(super) node: NodeId,
-    pub(super) level: i32,
-    pub(super) items: std::ops::Range<usize>,
-    pub(super) nodes: std::ops::Range<usize>,
+    pub(super) items: usize,
+    pub(super) nodes: usize,
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -15,6 +15,6 @@ pub use super::values::{
     AccentColor, AlignItems, Appearance, AspectRatio, BackgroundSize, BoxSizing, Clear, Color,
     ComputedStyle, ContentAlignment, Cursor, Direction, Display, Edges, FlexDirection, Float,
     FontFeatures, FontKerning, FontLigatures, FontNumeric, FontVariants, ImageRendering,
-    JustifyContent, Length, ListStyleType, ObjectFit, ObjectPosition, Overflow, Position,
-    ResolvedEdges, TextAlign, TextTransform, VerticalAlign, WhiteSpace,
+    JustifyContent, Length, ListStyleType, ObjectFit, ObjectPosition, Overflow, OverflowWrap,
+    Position, ResolvedEdges, TextAlign, TextTransform, VerticalAlign, WhiteSpace, WordBreak,
 };

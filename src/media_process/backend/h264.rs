@@ -19,6 +19,9 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::core::GUID;
 
+/// More access units than the transform takes before it returns a frame.
+const MIN_QUEUED_INPUTS: usize = 32;
+
 pub(super) struct TransformVideoDecoder {
     transform: IMFTransform,
     samples: Vec<VideoSample>,
@@ -119,6 +122,25 @@ impl TransformVideoDecoder {
             self.samples.extend_from_slice(samples);
         }
         !self.draining
+    }
+
+    /// Adds a track of the same format before the transform runs out of input. The transform
+    /// holds back many frames, so draining it and filling it again takes longer than a frame
+    /// lasts. Returns `false` when the track can't follow or isn't needed yet.
+    pub(super) fn follow_with(&mut self, track: &VideoTrack) -> bool {
+        let same_format = (track.width, track.height, track.nal_length_size)
+            == (self.width, self.height, self.nal_length_size)
+            && track.sequence_header == self.sequence_header;
+        let follows = !self.draining
+            && same_format
+            && self.samples.len() - self.next_input < MIN_QUEUED_INPUTS
+            && track.samples.first().is_some_and(|sample| sample.key_frame);
+        if follows {
+            self.samples.drain(..self.next_input);
+            self.next_input = 0;
+            self.samples.extend_from_slice(&track.samples);
+        }
+        follows
     }
 
     pub(super) fn next_frame(&mut self) -> Result<Option<DecodedVideoSample>, String> {

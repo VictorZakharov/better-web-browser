@@ -123,3 +123,28 @@ fn microtask_after_updatestart_can_abort_before_the_parser_task() {
         "start|microtask|abort|updateend"
     );
 }
+
+#[test]
+fn event_handler_properties_receive_source_and_buffer_events() {
+    let (dom, _, outcome) = execute_media_source(
+        r#"<video></video><output></output><script>
+            const source = new MediaSource(), log = ['onclick' in source];
+            source.onsourceopen = function (event) {
+                log.push(event.type, this === source);
+                const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+                for (const type of ['updatestart', 'update', 'updateend'])
+                    buffer['on' + type] = () => {
+                        log.push(type);
+                        document.querySelector('output').textContent = log.join('|');
+                    };
+                buffer.appendBuffer(new Uint8Array());
+            };
+            document.querySelector('video').src = URL.createObjectURL(source);
+        </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        dom.elements_named("output").next().unwrap().text_content(),
+        "false|sourceopen|true|updatestart|update|updateend"
+    );
+}

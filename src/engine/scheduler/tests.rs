@@ -202,11 +202,12 @@ fn a_stream_of_source_buffer_tasks_does_not_starve_other_tasks() {
     let mut scheduler = EventLoopScheduler::new();
     scheduler.queue_task(TaskSource::Timer, Duration::ZERO, "timer");
     scheduler.queue_task(TaskSource::Networking, Duration::ZERO, "network");
-    for _ in 0..30 {
+    for _ in 0..3 * MAX_BUFFER_TASKS_AHEAD {
         scheduler.queue_task(TaskSource::SourceBuffer, Duration::ZERO, "buffer");
     }
     let order = run_ready(&mut scheduler);
-    assert_eq!(order.iter().position(|name| *name == "timer"), Some(8));
-    assert_eq!(order.iter().position(|name| *name == "network"), Some(17));
-    assert_eq!(order.len(), 32);
+    let position = |wanted| order.iter().position(|name| *name == wanted);
+    assert_eq!(position("timer"), Some(MAX_BUFFER_TASKS_AHEAD));
+    assert_eq!(position("network"), Some(2 * MAX_BUFFER_TASKS_AHEAD + 1));
+    assert_eq!(order.len(), 3 * MAX_BUFFER_TASKS_AHEAD + 2);
 }

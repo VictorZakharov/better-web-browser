@@ -34,23 +34,29 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         }
     }
 
-    /// Until the block's height is known, nested absolute boxes see its specified height.
+    /// Until the block's height is known, nested absolute boxes see a guess (`scope_height`).
     pub(super) fn enter_block_scope(
         &mut self,
         frame: &BlockFrame<'_>,
         geometry: &BlockGeometry,
         heights: &BlockHeights,
     ) -> AbsoluteScope {
-        let height = heights.specified.map_or_else(
-            || frame.space.height.unwrap_or(self.viewport.unread().height),
-            |height| height + frame.padding.top + frame.padding.bottom,
-        );
+        let known = self
+            .scope_heights
+            .get(&frame.node.id())
+            .copied()
+            .or_else(|| {
+                let height = heights.specified?;
+                Some(height + frame.padding.top + frame.padding.bottom)
+            });
+        let guess = known.or(frame.space.height);
+        let height = guess.unwrap_or_else(|| self.viewport.unread().height);
         self.enter_absolute_scope(
             frame.style,
             frame.padding_box(geometry, 0.0, height),
             ViewportReads {
                 width: false,
-                height: heights.specified.is_none() && frame.space.height.is_none(),
+                height: guess.is_none(),
             },
         )
     }

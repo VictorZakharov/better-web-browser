@@ -19,6 +19,8 @@ pub(super) fn apply(node: &NodeRef, style: &mut ComputedStyle, context: Declarat
         "letter-spacing",
         "word-spacing",
         "opacity",
+        "display",
+        "visibility",
         "transform",
         "transform-origin",
         "width",
@@ -122,6 +124,22 @@ mod tests {
             ("html", 1.0),
         ] {
             assert_eq!(style(html, id).opacity, opacity, "{id}");
+        }
+    }
+
+    /// Pages hide their icon sheets with `<svg display="none">`, which then takes no space.
+    #[test]
+    fn svg_display_and_visibility_attributes_enter_the_author_cascade() {
+        let html = "<style>.rule{display:block;visibility:visible}</style><svg id=a display=none visibility=hidden></svg><svg id=r class=rule display=none visibility=hidden></svg><svg id=bad display='none; color:red'></svg><div id=html display=none visibility=hidden></div>";
+        for (id, hidden, visible) in [
+            ("a", true, false),
+            ("r", false, true),
+            ("bad", false, true),
+            ("html", false, true),
+        ] {
+            let computed = style(html, id);
+            assert_eq!(computed.display == Display::None, hidden, "{id}");
+            assert_eq!(computed.visibility, visible, "{id}");
         }
     }
 

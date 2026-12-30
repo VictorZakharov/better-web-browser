@@ -1,4 +1,5 @@
 mod payload;
+mod video;
 
 use self::payload::{decode_browser, decode_renderer, encode_browser, encode_renderer};
 use super::{
@@ -98,9 +99,14 @@ impl<W: Write> FrameWriter<W> {
         &mut self.inner
     }
 
-    fn write_frame(&mut self, kind: u16, payload: &[u8]) -> Result<(), ProtocolError> {
-        if payload.len() > payload_limit(kind) {
-            return Err(ProtocolError::PayloadTooLarge(payload.len() as u32));
+    /// Checks the length and returns the header of the next frame.
+    fn next_header(
+        &mut self,
+        kind: u16,
+        length: usize,
+    ) -> Result<[u8; HEADER_LENGTH], ProtocolError> {
+        if length > payload_limit(kind) {
+            return Err(ProtocolError::PayloadTooLarge(length as u32));
         }
         let sequence = self.next_sequence;
         self.next_sequence = sequence
@@ -112,9 +118,14 @@ impl<W: Write> FrameWriter<W> {
         put_u16(&mut header[6..8], PROTOCOL_MINOR);
         put_u16(&mut header[8..10], kind);
         put_u16(&mut header[10..12], FLAG_NONE);
-        put_u32(&mut header[12..16], payload.len() as u32);
+        put_u32(&mut header[12..16], length as u32);
         put_u64(&mut header[16..24], self.session.get());
         put_u64(&mut header[24..32], sequence);
+        Ok(header)
+    }
+
+    fn write_frame(&mut self, kind: u16, payload: &[u8]) -> Result<(), ProtocolError> {
+        let header = self.next_header(kind, payload.len())?;
         if payload.len() <= JOINED_PAYLOAD {
             // One pipe write, and one wake-up of the reader, for the many small messages.
             let mut frame = [0_u8; HEADER_LENGTH + JOINED_PAYLOAD];
@@ -156,13 +167,16 @@ impl<R: Read> FrameReader<R> {
     }
 
     pub fn read_browser(&mut self) -> Result<BrowserMessage, ProtocolError> {
-        let (kind, payload) = self.read_frame(Direction::Browser)?;
-        decode_browser(kind, &payload)
+        let (kind, length) = self.read_header(Direction::Browser)?;
+        decode_browser(kind, &self.read_payload(length)?)
     }
 
     pub fn read_renderer(&mut self) -> Result<RendererMessage, ProtocolError> {
-        let (kind, payload) = self.read_frame(Direction::Renderer)?;
-        decode_renderer(kind, &payload)
+        let (kind, length) = self.read_header(Direction::Renderer)?;
+        if kind == video::FRAME_KIND {
+            return self.read_video(length).map(RendererMessage::VideoFrame);
+        }
+        decode_renderer(kind, &self.read_payload(length)?)
     }
 
     /// Checks everything before the session, and returns the kind and payload length.
@@ -194,7 +208,7 @@ impl<R: Read> FrameReader<R> {
         Ok((kind, payload_length))
     }
 
-    fn read_frame(&mut self, direction: Direction) -> Result<(u16, Vec<u8>), ProtocolError> {
+    fn read_header(&mut self, direction: Direction) -> Result<(u16, usize), ProtocolError> {
         let mut header = [0_u8; HEADER_LENGTH];
         self.inner.read_exact(&mut header)?;
         let (kind, payload_length) = self.accept_kind(&header, direction)?;
@@ -216,9 +230,13 @@ impl<R: Read> FrameReader<R> {
         self.next_sequence = sequence
             .checked_add(1)
             .ok_or(ProtocolError::SequenceExhausted)?;
-        let mut payload = vec![0_u8; payload_length as usize];
+        Ok((kind, payload_length as usize))
+    }
+
+    fn read_payload(&mut self, length: usize) -> Result<Vec<u8>, ProtocolError> {
+        let mut payload = vec![0_u8; length];
         self.inner.read_exact(&mut payload)?;
-        Ok((kind, payload))
+        Ok(payload)
     }
 }
 

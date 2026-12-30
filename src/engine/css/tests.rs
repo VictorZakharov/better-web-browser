@@ -31,9 +31,11 @@ mod text_transform;
 mod time_context;
 #[path = "tests_truncation.rs"]
 mod truncation;
+mod variable_scope;
 mod visited_links;
 mod wide_keywords;
 mod widgets;
+mod word_break;
 use crate::engine::dom;
 
 #[test]

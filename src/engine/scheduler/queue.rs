@@ -1,8 +1,9 @@
 //! Which queued task runs next.
 use super::*;
 
-/// How many source buffer tasks may run before a task that has waited longer.
-const MAX_BUFFER_TASKS_AHEAD: usize = 8;
+/// How many source buffer tasks may run before a task that has waited longer. They are short; an
+/// append takes about four of them and often holds only 21 ms of sound.
+pub(crate) const MAX_BUFFER_TASKS_AHEAD: usize = 64;
 
 #[derive(Debug)]
 pub(super) struct QueuedTask<T> {

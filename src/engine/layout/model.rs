@@ -219,6 +219,7 @@ pub(super) enum InlineAtom {
         line_height: f32,
         normal_line_height: bool,
         no_wrap: bool,
+        breaks: WordBreaks,
     },
     Image {
         resize_box: ResizeBox,
@@ -271,9 +272,13 @@ pub(super) struct InlineContainingBlock {
     pub(super) height: Option<f32>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct MeasuredAtom<'a> {
     pub(super) atom: &'a InlineAtom,
     pub(super) text: Option<&'a str>,
+    /// Where `text` starts in the atom's text: past a space that the line start removes, or
+    /// where the previous line broke the word.
+    pub(super) text_start: usize,
     pub(super) width: f32,
     pub(super) height: f32,
     pub(super) content_height: f32,
@@ -287,6 +292,7 @@ impl<'a> MeasuredAtom<'a> {
         Self {
             atom,
             text: None,
+            text_start: 0,
             width,
             height,
             content_height: height,
@@ -315,6 +321,7 @@ impl CachedAtomMeasurement {
         MeasuredAtom {
             atom,
             text,
+            text_start: self.text_start.unwrap_or(0),
             width: self.width,
             height: self.height,
             content_height: self.content_height,
@@ -327,12 +334,7 @@ impl CachedAtomMeasurement {
 impl From<&MeasuredAtom<'_>> for CachedAtomMeasurement {
     fn from(measured: &MeasuredAtom<'_>) -> Self {
         Self {
-            text_start: measured.text.and_then(|measured_text| {
-                let InlineAtom::Text { text, .. } = measured.atom else {
-                    return None;
-                };
-                Some(text.len() - measured_text.len())
-            }),
+            text_start: measured.text.map(|_| measured.text_start),
             width: measured.width,
             height: measured.height,
             content_height: measured.content_height,

@@ -100,7 +100,10 @@
     const deferSeekingPlayback = (element, requestId) => {
         const seek = pendingMediaSeeks.get(element);
         if (!seek) return false;
-        announcePlay(element);
+        // Silent playback is always allowed. A refused `play()` fires no events, so an audible one
+        // is announced once the decoder has accepted it.
+        // https://html.spec.whatwg.org/multipage/media.html#dom-media-play
+        if (effectiveVolumeMillis(mediaStateFor(element)) === 0) announcePlay(element);
         seek.playback.push(requestId);
         return true;
     };

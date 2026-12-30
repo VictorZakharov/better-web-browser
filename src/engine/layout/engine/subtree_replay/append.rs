@@ -42,7 +42,7 @@ pub(super) struct Appended {
     node_start: usize,
     items: usize,
     reads: LayoutReads,
-    flow_level: Option<i32>,
+    in_flow: bool,
 }
 
 impl<M: TextMeasurer> LayoutEngine<'_, M> {
@@ -115,7 +115,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             node_start,
             items,
             reads: entry.reads.clone(),
-            flow_level: entry.flow_level,
+            in_flow: entry.in_flow,
         })
     }
 
@@ -139,14 +139,13 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
             let item_end = self.output.items.len();
             self.translate_layout_subtree(Some(node), appended.item_start, item_end, dx, dy);
         }
-        if let Some(level) = appended.flow_level
+        if appended.in_flow
             && let Some(parent) = self.positioned_flow_scopes.last_mut()
         {
-            parent.push(InFlowPaintRange {
+            parent.push(InFlowPaintStart {
                 node: node.id(),
-                level,
-                items: appended.item_start..self.output.items.len(),
-                nodes: appended.node_start..self.output.node_paint_order.len(),
+                items: appended.item_start,
+                nodes: appended.node_start,
             });
         }
         metrics

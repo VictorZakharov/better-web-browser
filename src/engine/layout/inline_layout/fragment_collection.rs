@@ -63,9 +63,7 @@ impl<M: TextMeasurer> LayoutEngine<'_, M> {
         let text_y = slot.y
             + (slot.height - measured.height).max(0.0) / 2.0
             + (measured.height - measured.content_height) / 2.0;
-        let skipped = original[..original.len() - text.len()]
-            .encode_utf16()
-            .count();
+        let skipped = original[..measured.text_start].encode_utf16().count();
         let mut owners = Vec::new();
         for cluster in geometry.clusters.iter() {
             let units = skipped + cluster.start as usize..skipped + cluster.end as usize;

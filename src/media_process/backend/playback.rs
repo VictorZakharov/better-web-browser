@@ -35,6 +35,8 @@ enum Decoder {
 struct FragmentedVideoPlayback {
     segments: Vec<VideoTrack>,
     active: Option<TransformVideoDecoder>,
+    /// How many segments after the current one the active decoder has been given.
+    joined: usize,
     limits: MediaLimits,
     current: usize,
     samples: usize,
@@ -63,6 +65,7 @@ impl VideoDecoder {
             inner: Decoder::Transform(FragmentedVideoPlayback {
                 segments: vec![track],
                 active: None,
+                joined: 0,
                 limits,
                 current: 0,
                 samples,
@@ -142,7 +145,7 @@ impl FragmentedVideoPlayback {
             })
             .unwrap_or_else(|| self.segments.len().saturating_sub(1));
         self.current = index;
-        self.active = None;
+        self.close_decoder();
         self.position_100ns = None;
         self.open_current()?.seek(position_100ns)?;
         self.position_100ns = Some(position_100ns);
@@ -166,14 +169,18 @@ impl FragmentedVideoPlayback {
 
     fn next_frame(&mut self) -> Result<Option<DecodedVideoSample>, String> {
         while self.current < self.segments.len() {
+            self.open_current()?;
+            self.join_segments();
             if let Some(frame) = self.open_current()?.next_frame()? {
-                self.position_100ns = Some(frame.timestamp_100ns.max(0) as u64);
+                let position = frame.timestamp_100ns.max(0) as u64;
+                self.position_100ns = Some(position);
+                self.enter_joined_segments(position);
                 return Ok(Some(frame));
             }
             // Retain bounded encoded data for backward seeking, not a native decoder and its
             // reference-frame pool for every segment ever appended.
-            self.active = None;
-            self.current += 1;
+            self.current += 1 + self.joined;
+            self.close_decoder();
         }
         Ok(None)
     }

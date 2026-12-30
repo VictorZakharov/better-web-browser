@@ -41,6 +41,28 @@ impl VideoFrameIdentity {
     }
 }
 
+/// The most pixels in one message.
+pub(super) const CHUNK_BYTES: usize = 1024 * 1024;
+/// Identity, offset and byte count, which are sent before the pixels of a chunk.
+pub(super) const CHUNK_HEADER_LENGTH: usize = 3 * 8 + 16 + 4 * 4;
+
+pub(super) fn encode_chunk_header(
+    identity: &VideoFrameIdentity,
+    offset: u32,
+    length: usize,
+) -> Vec<u8> {
+    let mut writer = WireWriter::new();
+    writer.u64(identity.document.get());
+    writer.u64(identity.revision);
+    writer.u64(identity.frame);
+    writer.u128(identity.node);
+    writer.u32(identity.width);
+    writer.u32(identity.height);
+    writer.u32(offset);
+    writer.u32(length as u32);
+    writer.finish()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFrameChunk {
     pub identity: VideoFrameIdentity,
@@ -52,7 +74,7 @@ impl VideoFrameChunk {
     pub fn validate(&self) -> Result<(), ProtocolError> {
         let length = self.identity.byte_length()?;
         if self.bytes.is_empty()
-            || self.bytes.len() > 1024 * 1024
+            || self.bytes.len() > CHUNK_BYTES
             || (self.offset as usize)
                 .checked_add(self.bytes.len())
                 .is_none_or(|end| end > length)
@@ -64,28 +86,32 @@ impl VideoFrameChunk {
 
     pub(super) fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         self.validate()?;
-        let mut writer = WireWriter::new();
-        writer.u64(self.identity.document.get());
-        writer.u64(self.identity.revision);
-        writer.u64(self.identity.frame);
-        writer.u128(self.identity.node);
-        writer.u32(self.identity.width);
-        writer.u32(self.identity.height);
-        writer.u32(self.offset);
-        writer.bytes(&self.bytes)?;
-        Ok(writer.finish())
+        let mut payload = encode_chunk_header(&self.identity, self.offset, self.bytes.len());
+        payload.extend_from_slice(&self.bytes);
+        Ok(payload)
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        let mut reader = WireReader::new(bytes);
+        let (header, pixels) = bytes
+            .split_at_checked(CHUNK_HEADER_LENGTH)
+            .ok_or(ProtocolError::InvalidPayload("video frame chunk length"))?;
+        Self::from_parts(header, pixels.to_vec())
+    }
+
+    /// Builds a chunk from its header and the pixels that were read after it.
+    pub(super) fn from_parts(header: &[u8], bytes: Vec<u8>) -> Result<Self, ProtocolError> {
+        let mut reader = WireReader::new(header);
         let identity = decode_identity(&mut reader)?;
-        identity.byte_length()?;
+        let offset = reader.u32()?;
+        if reader.u32()? as usize != bytes.len() {
+            return Err(ProtocolError::InvalidPayload("video frame chunk length"));
+        }
+        reader.finish()?;
         let result = Self {
             identity,
-            offset: reader.u32()?,
-            bytes: reader.bytes(1024 * 1024)?,
+            offset,
+            bytes,
         };
-        reader.finish()?;
         result.validate()?;
         Ok(result)
     }
@@ -108,10 +134,17 @@ pub struct VideoFrameUpdate {
     pub pixels: std::sync::Arc<[u8]>,
 }
 
+struct PendingFrame {
+    identity: VideoFrameIdentity,
+    /// Shared as it is once it is complete, so that a finished frame isn't copied again.
+    pixels: std::sync::Arc<[u8]>,
+    length: usize,
+}
+
 /// One in-flight image; identity and contiguous offsets are checked on every chunk.
 #[derive(Default)]
 pub struct VideoFrameAssembler {
-    pending: Option<(VideoFrameIdentity, Vec<u8>)>,
+    pending: Option<PendingFrame>,
 }
 
 impl VideoFrameAssembler {
@@ -121,28 +154,35 @@ impl VideoFrameAssembler {
     ) -> Result<Option<VideoFrameUpdate>, ProtocolError> {
         chunk.validate()?;
         if self.pending.is_none() && chunk.offset == 0 {
-            self.pending = Some((
-                chunk.identity.clone(),
-                Vec::with_capacity(chunk.identity.byte_length()?),
-            ));
+            let pixels = std::sync::Arc::new_zeroed_slice(chunk.identity.byte_length()?);
+            self.pending = Some(PendingFrame {
+                identity: chunk.identity.clone(),
+                // SAFETY: zero is a valid value of every byte.
+                pixels: unsafe { pixels.assume_init() },
+                length: 0,
+            });
         }
-        let (identity, pixels) = self
+        let pending = self
             .pending
             .as_mut()
             .ok_or(ProtocolError::InvalidPayload("video chunk without start"))?;
-        if *identity != chunk.identity || pixels.len() != chunk.offset as usize {
+        if pending.identity != chunk.identity || pending.length != chunk.offset as usize {
             return Err(ProtocolError::InvalidPayload(
                 "video chunk identity or offset",
             ));
         }
-        pixels.extend_from_slice(&chunk.bytes);
-        if pixels.len() != identity.byte_length()? {
+        let end = pending.length + chunk.bytes.len();
+        std::sync::Arc::get_mut(&mut pending.pixels)
+            .and_then(|pixels| pixels.get_mut(pending.length..end))
+            .ok_or(ProtocolError::InvalidPayload("video frame chunk extent"))?
+            .copy_from_slice(&chunk.bytes);
+        pending.length = end;
+        if end != pending.pixels.len() {
             return Ok(None);
         }
-        let (identity, pixels) = self.pending.take().expect("validated video assembly");
-        Ok(Some(VideoFrameUpdate {
-            identity,
-            pixels: pixels.into(),
+        Ok(self.pending.take().map(|frame| VideoFrameUpdate {
+            identity: frame.identity,
+            pixels: frame.pixels,
         }))
     }
 }

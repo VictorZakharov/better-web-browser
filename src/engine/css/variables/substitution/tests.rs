@@ -69,7 +69,7 @@ fn intermediate_serialization_has_a_cumulative_byte_budget() {
 }
 
 #[test]
-fn comment_work_exhaustion_invalidates_the_actual_cascade_winner() {
+fn comment_work_exhaustion_invalidates_the_variable_not_the_cascade_winner() {
     let comment = format!("/*{}*/", "x".repeat(128 * 1024));
     let declarations = doubled(8, &comment)
         .into_iter()
@@ -83,7 +83,8 @@ fn comment_work_exhaustion_invalidates_the_actual_cascade_winner() {
         styles
             .get(&dom.elements_named("div").next().unwrap())
             .opacity,
-        1.0
+        0.5,
+        "the variable is invalid, so its fallback applies, never the earlier value"
     );
 }
 
@@ -190,7 +191,7 @@ fn budget_state_is_local_to_one_declaration() {
 }
 
 #[test]
-fn excessive_variable_expansion_unsets_the_winner_instead_of_using_earlier_value() {
+fn excessive_variable_expansion_uses_the_fallback_instead_of_an_earlier_value() {
     let declarations = doubled(30, "token")
         .into_iter()
         .map(|(name, value)| format!("{name}:{value};"))
@@ -203,7 +204,8 @@ fn excessive_variable_expansion_unsets_the_winner_instead_of_using_earlier_value
         styles
             .get(&dom.elements_named("div").next().unwrap())
             .opacity,
-        1.0
+        0.5,
+        "the variable is invalid, so its fallback applies, never the earlier value"
     );
 }
 

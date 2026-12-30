@@ -4,11 +4,22 @@
 //! the browser's timer came round, which passes through the window's thread; while that thread
 //! drew a video, each answer waited about 16 ms. A live player hands over one frame of sound of
 //! 21 ms for each answer, so playback kept running dry. An answer now wakes the page itself.
+//!
+//! What scripts fetch is read ahead while the page works. When it was read one piece at a time, a
+//! busy page took about five pieces between its tasks, and one megabyte of live video took ten
+//! seconds to reach the player. The page's own resources are not: they would arrive in smaller
+//! groups, each with a layout of its own, which doubled the layouts of an MDN page.
 use super::*;
+use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// How long the tasks that follow an answer may go on before the browser gets a turn.
 const ANSWER_SLICE: Duration = Duration::from_millis(4);
+/// Fetched data read ahead of a busy page. The browser sends stylesheets and scripts first, but
+/// cannot put them before what has been read, so this stays small.
+const MAX_READ_AHEAD_BYTES: usize = 1024 * 1024;
+/// Charged for each message, so that many small ones count too.
+const MESSAGE_OVERHEAD_BYTES: usize = 256;
 
 pub(super) enum Work {
     Message(Box<BrowserMessage>),
@@ -18,9 +29,62 @@ pub(super) enum Work {
 
 #[derive(Default)]
 struct Queue {
-    message: Option<Result<BrowserMessage, ProtocolError>>,
+    /// Each message with its cost, if it is fetched data.
+    messages: VecDeque<(Result<BrowserMessage, ProtocolError>, Option<usize>)>,
+    /// Unfinished requests of scripts, whose responses are read ahead.
+    fetches: HashSet<u64>,
+    /// The cost of the queued fetched data.
+    read_ahead: usize,
+    /// Whether another kind of message is queued. Nothing is read after one.
+    holds_task: bool,
     answered: bool,
     closed: bool,
+}
+
+impl Queue {
+    fn has_room(&self) -> bool {
+        !self.holds_task && self.read_ahead < MAX_READ_AHEAD_BYTES
+    }
+
+    fn put(&mut self, message: Result<BrowserMessage, ProtocolError>) {
+        let cost = self.fetched_cost(&message);
+        self.read_ahead += cost.unwrap_or(0);
+        self.holds_task |= cost.is_none();
+        // Only fetched data can be queued before it. The browser itself sends input before the
+        // responses it still holds.
+        if matches!(message, Ok(BrowserMessage::Input(_))) {
+            self.messages.push_front((message, cost));
+        } else {
+            self.messages.push_back((message, cost));
+        }
+    }
+
+    /// What a message counts towards `MAX_READ_AHEAD_BYTES`; `None` when it is not fetched data.
+    fn fetched_cost(&mut self, message: &Result<BrowserMessage, ProtocolError>) -> Option<usize> {
+        let (fetched, bytes) = match message.as_ref().ok()? {
+            BrowserMessage::FetchResponseStart(head) => {
+                (self.fetches.contains(&head.request_id), 0)
+            }
+            BrowserMessage::FetchResponseChunk(chunk) => {
+                (self.fetches.contains(&chunk.transfer_id), chunk.bytes.len())
+            }
+            BrowserMessage::FetchResponseEnd(end) => (self.fetches.remove(&end.request_id), 0),
+            BrowserMessage::FetchResponseAbort(abort) => {
+                (self.fetches.remove(&abort.request_id), 0)
+            }
+            _ => return None,
+        };
+        fetched.then_some(bytes + MESSAGE_OVERHEAD_BYTES)
+    }
+
+    fn take(&mut self) -> Option<Result<BrowserMessage, ProtocolError>> {
+        let (message, cost) = self.messages.pop_front()?;
+        match cost {
+            Some(cost) => self.read_ahead -= cost,
+            None => self.holds_task = false,
+        }
+        Some(message)
+    }
 }
 
 #[derive(Default)]
@@ -35,13 +99,14 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until the page has taken the last message. Returns false when the page is gone.
+    /// Waits until another message may be read. Returns false when the page is gone.
     ///
-    /// Reading only one message ahead leaves the others in the pipe. A busy page then slows the
-    /// browser's writer down, and the browser can still put an urgent message before them.
-    fn wait_until_taken(&self) -> bool {
+    /// Apart from fetched data, only one message is read ahead, which leaves the others in the
+    /// pipe. A busy page then slows the browser's writer down, and the browser can still put an
+    /// urgent message before them.
+    fn wait_for_room(&self) -> bool {
         let mut queue = self.lock();
-        while queue.message.is_some() && !queue.closed {
+        while !queue.has_room() && !queue.closed {
             queue = self
                 .taken
                 .wait(queue)
@@ -51,7 +116,7 @@ impl Shared {
     }
 
     fn put(&self, message: Result<BrowserMessage, ProtocolError>) {
-        self.lock().message = Some(message);
+        self.lock().put(message);
         self.arrived.notify_one();
     }
 }
@@ -79,7 +144,7 @@ impl Inbox {
         std::thread::Builder::new()
             .name("breeze-browser-messages".into())
             .spawn(move || {
-                while sink.wait_until_taken() {
+                while sink.wait_for_room() {
                     let message = read();
                     let failed = message.is_err();
                     sink.put(message);
@@ -94,6 +159,11 @@ impl Inbox {
 
     pub(super) fn signal(&self) -> AnswerSignal {
         AnswerSignal(Arc::clone(&self.0))
+    }
+
+    /// Lets the response of a script's request be read ahead.
+    pub(super) fn expect_fetch(&self, request_id: u64) {
+        self.0.lock().fetches.insert(request_id);
     }
 
     /// Browser messages go first: they carry input, and their turns look at answers too.
@@ -113,7 +183,7 @@ impl Inbox {
     fn wait(&self, takes_answers: bool) -> Result<Work, ProtocolError> {
         let mut queue = self.0.lock();
         loop {
-            if let Some(message) = queue.message.take() {
+            if let Some(message) = queue.take() {
                 self.0.taken.notify_one();
                 return message.map(|message| Work::Message(Box::new(message)));
             }
@@ -129,7 +199,7 @@ impl Inbox {
     }
 
     fn has_message(&self) -> bool {
-        self.0.lock().message.is_some()
+        !self.0.lock().messages.is_empty()
     }
 }
 
