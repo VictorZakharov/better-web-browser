@@ -12,8 +12,11 @@ const TIMER_TASK_WALL_SLICE: Duration = Duration::from_millis(25);
 
 // The embedder normally grants one callback per turn. One small `appendBuffer` takes four
 // tasks, and a live player waits for them before it appends its next frame of sound, so
-// ready media tasks that follow each other share a turn.
+// ready media tasks that follow each other share a turn. Source buffer tasks are short and may
+// fill the slice: with eight a turn, only two frames of sound (42 ms) got in, and a page whose
+// turns took longer than that could not keep up with a live stream.
 const MEDIA_TASKS_PER_TURN: usize = 8;
+const BUFFER_TASKS_PER_TURN: usize = crate::engine::scheduler::MAX_BUFFER_TASKS_AHEAD;
 const MEDIA_TASK_WALL_SLICE: Duration = Duration::from_millis(4);
 
 #[derive(Debug, Clone, Copy)]
@@ -107,13 +110,14 @@ pub(super) fn settle_timer_slice(
 /// Whether the next task may share a turn that has used up its callbacks: it is a ready media
 /// element or Web Audio task, and the turn has been short so far.
 fn continues_media_run(host: &RefCell<HostState>, ran: usize, started: Instant) -> bool {
-    ran > 0
-        && ran < MEDIA_TASKS_PER_TURN
-        && started.elapsed() < MEDIA_TASK_WALL_SLICE
-        && matches!(
-            host.borrow_mut().timers.ready_source(),
-            Some(TaskSource::SourceBuffer | TaskSource::MediaElement | TaskSource::WebAudio)
-        )
+    if ran == 0 || started.elapsed() >= MEDIA_TASK_WALL_SLICE {
+        return false;
+    }
+    match host.borrow_mut().timers.ready_source() {
+        Some(TaskSource::SourceBuffer) => ran < BUFFER_TASKS_PER_TURN,
+        Some(TaskSource::MediaElement | TaskSource::WebAudio) => ran < MEDIA_TASKS_PER_TURN,
+        _ => false,
+    }
 }
 
 fn take_due_callback(host: &mut HostState, horizon: Duration) -> Option<Callback> {

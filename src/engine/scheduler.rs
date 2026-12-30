@@ -17,6 +17,7 @@ const MINIMUM_REPEAT_INTERVAL: Duration = Duration::from_nanos(1);
 mod source;
 pub use source::TaskSource;
 mod queue;
+pub(crate) use queue::MAX_BUFFER_TASKS_AHEAD;
 use queue::{QueuedTask, TaskQueue};
 mod render;
 use render::RenderRequests;
