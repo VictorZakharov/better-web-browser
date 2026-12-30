@@ -115,6 +115,10 @@ impl PipeSet {
     }
 }
 
+/// Room for a piece of a video frame. With the default of 4 KiB, sending a 1080p frame switches
+/// between the two processes about two thousand times.
+const PIPE_BUFFER_BYTES: u32 = 1024 * 1024;
+
 fn create_pipe(operation: &str) -> Result<(OwnedHandle, OwnedHandle), String> {
     let mut read = null_mut();
     let mut write = null_mut();
@@ -123,7 +127,7 @@ fn create_pipe(operation: &str) -> Result<(OwnedHandle, OwnedHandle), String> {
         lpSecurityDescriptor: null_mut(),
         bInheritHandle: 1,
     };
-    if unsafe { CreatePipe(&mut read, &mut write, &attributes, 0) } == 0 {
+    if unsafe { CreatePipe(&mut read, &mut write, &attributes, PIPE_BUFFER_BYTES) } == 0 {
         return Err(last_error(operation));
     }
     // SAFETY: CreatePipe returned two distinct owned handles on success.

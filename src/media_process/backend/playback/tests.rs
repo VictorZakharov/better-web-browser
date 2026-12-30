@@ -256,3 +256,61 @@ fn a_piece_that_continues_a_group_of_pictures_is_decoded_with_its_key_frame() {
         assert_eq!(shown, whole, "after {decoded} frames");
     }
 }
+
+/// Players append a segment every few seconds. Opening a decoder for each one took longer than a
+/// frame lasts, so frames were dropped at every start of a segment.
+#[test]
+fn one_decoder_plays_the_segments_that_follow_each_other() {
+    use base64::Engine as _;
+    let limits = MediaLimits::default();
+    let encoded =
+        include_str!("../../../../tests/fixtures/media/test-1s-video-fragmented.mp4.base64");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.split_whitespace().collect::<String>())
+        .unwrap();
+    let first = super::super::fragmented_mp4::parse_video(&bytes, limits).unwrap();
+    let length = first.duration_100ns() as i64;
+    let mut second = first.clone();
+    for sample in &mut second.samples {
+        sample.timestamp_100ns += length;
+    }
+    let mut expected = [&first, &second]
+        .iter()
+        .flat_map(|track| track.samples.iter().map(|sample| sample.timestamp_100ns))
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+
+    for replaced in [false, true] {
+        let mut video = VideoDecoder::open_fragmented(first.clone(), limits).unwrap();
+        let add = |video: &mut VideoDecoder| {
+            let next = VideoDecoder::open_fragmented(second.clone(), limits).unwrap();
+            video.append(next).unwrap();
+        };
+        add(&mut video);
+        let mut shown = Vec::new();
+        let mut entered_with_same_decoder = false;
+        while let Some(frame) = video.next_frame().unwrap() {
+            shown.push(frame.timestamp_100ns);
+            let given = |video: &VideoDecoder| {
+                let Decoder::Transform(playback) = &video.inner else {
+                    panic!("fragmented backend")
+                };
+                (playback.current, playback.joined)
+            };
+            entered_with_same_decoder |=
+                given(&video) == (1, 0) && frame.timestamp_100ns as u64 == second.start_100ns();
+            if replaced && shown.len() + 2 == first.samples.len() {
+                assert_eq!(given(&video), (0, 1), "the second segment was not joined");
+                add(&mut video);
+                assert_eq!(
+                    given(&video),
+                    (0, 0),
+                    "the replaced frames are still decoded"
+                );
+            }
+        }
+        assert!(entered_with_same_decoder);
+        shown.dedup();
+        assert_eq!(shown, expected, "replaced: {replaced}");
+    }
+}

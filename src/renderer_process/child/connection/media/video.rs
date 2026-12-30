@@ -131,8 +131,8 @@ impl VideoPump {
                 .name("breeze-video-presenter".into())
                 .spawn(move || {
                     while !stopped.load(Ordering::Acquire) {
-                        tick(&client, &writer, &registration, &retired);
-                        std::thread::sleep(Duration::from_millis(5));
+                        let wait = tick(&client, &writer, &registration, &retired);
+                        std::thread::sleep(wait);
                     }
                 })
                 .map_err(|error| format!("start video presenter: {error}"))?;
@@ -148,15 +148,32 @@ impl Drop for VideoPump {
     }
 }
 
+/// How often the clock is read while no frame is due.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// Lets an append have the client between two frames.
+const MINIMUM_WAIT: Duration = Duration::from_millis(1);
+
+/// How long to wait while the frame that ends at `end` is shown. At 60 frames a second, decoding
+/// and sending one can take most of its time, so a fixed wait would make the next one late.
+fn wait_for_next_frame(state: &MediaPlaybackState, end: u64, since_state: Duration) -> Duration {
+    if !state.playing || state.ended {
+        return POLL_INTERVAL;
+    }
+    Duration::from_nanos(end.saturating_sub(state.position_100ns).saturating_mul(100))
+        .saturating_sub(since_state)
+        .clamp(MINIMUM_WAIT, POLL_INTERVAL)
+}
+
+/// Shows the frame that is due, if any, and returns how long to wait before the next look.
 fn tick(
     client: &Mutex<crate::media_process::MediaClient>,
     writer: &super::super::writer::SharedWriter,
     slot: &Mutex<Option<Registration>>,
     retired: &AtomicU64,
-) {
+) -> Duration {
     // Decode/append owns the same worker; don't block the document or queue another operation.
     let Ok(mut client) = client.try_lock() else {
-        return;
+        return POLL_INTERVAL;
     };
     let retired = retired.swap(0, Ordering::AcqRel);
     if retired != 0 {
@@ -170,7 +187,7 @@ fn tick(
             .as_ref()
             .filter(|current| current.failure.is_none())
         else {
-            return;
+            return POLL_INTERVAL;
         };
         (
             current.epoch,
@@ -180,6 +197,7 @@ fn tick(
             current.end,
         )
     };
+    let started = Instant::now();
     let result = decode_due_frame(&mut client, source, &mut end);
     // An append waits for the client. Don't make it wait for the colour conversion too.
     drop(client);
@@ -193,13 +211,13 @@ fn tick(
             && current.node == node
             && current.source == source
     }) else {
-        return;
+        return POLL_INTERVAL;
     };
     let (state, latest, consumed) = match result {
         Ok(result) => result,
         Err(error) => {
             current.failure = Some(error);
-            return;
+            return POLL_INTERVAL;
         }
     };
     current.end = end;
@@ -229,6 +247,11 @@ fn tick(
     {
         current.failure = Some(error.to_string());
     }
+    if consumed == 0 && state.position_100ns >= end {
+        // The data of the frame that is due has not arrived.
+        return POLL_INTERVAL;
+    }
+    wait_for_next_frame(&state, end, started.elapsed())
 }
 
 /// Advances the source to the audio clock. Returns its state, the newest frame that is due

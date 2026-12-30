@@ -19,14 +19,18 @@ impl FragmentedVideoPlayback {
             return 0;
         };
         let (start, end) = (next.start_100ns(), next.duration_100ns());
+        let upcoming = self
+            .position_100ns
+            .is_none_or(|position| end > position.saturating_add(ROUNDING_100NS));
+        if self.joined > 0 && upcoming && start < self.decoder_end() {
+            // The decoder may have frames that are replaced now. A new one starts at the position.
+            self.close_decoder();
+        }
         // A segment that is no longer decoded stays for seeking back. Its frames may be replaced,
         // too, but the one that is being decoded has given its frames to the decoder.
         let playing = self.active.is_some().then_some(self.current);
         // Media that continues a group of pictures belongs to the frames before it.
         let replaces = next.samples.first().is_some_and(|sample| sample.key_frame);
-        let upcoming = self
-            .position_100ns
-            .is_none_or(|position| end > position.saturating_add(ROUNDING_100NS));
 
         let mut released = 0;
         let mut placed = Vec::with_capacity(self.segments.len() + 1);
@@ -61,6 +65,42 @@ impl FragmentedVideoPlayback {
         released
     }
 
+    /// Gives the active decoder the segments that follow, before it runs out of frames.
+    pub(super) fn join_segments(&mut self) {
+        let Some(decoder) = self.active.as_mut() else {
+            return;
+        };
+        while let [last, next, ..] = &self.segments[self.current + self.joined..]
+            && last.duration_100ns().abs_diff(next.start_100ns()) <= MAX_GROUP_GAP_100NS
+            && decoder.follow_with(next)
+        {
+            self.joined += 1;
+        }
+    }
+
+    /// Makes the segment that a decoded frame belongs to the current one.
+    pub(super) fn enter_joined_segments(&mut self, position_100ns: u64) {
+        while self.joined > 0
+            && self.segments[self.current + 1].start_100ns()
+                <= position_100ns.saturating_add(ROUNDING_100NS)
+        {
+            self.current += 1;
+            self.joined -= 1;
+        }
+    }
+
+    pub(super) fn close_decoder(&mut self) {
+        self.active = None;
+        self.joined = 0;
+    }
+
+    /// The end of the media that the active decoder has been given.
+    fn decoder_end(&self) -> u64 {
+        self.segments
+            .get(self.current + self.joined)
+            .map_or(0, VideoTrack::duration_100ns)
+    }
+
     /// Joins media that starts between two key frames to the segment before it, because only a
     /// decoder that has seen the key frame can decode it. Live players append such pieces.
     fn continue_group(&mut self, next: VideoTrack) -> Result<(), VideoTrack> {
@@ -74,10 +114,18 @@ impl FragmentedVideoPlayback {
         }) else {
             return Err(next);
         };
-        if index == self.current {
+        let last = self.current + self.joined;
+        if (self.current..=last).contains(&index) {
             // A decoder that has finished starts again at the key frame and skips to the position.
-            self.active
-                .take_if(|decoder| !decoder.extend(&next.samples));
+            // So does one that already has frames from after this piece.
+            let extended = index == last
+                && self
+                    .active
+                    .as_mut()
+                    .is_some_and(|decoder| decoder.extend(&next.samples));
+            if !extended {
+                self.close_decoder();
+            }
         } else if index + 1 == self.current && self.current == self.segments.len() {
             self.current = index;
         }
