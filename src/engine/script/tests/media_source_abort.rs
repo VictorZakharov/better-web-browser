@@ -91,3 +91,54 @@ fn abort_during_updatestart_cancels_the_old_append_and_removal_cannot_be_aborted
         "start,abort,end,InvalidStateError,update,end"
     );
 }
+
+/// hls.js removes old media right after it has appended the description of a live stream.
+#[test]
+fn removal_keeps_the_track_description_and_media_outside_the_range() {
+    let (_, _, outcome) = execute_media_source(
+        r#"<video id="movie"></video><script>
+        const box = (kind, payload) => new Uint8Array([0, 0, 0, payload.length + 8,
+            ...[...kind].map(character => character.charCodeAt(0)), ...payload]);
+        const join = (...parts) => new Uint8Array(parts.flatMap(part => [...part]));
+        const words = (...values) => values.flatMap(value =>
+            [value >>> 24, value >>> 16 & 255, value >>> 8 & 255, value & 255]);
+        // Times are in milliseconds, and a frame lasts 20 of them.
+        const description = join(box('ftyp', []), box('moov', join(
+            box('trak', join(box('tkhd', words(0, 0, 0, 1)), box('mdia', box('mdhd', words(0, 0, 0, 1000, 0, 0))))),
+            box('mvex', box('trex', words(0, 1, 1, 20, 0, 0))))));
+        const frame = (time, value) => join(box('moof', box('traf', join(
+            box('tfhd', words(0x020000, 1)), box('tfdt', words(0, time)),
+            box('trun', words(0x000001, 1, 0))))), box('mdat', [value]));
+        const source = new MediaSource();
+        source.addEventListener('sourceopen', () => {
+            source.duration = 30;
+            const audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+            const video = source.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+            const steps = [
+                () => audio.appendBuffer(description),
+                () => audio.remove(0, 5),
+                () => audio.appendBuffer(frame(1000, 5)),
+                () => audio.remove(0, 5),
+                () => audio.appendBuffer(frame(20000, 7)),
+                () => audio.remove(0, 5),
+                () => video.appendBuffer(join(description, frame(20000, 9)))
+            ];
+            audio.addEventListener('updateend', () => steps.shift()?.());
+            steps.shift()();
+        });
+        movie.src = URL.createObjectURL(source);
+    </script>"#,
+    );
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let audio = outcome
+        .media_actions
+        .iter()
+        .find_map(|action| match &action.command {
+            ScriptMediaCommand::CommitAdaptive { audio_bytes, .. } => Some(audio_bytes),
+            _ => None,
+        })
+        .expect("both tracks have media");
+    assert_eq!(&audio[4..8], b"ftyp", "the description was removed");
+    let media = audio.windows(4).filter(|kind| kind == b"mdat").count();
+    assert_eq!((media, audio.last()), (1, Some(&7)));
+}

@@ -147,14 +147,25 @@
             this.__beginUpdate(() => {
                 this.__cutRanges(start, end);
                 this.__earlyRanges = cutMediaRanges(this.__earlyRanges, start, end);
-                if (!this.__ranges.length && !this.__earlyRanges.length) {
-                    this.__parent.__release(this.__bytes);
-                    this.__chunks = [];
-                    this.__bytes = this.__acceptedBytes = 0;
-                    this.__hasMediaData = false;
-                }
+                this.__removeWaiting(start, end);
                 this.__parent.__bufferedChanged();
             });
+        }
+        // Drops the media that the decoder has not taken yet if all of it is in the range. The track
+        // description stays: hls.js removes old media between that and the first frames.
+        // https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-removal
+        __removeWaiting(start, end) {
+            if (!this.__hasMediaData || mediaTrackKind(this.__type) === 'muxed') return;
+            const bytes = this.__materialize(), description = this.__initializationLength;
+            const range = audioFragmentRange(description ? bytes : this.__initializationBytes || bytes,
+                bytes.slice(0, this.__completeBytes));
+            if (!range || range[0] < start || range[1] > end) return;
+            this.__parent.__release(this.__completeBytes - description);
+            this.__chunks = [bytes.slice(0, description), bytes.slice(this.__completeBytes)];
+            this.__bytes -= this.__completeBytes - description;
+            this.__completeBytes = description;
+            this.__acceptedBytes = 0;
+            this.__hasMediaData = false;
         }
         changeType(type) {
             if (!arguments.length) throw new TypeError('changeType requires a media type');
