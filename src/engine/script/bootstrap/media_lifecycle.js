@@ -73,7 +73,7 @@
         for (const buffer of source.sourceBuffers) buffer.__detach();
         source.sourceBuffers.__replace([]);
         queueMediaEvent(source.sourceBuffers, 'removesourcebuffer');
-        source.__committing = source.__loadedState = false;
+        source.__committing = source.__loadedState = source.__splitsTracks = false;
         source.__commitBuffers = [];
         source.__pendingPlayback = [];
         source.__encodedBytes = 0;

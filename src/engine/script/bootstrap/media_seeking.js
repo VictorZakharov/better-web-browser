@@ -40,7 +40,7 @@
                 queueTimer(() => {
                     seek.waitedLongEnough = true;
                     if (pendingMediaSeeks.get(element) === seek) continueMediaSourceSeek(element);
-                }, RESUME_LIMIT_MS, false, [], 'media element task', 'audioTaskSchedule');
+                }, RESUME_LIMIT_MS, false, [], 'media element task', 'mediaTaskSchedule');
             }
             return;
         }

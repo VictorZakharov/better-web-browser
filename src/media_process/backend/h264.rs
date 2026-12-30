@@ -112,6 +112,15 @@ impl TransformVideoDecoder {
         });
     }
 
+    /// Adds frames that continue the last group of pictures. Returns `false` when the transform has
+    /// been told that no more would come.
+    pub(super) fn extend(&mut self, samples: &[VideoSample]) -> bool {
+        if !self.draining {
+            self.samples.extend_from_slice(samples);
+        }
+        !self.draining
+    }
+
     pub(super) fn next_frame(&mut self) -> Result<Option<DecodedVideoSample>, String> {
         loop {
             match self.pull()? {
@@ -120,7 +129,7 @@ impl TransformVideoDecoder {
                     // Exhausting a valid buffered segment must not become MEDIA_ERR_DECODE.
                     self.frames_decoded += 1;
                     if self.seek_target.is_some_and(|target| {
-                        frame.timestamp_100ns.max(0) as u64 + frame.duration_100ns < target
+                        frame.timestamp_100ns.max(0) as u64 + frame.duration_100ns <= target
                     }) {
                         continue;
                     }

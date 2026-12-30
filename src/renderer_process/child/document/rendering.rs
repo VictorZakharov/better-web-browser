@@ -10,6 +10,9 @@ mod unseen_layout;
 pub(super) use frame_waits::FrameArrivals;
 use frame_waits::LoadPhase;
 
+/// How long after an append a page still counts as feeding a player.
+const MEDIA_FEEDING: Duration = Duration::from_secs(5);
+
 pub(super) struct RenderBlocking {
     links: HashMap<NodeId, NodeRef>,
     scripts: HashMap<NodeId, NodeRef>,
@@ -31,6 +34,8 @@ pub(super) struct RenderBlocking {
     pub(super) unseen_since: Option<Instant>,
     /// When the parser last received streamed document input, while more is expected.
     pub(super) parser_input: Option<Instant>,
+    /// When script last finished appending to a media source.
+    pub(super) media_fed: Option<Instant>,
 }
 impl Default for RenderBlocking {
     fn default() -> Self {
@@ -47,6 +52,7 @@ impl Default for RenderBlocking {
             parser_yielded: false,
             unseen_since: None,
             parser_input: None,
+            media_fed: None,
         }
     }
 }
@@ -234,9 +240,16 @@ impl DocumentRuntime {
             {
                 LoadPhase::Loading
             }
+            None if self.is_feeding_media() => LoadPhase::FeedingMedia,
             None => LoadPhase::Loaded,
         };
         frame_waits::remaining(Instant::now(), self.rendering.last_frame?, load, arrivals)
+    }
+    /// Whether script appended media lately. Live streams append at least every few seconds.
+    fn is_feeding_media(&self) -> bool {
+        self.rendering
+            .media_fed
+            .is_some_and(|fed| fed.elapsed() < MEDIA_FEEDING)
     }
     /// Skips this checkpoint's frame (see `background_frame_waits`). Arrived resources and the
     /// style invalidation carry over to whichever path presents the next frame.

@@ -7,6 +7,9 @@ pub enum TaskSource {
     IdleTask,
     Networking,
     MediaElement,
+    /// Appending to a media source. Served first; see `queue::TaskQueue`.
+    SourceBuffer,
+    WebAudio,
     FontLoading,
     PerformanceTimeline,
     UserInteraction,

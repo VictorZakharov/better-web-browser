@@ -212,3 +212,47 @@ fn video_for_a_time_that_has_passed_is_kept_for_seeking() {
     assert_eq!((playback.current, playback.segments.len()), (2, 3));
     assert_eq!(playback.segments[2].start_100ns(), 60_000_000);
 }
+
+#[test]
+fn a_piece_that_continues_a_group_of_pictures_is_decoded_with_its_key_frame() {
+    use base64::Engine as _;
+    let limits = MediaLimits::default();
+    let encoded =
+        include_str!("../../../../tests/fixtures/media/test-1s-video-fragmented.mp4.base64");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.split_whitespace().collect::<String>())
+        .unwrap();
+    let track = super::super::fragmented_mp4::parse_video(&bytes, limits).unwrap();
+    let frames = |video: &mut VideoDecoder| {
+        std::iter::from_fn(|| video.next_frame().unwrap())
+            .map(|frame| frame.timestamp_100ns)
+            .collect::<Vec<_>>()
+    };
+    let whole = frames(&mut VideoDecoder::open_fragmented(track.clone(), limits).unwrap());
+    let middle = (1..track.samples.len())
+        .rev()
+        .find(|index| !track.samples[*index].key_frame)
+        .unwrap();
+    let split = middle.min(track.samples.len() / 2);
+    assert!(!track.samples[split].key_frame);
+    let mut first = track.clone();
+    let mut second = track;
+    second.samples.drain(..split);
+    first.samples.truncate(split);
+
+    // Before the first piece was decoded, while it is, and after its last frame was shown.
+    for decoded in [0, 3, usize::MAX] {
+        let mut video = VideoDecoder::open_fragmented(first.clone(), limits).unwrap();
+        let mut shown = Vec::new();
+        while shown.len() < decoded
+            && let Some(frame) = video.next_frame().unwrap()
+        {
+            shown.push(frame.timestamp_100ns);
+        }
+        let next = VideoDecoder::open_fragmented(second.clone(), limits).unwrap();
+        video.append(next).unwrap();
+        shown.extend(frames(&mut video));
+        shown.dedup();
+        assert_eq!(shown, whole, "after {decoded} frames");
+    }
+}

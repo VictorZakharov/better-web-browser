@@ -273,8 +273,11 @@ fn emit(config: &WorkerConfig, mut outcome: WorkerRuntimeOutcome) {
     if event.is_empty() {
         return;
     }
-    if config.events.send(event).is_ok() && work {
-        config.wake_host();
+    if config.events.send(event).is_ok() {
+        config.answered.notify();
+        if work {
+            config.wake_host();
+        }
     }
 }
 
@@ -284,6 +287,7 @@ fn emit_error(config: &WorkerConfig, error: String) {
     }
     config.report_ended(Some(&error));
     let _ = config.events.send(failed_event(config.id, error));
+    config.answered.notify();
     config.wake_host();
 }
 

@@ -9,6 +9,7 @@ mod fetch;
 mod file_picker;
 mod geolocation;
 mod guarded;
+mod inbox;
 mod interaction;
 mod media;
 mod media_capture;
@@ -34,6 +35,8 @@ mod writer;
 pub(in crate::renderer_process::child) use self::fetch::PendingFetchBatch;
 use self::fetch::state::FetchState;
 pub(in crate::renderer_process::child) use self::fetch::state::ScriptFetchDelivery;
+pub(in crate::renderer_process::child) use self::inbox::AnswerSignal;
+use self::inbox::{Inbox, Work};
 pub(in crate::renderer_process::child) use self::media::MediaOperationCompletion;
 use self::state::{IncomingDocumentState, IncomingStorageUpdate};
 pub(in crate::renderer_process::child) use self::writer::SharedWriter;
@@ -54,7 +57,7 @@ use std::time::{Duration, Instant};
 const PROCESSED_WORK_ACK_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(super) struct ChildConnection {
-    reader: FrameReader<File>,
+    inbox: Inbox,
     writer: writer::SharedWriter,
     stages: stage_reports::StageReports,
     test_mode: bool,
@@ -98,15 +101,17 @@ impl ChildConnection {
     }
 
     pub(super) fn new(
-        reader: FrameReader<File>,
+        mut reader: FrameReader<File>,
         writer: FrameWriter<File>,
         test_mode: bool,
         text: RendererTextSystem,
         media: Option<crate::media_process::MediaClient>,
         parser_slice: Duration,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let writer = writer::SharedWriter::new(writer);
-        let media = media.map(|client| media::AsyncMediaClient::new(client, writer.clone()));
+        let inbox = Inbox::new(move || reader.read_browser())?;
+        let media = media
+            .map(|client| media::AsyncMediaClient::new(client, writer.clone(), inbox.signal()));
         let stage_writer = writer.clone();
         let stages = stage_reports::StageReports::new(move |stage| {
             // A closed pipe ends the renderer at its next message; the step is only a hint.
@@ -114,8 +119,8 @@ impl ChildConnection {
                 let _ = stage_writer.send_renderer(&RendererMessage::Diagnostic(diagnostic));
             }
         });
-        Self {
-            reader,
+        Ok(Self {
+            inbox,
             writer,
             stages,
             test_mode,
@@ -138,7 +143,7 @@ impl ChildConnection {
             next_batch_id: 1,
             last_processed_work_ack: Instant::now(),
             presented_items: None,
-        }
+        })
     }
 
     pub(super) fn run(mut self) -> Result<(), String> {
@@ -148,7 +153,11 @@ impl ChildConnection {
                 self.acknowledge_processed_work()?;
                 continue;
             }
-            let message = self.next_message()?;
+            let Some(message) = self.next_message()? else {
+                self.run_answered_tasks()?;
+                self.acknowledge_processed_work()?;
+                continue;
+            };
             let acknowledge = !matches!(
                 message,
                 BrowserMessage::Ping(_)
@@ -169,14 +178,19 @@ impl ChildConnection {
         Ok(())
     }
 
-    fn next_message(&mut self) -> Result<BrowserMessage, String> {
+    /// `None` when an answer to the page's own work arrived first.
+    fn next_message(&mut self) -> Result<Option<BrowserMessage>, String> {
         if let Some(message) = self.pending.pop_front() {
-            return Ok(message);
+            return Ok(Some(message));
         }
-        self.reader.read_browser().map_err(|error| {
-            self.send_protocol_diagnostic(&error);
-            error.to_string()
-        })
+        match self.inbox.next() {
+            Ok(Work::Message(message)) => Ok(Some(*message)),
+            Ok(Work::Answer) => Ok(None),
+            Err(error) => {
+                self.send_protocol_diagnostic(&error);
+                Err(error.to_string())
+            }
+        }
     }
 
     fn report_task(&mut self, message: &BrowserMessage) -> Result<(), String> {

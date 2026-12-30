@@ -85,8 +85,20 @@ pub(super) fn task_call(
         "webGpuTaskSchedule" => {
             queue_task(args, state, TaskSource::WebGpu, argument_duration(args, 2))
         }
-        "mediaTaskSchedule" => queue_media_task(args, state, Duration::ZERO),
-        "audioTaskSchedule" => queue_media_task(args, state, argument_duration(args, 2)),
+        "mediaTaskSchedule" => queue_task(
+            args,
+            state,
+            TaskSource::MediaElement,
+            argument_duration(args, 2),
+        ),
+        "audioTaskSchedule" => queue_task(
+            args,
+            state,
+            TaskSource::WebAudio,
+            argument_duration(args, 2),
+        ),
+        "bufferTaskSchedule" => queue_task(args, state, TaskSource::SourceBuffer, Duration::ZERO),
+        "domTaskSchedule" => queue_task(args, state, TaskSource::DomManipulation, Duration::ZERO),
         _ => return Ok(None),
     };
     id.map(|id| Some(JsValue::from(id)))
@@ -101,12 +113,6 @@ fn queue_task(
     let id = positive_id(args, "task")?;
     let handle = state.timers.queue_task(source, delay, id);
     state.timer_handles.insert(id, handle);
-    Ok(id)
-}
-
-fn queue_media_task(args: &[JsValue], state: &mut HostState, delay: Duration) -> JsResult<u32> {
-    let id = positive_id(args, "task")?;
-    state.schedule_media_task(id, delay);
     Ok(id)
 }
 

@@ -1,8 +1,9 @@
 //! Deterministic scheduling primitives for the browser event loop.
 //!
 //! The HTML event-loop model permits multiple task sources to share one task queue while
-//! requiring tasks from a given source to retain their enqueue order. A single queue ordered by
-//! due time and insertion sequence stays independent of the JS runtime and Windows message pump.
+//! requiring tasks from a given source to retain their enqueue order. The queue is ordered by due
+//! time and insertion sequence, except that ready source buffer tasks go first. It stays
+//! independent of the JS runtime and Windows message pump.
 //!
 //! Specification references:
 //! - <https://html.spec.whatwg.org/multipage/webappapis.html#event-loops>
@@ -15,6 +16,8 @@ use std::time::Duration;
 const MINIMUM_REPEAT_INTERVAL: Duration = Duration::from_nanos(1);
 mod source;
 pub use source::TaskSource;
+mod queue;
+use queue::{QueuedTask, TaskQueue};
 mod render;
 use render::RenderRequests;
 pub use render::RenderScope;
@@ -47,46 +50,11 @@ pub struct RunSummary {
     pub microtasks_run: usize,
 }
 
-#[derive(Debug)]
-struct QueuedTask<T> {
-    due: Duration,
-    sequence: u64,
-    handle: TaskHandle,
-    source: TaskSource,
-    repeat_interval: Option<Duration>,
-    payload: T,
-}
-
-impl<T> PartialEq for QueuedTask<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.due == other.due && self.sequence == other.sequence
-    }
-}
-
-impl<T> Eq for QueuedTask<T> {}
-
-impl<T> PartialOrd for QueuedTask<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T> Ord for QueuedTask<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // BinaryHeap pops its greatest item, so reverse both comparisons. Sequence numbers are
-        // unique, making this ordering consistent with PartialEq without inspecting the payload.
-        other
-            .due
-            .cmp(&self.due)
-            .then_with(|| other.sequence.cmp(&self.sequence))
-    }
-}
-
 /// Owns task ordering, microtask checkpoints, cancellation, and render-request coalescing.
 #[derive(Debug)]
 pub struct EventLoopScheduler<T> {
     now: Duration,
-    tasks: BinaryHeap<QueuedTask<T>>,
+    tasks: TaskQueue<T>,
     active_tasks: HashSet<TaskHandle>,
     microtasks: VecDeque<T>,
     next_handle: u64,
@@ -105,7 +73,7 @@ impl<T> EventLoopScheduler<T> {
     pub fn new() -> Self {
         Self {
             now: Duration::ZERO,
-            tasks: BinaryHeap::new(),
+            tasks: TaskQueue::new(),
             active_tasks: HashSet::new(),
             microtasks: VecDeque::new(),
             next_handle: 1,
@@ -178,16 +146,13 @@ impl<T> EventLoopScheduler<T> {
     /// Returns the earliest active task deadline, discarding cancelled queue entries as needed.
     pub fn next_due_time(&mut self) -> Option<Duration> {
         self.discard_cancelled_front();
-        self.tasks.peek().map(|task| task.due)
+        self.tasks.next_due()
     }
 
     /// Returns the source of the task that runs next, if it is due now.
     pub fn ready_source(&mut self) -> Option<TaskSource> {
         self.discard_cancelled_front();
-        self.tasks
-            .peek()
-            .filter(|task| task.due <= self.now)
-            .map(|task| task.source)
+        self.tasks.ready(self.now).map(|task| task.source)
     }
 
     /// Returns the deadline for one active task.
@@ -273,11 +238,7 @@ impl<T> EventLoopScheduler<T> {
         T: Clone,
     {
         self.discard_cancelled_front();
-        if self.tasks.peek()?.due > self.now {
-            return None;
-        }
-
-        let task = self.tasks.pop().expect("the queue was just checked");
+        let task = self.tasks.pop_ready(self.now)?;
         let repeating = task.repeat_interval.is_some();
         if let Some(interval) = task.repeat_interval {
             // Schedule from the current time instead of replaying every missed interval. An
@@ -305,13 +266,8 @@ impl<T> EventLoopScheduler<T> {
     }
 
     fn discard_cancelled_front(&mut self) {
-        while self
-            .tasks
-            .peek()
-            .is_some_and(|task| !self.active_tasks.contains(&task.handle))
-        {
-            self.tasks.pop();
-        }
+        let active = &self.active_tasks;
+        self.tasks.discard_front(|handle| !active.contains(&handle));
     }
 
     fn take_handle(&mut self) -> TaskHandle {

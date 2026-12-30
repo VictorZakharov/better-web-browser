@@ -10,8 +10,8 @@ use crate::limits::MAX_POST_LOAD_TIMER_CALLBACKS as MAX_TIMER_CALLBACKS_PER_SLIC
 // run even when many timers became due while another command was in flight.
 const TIMER_TASK_WALL_SLICE: Duration = Duration::from_millis(25);
 
-// The embedder normally grants one callback per turn. One small `appendBuffer` takes four media
-// element tasks, and a live player waits for them before it appends its next frame of sound, so
+// The embedder normally grants one callback per turn. One small `appendBuffer` takes four
+// tasks, and a live player waits for them before it appends its next frame of sound, so
 // ready media tasks that follow each other share a turn.
 const MEDIA_TASKS_PER_TURN: usize = 8;
 const MEDIA_TASK_WALL_SLICE: Duration = Duration::from_millis(4);
@@ -105,12 +105,15 @@ pub(super) fn settle_timer_slice(
 }
 
 /// Whether the next task may share a turn that has used up its callbacks: it is a ready media
-/// element task, and the turn has been short so far.
+/// element or Web Audio task, and the turn has been short so far.
 fn continues_media_run(host: &RefCell<HostState>, ran: usize, started: Instant) -> bool {
     ran > 0
         && ran < MEDIA_TASKS_PER_TURN
         && started.elapsed() < MEDIA_TASK_WALL_SLICE
-        && host.borrow_mut().timers.ready_source() == Some(TaskSource::MediaElement)
+        && matches!(
+            host.borrow_mut().timers.ready_source(),
+            Some(TaskSource::SourceBuffer | TaskSource::MediaElement | TaskSource::WebAudio)
+        )
 }
 
 fn take_due_callback(host: &mut HostState, horizon: Duration) -> Option<Callback> {

@@ -34,6 +34,8 @@
             this.__initializationLength = 0;
             this.__initializationBytes = null;
             this.__ranges = [];
+            // The same for the video and the audio of a buffer that carries both.
+            this.__trackRanges = { video: [], audio: [] };
             // Confirmed to the page, but still on the way to the decoder.
             this.__earlyRanges = [];
             // An append that starts once the decoder has taken the earlier data.
@@ -128,8 +130,8 @@
             this.appendWindowEnd = Infinity;
             if (this.__mode === 'sequence') this.__sequence.continueFromEnd();
             if (wasUpdating) {
-                queueMediaEvent(this, 'abort');
-                queueMediaEvent(this, 'updateend');
+                queueBufferEvent(this, 'abort');
+                queueBufferEvent(this, 'updateend');
             }
         }
         remove(start, end) {
@@ -143,7 +145,7 @@
                 throw new TypeError('remove requires an increasing finite time range');
             this.__prepareUpdate();
             this.__beginUpdate(() => {
-                this.__ranges = cutMediaRanges(this.__ranges, start, end);
+                this.__cutRanges(start, end);
                 this.__earlyRanges = cutMediaRanges(this.__earlyRanges, start, end);
                 if (!this.__ranges.length && !this.__earlyRanges.length) {
                     this.__parent.__release(this.__bytes);
@@ -168,7 +170,7 @@
             this.updating = true;
             this.__updatingAppend = append;
             const operation = ++this.__operation;
-            queueMediaEvent(this, 'updatestart');
+            queueBufferEvent(this, 'updatestart');
             const run = () => {
                 if (operation !== this.__operation || !this.updating) return;
                 if (append && this.__needsNewBatch(appended)) {
@@ -194,7 +196,7 @@
                 }
                 this.__parent.__maybeCommit();
             };
-            queueMediaTask(run);
+            queueBufferTask(run);
         }
         // The decoder gets confirmed appends in one piece, which can have only one initialization
         // segment. Some players send theirs with every append: drop the copies.
@@ -253,8 +255,8 @@
             this.updating = false;
             this.__awaitingCommit = false;
             this.__updatingAppend = false;
-            queueMediaEvent(this, event);
-            queueMediaEvent(this, 'updateend');
+            queueBufferEvent(this, event);
+            queueBufferEvent(this, 'updateend');
         }
         __requireOpen() {
             this.__requireAttached();
@@ -296,13 +298,19 @@
             this.__initializationLength = 0;
             this.__chunks = [];
             this.__ranges = [];
+            this.__trackRanges = { video: [], audio: [] };
             this.__earlyRanges = [];
             this.__initializationBytes = null;
             this.__hasMediaData = false;
             if (updating) {
-                queueMediaEvent(this, 'abort');
-                queueMediaEvent(this, 'updateend');
+                queueBufferEvent(this, 'abort');
+                queueBufferEvent(this, 'updateend');
             }
+        }
+        // Complete media with its track description, which `abort()` and earlier transfers set aside.
+        __withInitialization(ready) {
+            return this.__initializationBytes && this.__initializationLength === 0
+                ? concatMediaBytes([this.__initializationBytes, ready]) : ready;
         }
         __takeBytes() {
             const materialized = this.__materialize();
@@ -312,18 +320,28 @@
             // AVC SPS/PPS. Later media-only appends must use the newest configuration.
             if (this.__initializationLength > 0)
                 this.__initializationBytes = ready.slice(0, this.__initializationLength);
-            const transfer = this.__initializationBytes && this.__initializationLength === 0
-                ? concatMediaBytes([this.__initializationBytes, ready])
-                : ready;
+            const transfer = this.__withInitialization(ready);
             this.__parent.__release(ready.byteLength);
             this.__chunks = pending.byteLength ? [pending] : [];
             this.__bytes = pending.byteLength;
             this.__completeBytes = this.__acceptedBytes = 0;
             this.__initializationLength = 0;
             this.__hasMediaData = false;
-            if (this.__waitingUpdate) queueMediaTask(this.__waitingUpdate);
+            if (this.__waitingUpdate) queueBufferTask(this.__waitingUpdate);
             this.__waitingUpdate = null;
             return transfer;
+        }
+        __cutRanges(start, end) {
+            this.__ranges = cutMediaRanges(this.__ranges, start, end);
+            for (const kind of ['video', 'audio'])
+                this.__trackRanges[kind] = cutMediaRanges(this.__trackRanges[kind], start, end);
+        }
+        // An append can end with more of one track than of the other. Only what both have plays.
+        __setTracksBuffered(video, audio) {
+            const known = this.__trackRanges;
+            if (video[1] > video[0]) known.video = mergeMediaRanges([...known.video, video]);
+            if (audio[1] > audio[0]) known.audio = mergeMediaRanges([...known.audio, audio]);
+            for (const range of intersectMediaRanges(known.video, known.audio)) this.__setBuffered(...range);
         }
         __setBuffered(start, end) {
             start = Math.max(Number(start) || 0, this.appendWindowStart);

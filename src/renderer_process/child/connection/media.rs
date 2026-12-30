@@ -19,12 +19,14 @@ pub(super) struct AsyncMediaClient {
     graph_document: u64,
     peer_video: Option<peer_video::PeerVideoPump>,
     stream_audio: Option<stream_audio::StreamAudio>,
+    answered: AnswerSignal,
 }
 
 impl AsyncMediaClient {
     pub(super) fn new(
         client: crate::media_process::MediaClient,
         writer: super::writer::SharedWriter,
+        answered: AnswerSignal,
     ) -> Self {
         let client = Arc::new(Mutex::new(client));
         Self {
@@ -35,6 +37,7 @@ impl AsyncMediaClient {
             graph_document: 0,
             peer_video: None,
             stream_audio: None,
+            answered,
         }
     }
 
@@ -49,6 +52,7 @@ impl AsyncMediaClient {
             return Err("contained media worker already has an asynchronous operation".into());
         }
         let client = Arc::clone(&self.client);
+        let answered = self.answered.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("breeze-renderer-media-operation".into())
@@ -58,6 +62,7 @@ impl AsyncMediaClient {
                     Err(_) => failure("contained media client lock was poisoned".into()),
                 };
                 let _ = sender.send(completion);
+                answered.notify();
             })
             .map_err(|error| format!("start contained media operation: {error}"))?;
         self.pending = Some(receiver);

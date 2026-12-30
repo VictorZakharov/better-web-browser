@@ -115,8 +115,9 @@ impl DocumentRuntime {
     }
 
     pub(super) fn media_timer_micros(&self) -> Option<u64> {
-        if let Some(pending) = &self.pending_media_action {
-            return Some(pending.poll_micros());
+        if self.pending_media_action.is_some() {
+            // The answer wakes the page itself; see `AnswerSignal`.
+            return Some(CLOCK_POLL_MICROS);
         }
         if !self.pending_async_outcome.media_actions.is_empty() {
             return Some(1_000);

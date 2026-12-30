@@ -17,17 +17,18 @@
         return id;
     };
     const queueMediaTask = callback => queueTimer(callback, 0, false, [], 'media element task', 'mediaTaskSchedule');
+    const queueBufferTask = callback => queueTimer(callback, 0, false, [], 'SourceBuffer task', 'bufferTaskSchedule');
+    const queueDomTask = callback => queueTimer(callback, 0, false, [], 'DOM task', 'domTaskSchedule');
     windowObject.__fontLoadingQueue = callback =>
         queueTimer(callback, 0, false, [], 'font loading task', 'fontTaskSchedule');
     const queueWebGlContextTask = callback =>
-        queueTimer(callback, 0, false, [], 'WebGL context lifecycle', 'mediaTaskSchedule');
+        queueTimer(callback, 0, false, [], 'WebGL context lifecycle', 'domTaskSchedule');
     const queueWebGpuTask = (callback, delay) =>
         queueTimer(callback, delay, false, [], 'WebGPU task', 'webGpuTaskSchedule');
     // Hand off private scheduling and host calls to the Web Audio bootstrap.
     // web_audio_base.js consumes and deletes both hooks before author scripts run.
     windowObject.__webAudioRenderTask = (callback, delay = 0) =>
-        queueTimer(callback, delay, false, [], 'Web Audio render task',
-            delay > 0 ? 'audioTaskSchedule' : 'mediaTaskSchedule');
+        queueTimer(callback, delay, false, [], 'Web Audio render task', 'audioTaskSchedule');
     windowObject.__webAudioHostCall = (...args) => host(...args);
     windowObject.setTimeout = (callback, delay, ...args) =>
         queueTimer(timerHandler(callback, 'Window setTimeout'), delay, false, args);

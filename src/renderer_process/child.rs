@@ -64,7 +64,7 @@ fn run_protocol(
         true => Duration::ZERO,
         false => Duration::from_millis(8),
     };
-    connection::ChildConnection::new(reader, writer, options.test_mode, text, media, parser_slice)
+    connection::ChildConnection::new(reader, writer, options.test_mode, text, media, parser_slice)?
         .run()
 }
 

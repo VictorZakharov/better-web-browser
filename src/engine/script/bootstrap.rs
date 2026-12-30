@@ -72,6 +72,7 @@ pub(super) const BROWSER_BOOTSTRAP: &str = concat!(
     include_str!("bootstrap/media_source_sequence.js"),
     include_str!("bootstrap/media_source_buffers.js"),
     include_str!("bootstrap/media_source.js"),
+    include_str!("bootstrap/media_source_muxed.js"),
     include_str!("bootstrap/media_lifecycle.js"),
     include_str!("bootstrap/media_seeking.js"),
     include_str!("bootstrap/media_diagnostics.js"),

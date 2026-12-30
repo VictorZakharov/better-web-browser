@@ -7,6 +7,9 @@ mod frame;
 use super::resources::ResourceChanges;
 use deadline::wake_micros;
 
+/// How often a page with workers looks after their requests. Their messages wake it at once.
+const WORKER_POLL_MICROS: u64 = 10_000;
+
 /// What the tasks of one scheduler turn leave for its rendering checkpoint.
 struct TurnTasks {
     outcome: ScriptOutcome,
@@ -42,7 +45,7 @@ impl DocumentRuntime {
             .and_then(ScriptRuntime::next_timer_delay)
             .map(wake_micros);
         let runtime_timer = if self.has_post_load_work() {
-            Some(runtime_timer.unwrap_or(0).min(self.workers.poll_micros()))
+            Some(runtime_timer.unwrap_or(0).min(WORKER_POLL_MICROS))
         } else {
             runtime_timer
         };
@@ -60,6 +63,13 @@ impl DocumentRuntime {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Whether a script task is due without the clock moving on.
+    pub(in crate::renderer_process::child) fn has_due_script_task(&self) -> bool {
+        self.script_runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.has_task_due_within(Duration::ZERO))
     }
 
     fn has_immediate_work(&mut self) -> bool {

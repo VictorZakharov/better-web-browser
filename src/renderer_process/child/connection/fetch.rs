@@ -122,8 +122,8 @@ impl ChildConnection {
     ) -> Result<Vec<BrowserFetchResponse>, String> {
         while !self.fetches.is_complete(&pending) && !self.stopping {
             let message = self
-                .reader
-                .read_browser()
+                .inbox
+                .next_message()
                 .map_err(|error| error.to_string())?;
             self.receive_while_fetching(pending.document, message)?;
         }

@@ -316,6 +316,16 @@
 
     reflectString(HTMLSourceElement.prototype, 'type');
 
+    // The clock moves on every turn of the page, which can be hundreds of times a second. Players
+    // redraw their controls on this event, so like other browsers it goes out four times a second.
+    // https://html.spec.whatwg.org/multipage/media.html#time-marches-on
+    const timeUpdateIsDue = state => {
+        const moved = Math.abs(state.currentTime - (state.timeUpdatedAt ?? -Infinity));
+        if (moved < 0.25 * Math.min(1, Math.abs(state.playbackRate) || 1)) return false;
+        state.timeUpdatedAt = state.currentTime;
+        return true;
+    };
+
     const applyMediaResponse = input => {
         const element = wrap(Number(input.target) || 0);
         if (!(element instanceof HTMLMediaElement)) return false;
@@ -395,12 +405,14 @@
                 updateTextTracks(element);
                 updateMediaCanPlay(element);
                 state.played = new TimeRanges(timeRangesConstructionToken, [[0, state.currentTime]]);
-                element.dispatchEvent(markTrusted(new Event('timeupdate')));
+                if (timeUpdateIsDue(state))
+                    element.dispatchEvent(markTrusted(new Event('timeupdate')));
                 return true;
             case 'seeked':
                 state.currentTime = Math.max(0, Number(input.currentTime) || 0);
                 updateTextTracks(element);
                 state.seeking = false;
+                state.timeUpdatedAt = state.currentTime;
                 element.dispatchEvent(markTrusted(new Event('timeupdate')));
                 element.dispatchEvent(markTrusted(new Event('seeked')));
                 return true;
