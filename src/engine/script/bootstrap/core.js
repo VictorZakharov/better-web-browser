@@ -83,6 +83,7 @@
         childListEpoch++;
         for (const node of nodes.flat()) {
             if (!node || (typeof node !== 'object' && typeof node !== 'function')) continue;
+            retainDetachedNode(node);
             childCollectionVersions.set(node, (childCollectionVersions.get(node) || 0) + 1);
             invalidateMutationAncestors(node);
         }

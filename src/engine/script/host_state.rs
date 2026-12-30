@@ -12,6 +12,7 @@ pub(super) mod canvas_presentation;
 mod capture;
 mod cookies;
 mod csp;
+mod detached_trees;
 mod fetches;
 mod focus;
 mod font_environment;
@@ -23,6 +24,8 @@ mod sandbox;
 mod scripts;
 mod storage;
 mod task_scheduling;
+
+pub(super) use detached_trees::Sweep;
 
 use crate::storage::{StorageProjection, StorageWrite};
 
@@ -65,6 +68,7 @@ pub(super) struct HostState {
     pub(super) module_loader: Rc<module_loader::WebModuleLoader>,
     pub(super) nodes: HashMap<u32, NodeRef>,
     pub(super) node_ids: HashMap<NodeId, u32>,
+    pub(super) detached_trees: detached_trees::DetachedTrees,
     pub(super) documents: Rc<RefCell<ownership::DocumentRegistry>>,
     pub(super) next_node_id: u32,
     pub(super) mutation_count: usize,
@@ -250,6 +254,7 @@ impl HostState {
             module_loader,
             nodes: HashMap::new(),
             node_ids: HashMap::new(),
+            detached_trees: Default::default(),
             documents: Default::default(),
             next_node_id: 1,
             mutation_count: 0,

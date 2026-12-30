@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 mod attributes;
+mod detached;
+pub(super) use detached::sweep;
 
 #[derive(Default)]
 pub(super) struct Wrappers(RefCell<HashMap<NodeId, v8::Weak<v8::Object>>>);

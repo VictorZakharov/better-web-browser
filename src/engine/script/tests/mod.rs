@@ -138,6 +138,7 @@ mod custom_element_scopes;
 mod custom_elements;
 mod declarative_shadow;
 mod declarative_shadow_slots;
+mod detached_nodes;
 mod document_construction;
 mod document_streams;
 mod drag_drop;

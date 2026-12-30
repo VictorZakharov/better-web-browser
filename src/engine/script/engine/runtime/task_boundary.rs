@@ -5,6 +5,7 @@ impl super::Context {
             self.call_private_hook("__flushAudioRender", &[])?;
         }
         self.complete_gpu_task()?;
+        self.release_detached_nodes()?;
         self.agent.borrow_mut().memory_pressure_checkpoint()
     }
 

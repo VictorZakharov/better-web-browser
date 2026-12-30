@@ -23,6 +23,7 @@ fn author_script_cannot_use_native_bridge_to_enumerate_closed_shadow_roots() {
                 !('__trackModulePromise' in window) &&
                 !('__moduleCompletionHandlers' in window) &&
                 !('__parserDomChanged' in window) &&
+                !('__releaseDetachedTrees' in window) &&
                 !('__constructParserElement' in window) &&
                 !('__resumeDocumentStream' in window) &&
                 !('__setCurrentScript' in window) &&

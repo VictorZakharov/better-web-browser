@@ -228,9 +228,10 @@ fn complete_initial_document(
 
 /// Retain parser hooks privately too. A same-origin parent must not be
 /// able to pass guessed node IDs into a child realm's wrapper cache.
-const PRIVATE_HOOKS: [&str; 13] = [
+const PRIVATE_HOOKS: [&str; 14] = [
     "__moduleCompletionHandlers",
     "__parserDomChanged",
+    "__releaseDetachedTrees",
     "__fontEnvironmentChanged",
     "__constructParserElement",
     "__resumeDocumentStream",
