@@ -1,6 +1,7 @@
 //! A bounded video producer driven by the media worker's audio clock, not page callbacks.
 use super::*;
-use crate::media_process::DecodedMediaFrame;
+use crate::media_frame_protocol::MediaFramePacket;
+use crate::media_process::{DecodedMediaFrame, convert};
 use crate::media_protocol::MediaPlaybackState;
 use crate::renderer_protocol::{VideoFrameChunk, VideoFrameIdentity};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -180,7 +181,11 @@ fn tick(
         )
     };
     let result = decode_due_frame(&mut client, source, &mut end);
+    // An append waits for the client. Don't make it wait for the colour conversion too.
     drop(client);
+    let result = result.and_then(|(state, latest, consumed)| {
+        Ok((state, latest.map(convert).transpose()?, consumed))
+    });
     let mut registration = slot.lock().unwrap();
     let Some(current) = registration.as_mut().filter(|current| {
         current.epoch == epoch
@@ -232,7 +237,7 @@ fn decode_due_frame(
     client: &mut crate::media_process::MediaClient,
     source: u64,
     end: &mut u64,
-) -> Result<(MediaPlaybackState, Option<DecodedMediaFrame>, u64), String> {
+) -> Result<(MediaPlaybackState, Option<MediaFramePacket>, u64), String> {
     let state = client.playback_state(source)?;
     let mut latest = None;
     let mut consumed = 0_u64;
@@ -241,14 +246,11 @@ fn decode_due_frame(
             if state.position_100ns < *end {
                 break;
             }
-            let Some(mut frame) = client.next_frame(source)? else {
+            let Some(frame) = client.next_frame(source)? else {
                 break;
             };
             *end = (frame.metadata.timestamp_100ns.max(0) as u64)
                 .saturating_add(frame.metadata.duration_100ns);
-            // The shared snapshot needs only BGRA; don't retain a second NV12 copy.
-            frame.nv12.clear();
-            frame.nv12.shrink_to_fit();
             latest = Some(frame);
             consumed += 1;
         }

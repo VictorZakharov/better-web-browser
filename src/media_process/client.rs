@@ -45,6 +45,17 @@ pub(crate) struct RendererMediaDecode {
     pub(crate) frame: Option<DecodedMediaFrame>,
 }
 
+/// Converts a picture to the pixels that are painted. They do not need the NV12 bytes again.
+pub(crate) fn convert(packet: MediaFramePacket) -> Result<DecodedMediaFrame, String> {
+    let image = nv12_to_bgra(packet.metadata, &packet.nv12)
+        .map_err(|error| format!("convert decoded NV12 frame: {error}"))?;
+    Ok(DecodedMediaFrame {
+        metadata: packet.metadata,
+        nv12: Vec::new(),
+        bgra: image.bgra,
+    })
+}
+
 pub(crate) struct MediaClient {
     writer: MediaFrameWriter<File>,
     data_output: File,
@@ -208,10 +219,11 @@ impl MediaClient {
         Ok(())
     }
 
+    /// The next decoded picture, not yet converted: the caller may skip it for a later one.
     pub(crate) fn next_frame(
         &mut self,
         source_id: u64,
-    ) -> Result<Option<DecodedMediaFrame>, String> {
+    ) -> Result<Option<MediaFramePacket>, String> {
         let frame_id = self.allocate_frame()?;
         self.send(BrowserMediaMessage::RequestFrame {
             source_id,
@@ -276,9 +288,9 @@ impl MediaClient {
     }
 
     fn present(&mut self, metadata: MediaVideoFrameMetadata) -> Result<DecodedMediaFrame, String> {
-        let frame = self.receive_frame(metadata)?;
+        let packet = self.receive_frame(metadata)?;
         self.acknowledge(metadata.source_id, metadata.frame_id)?;
-        Ok(frame)
+        convert(packet)
     }
 
     fn acknowledge(&mut self, source_id: u64, frame_id: u64) -> Result<(), String> {
@@ -314,7 +326,7 @@ impl MediaClient {
     fn receive_frame(
         &mut self,
         metadata: MediaVideoFrameMetadata,
-    ) -> Result<DecodedMediaFrame, String> {
+    ) -> Result<MediaFramePacket, String> {
         let packet = loop {
             let packet = self
                 .frame_incoming
@@ -330,14 +342,7 @@ impl MediaClient {
         if packet.metadata != metadata {
             return Err("media frame metadata disagreed with control response".into());
         }
-        let bgra = nv12_to_bgra(metadata, &packet.nv12)
-            .map_err(|error| format!("convert decoded NV12 frame: {error}"))?
-            .bgra;
-        Ok(DecodedMediaFrame {
-            metadata,
-            nv12: packet.nv12,
-            bgra,
-        })
+        Ok(packet)
     }
 
     fn send(&mut self, message: BrowserMediaMessage) -> Result<(), String> {
