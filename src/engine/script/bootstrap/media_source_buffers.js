@@ -362,4 +362,5 @@
             this.__parent.__bufferedChanged();
         }
     }
-    installEventHandlerAttributes(SourceBuffer.prototype);
+    installEventHandlerAttributes(SourceBuffer.prototype,
+        ['updatestart', 'update', 'updateend', 'error', 'abort']);

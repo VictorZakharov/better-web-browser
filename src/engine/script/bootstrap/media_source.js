@@ -434,7 +434,7 @@
             queueBufferEvent(this, 'sourceended');
         }
     }
-    installEventHandlerAttributes(MediaSource.prototype);
+    installEventHandlerAttributes(MediaSource.prototype, ['sourceopen', 'sourceended', 'sourceclose']);
 
     const notifyMediaSourceLoaded = (element, duration, buffered) =>
         mediaSourceForElement.get(element)?.__loaded(duration, buffered);

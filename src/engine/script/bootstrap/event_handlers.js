@@ -136,8 +136,8 @@
             }
         });
     };
-    const installEventHandlerAttributes = receiver => {
-        for (const type of eventHandlerTypes) defineEventHandler(receiver, null, type);
+    const installEventHandlerAttributes = (receiver, types = eventHandlerTypes) => {
+        for (const type of types) defineEventHandler(receiver, null, type);
     };
     const installEventTargetProxy = (storage, proxy) => {
         proxyStorage.set(proxy, storage);
